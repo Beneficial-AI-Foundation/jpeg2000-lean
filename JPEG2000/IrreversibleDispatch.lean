@@ -52,10 +52,11 @@ def compactBands (L : Limits) (data : ByteArray) (tc : TileCompGeom) (depth F re
   let r := Assemble.reduceRect tc.rect reduce
   let nl := tc.params.levels - reduce
   let p ← Plane.zeroChecked L Assemble.loc r.width r.height
-  WideAssembly.visitBlocks nl ps p fun dst res b cb => do
+  let prepare := fun res b (cb : CodeBlock) => do
     if !cb.segments.all (fun s => s.ranges.all (fun rg => rg.offset + rg.length ≤ data.size)) then
       throw (.malformed Tier1.tier1Loc "code-block data range outside the buffer")
-    let block ← Assemble.decodeBlock data tc.params res b cb
+    Assemble.decodeBlock data tc.params res b cb
+  WideAssembly.visitDecoded L nl ps p prepare fun dst res b cb block => do
     let q := Spec.Quant.bandQuant tc.params depth res b
     let (out, ok) ← Quant.dequantBlock dst r nl res b cb.geom.rect q F block
     if ok then return out

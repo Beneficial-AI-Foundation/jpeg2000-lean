@@ -121,6 +121,9 @@ structure Limits where
   /-- Maximum nesting depth of superboxes (`jp2h`, `res `, `uinf`, …; T.800 I.4). Default
   8 (JP2 nests at most 2–3 deep). -/
   maxBoxDepth : Nat := 8
+  /-- Maximum Tier-1 records prepared together before ordered placement. Values below four
+  select serial decoding. The decoder caps the window at sixteen and at `maxCodeBlocks`. -/
+  tier1BatchSize : Nat := 16
   deriving Repr, DecidableEq, Inhabited
 
 namespace Limits

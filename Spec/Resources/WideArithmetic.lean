@@ -597,7 +597,7 @@ theorem tile_coefficients {L : Limits} {data : ByteArray} {tc : JPEG2000.Tier2.G
     (ok : JPEG2000.WideAssembly.tileComp L data tc depth f red ps = .ok out) :
     RasterFits b out.samples.toArray := by
   unfold JPEG2000.WideAssembly.tileComp at ok
-  dsimp only at ok
+  simp only [JPEG2000.WideAssembly.visitDecoded_eq] at ok
   split at ok <;> try contradiction
   obtain ⟨_, _, ok⟩ := Tier2Equiv.bind_ok ok
   obtain ⟨_, _, ok⟩ := Tier2Equiv.bind_ok ok

@@ -168,6 +168,18 @@ theorem reader_messages (data : ByteArray) (p : CompParams) (r : Nat) (b : Band)
       literalMessages (JPEG2000.WideAssembly.decodeBlock data p r b cb) :=
   ⟨(compactBlock ..).messages, (wideBlock ..).messages⟩
 
+private theorem Observation.workerWork {α : Type} {run : Except Error α} (obs : Observation run) :
+    ((literalMessages run).map Text.work).sum ≤ 129 := by
+  cases obs <;> simp [literalMessages,Text.work] <;> omega
+
+/-- A speculative reader can construct at most one fixed error. This includes results
+discarded after an earlier ordered commit fails. The source meter reserves 256 units
+per record for this diagnostic and the bounded scheduler descriptors. -/
+theorem worker_diagnostics (data : ByteArray) (p : CompParams) (r : Nat) (b : Band) (cb : CodeBlock) :
+    ((literalMessages (JPEG2000.ReversibleDispatch.checkedBlock data p r b cb)).map Text.work).sum ≤ 129 ∧
+    ((literalMessages (JPEG2000.WideAssembly.decodeBlock data p r b cb)).map Text.work).sum ≤ 129 :=
+  ⟨(compactBlock ..).workerWork,(wideBlock ..).workerWork⟩
+
 open Tier1Work
 
 -- Array.all visits the failing element and skips its suffix. At the outer
