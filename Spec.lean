@@ -109,6 +109,7 @@ import Spec.Resources.BlockPasses
 import Spec.Resources.Tier1Calls
 import Spec.Resources.Tier1Checks
 import Spec.Resources.Tier1CompactWork
+import Spec.Resources.Tier1Stripe
 import Spec.Resources.Tier1Meter
 import Spec.Resources.Tier1Reader
 import Spec.Resources.Tier1Schedule

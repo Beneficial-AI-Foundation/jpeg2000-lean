@@ -1958,3 +1958,13 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.Spec.Resources.PublicAPI.allocation_limits
 #print axioms JPEG2000.Spec.Resources.PublicAPI.codestream_resources
 #print axioms JPEG2000.Spec.Resources.PublicAPI.interleaved_resources
+
+-- Phase 8, 8.2d1. Compiled compact Tier-1 stripe scan and masked column skip.
+#print axioms JPEG2000.Tier1.scanSpans_eq_scanBlock
+#print axioms JPEG2000.Tier1.scanPass_eq_fast
+#print axioms JPEG2000.Spec.Tier1Equiv.colClear_eq
+#print axioms JPEG2000.Spec.Resources.Tier1Work.stripe_work
+#print axioms JPEG2000.Spec.Resources.Tier1Work.stripe_prefix
+#print axioms JPEG2000.Spec.Resources.Tier1Work.stripe_pass_budget
+#print axioms JPEG2000.Spec.Resources.Tier1Work.fused_scan_work
+#print axioms JPEG2000.Spec.Resources.Tier1Work.compact_scan_work

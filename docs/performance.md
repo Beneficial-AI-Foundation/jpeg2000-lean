@@ -125,6 +125,35 @@ across the fresh public processes and driver, including MQ step 57, MQ renormali
 DWT53 lift 22 and magRef column 20. Timing the checked stages separately removes the
 legacy narrow traversal from the public-process profile.
 
+### 2026-11-26 reversible decoder optimizations
+
+Each change below was measured independently against `ab81f99` before integration.
+Times include public `JPEG2000.decode` and in-memory 8-bit interleaving at reduction
+zero. Both versions returned identical bytes for all three probes. These paired
+measurements exclude file output and use elapsed milliseconds on a shared eight-core
+machine. The complete-process benchmark above supplies the M8 comparison.
+
+| Input | Raster bytes | Packed 5/3, base → change | Fused Tier-1 scan, base → change |
+|---|---:|---:|---:|
+| test_lossless.j2k | 1,048,576 | 350.65 → 336.85 | 324.89 → 307.85 |
+| pacs.ge.j2k | 262,144 | 89.65 → 84.10 | 83.16 → 76.39 |
+| cthead1.j2k | 65,536 | 16.30 → 15.80 | 15.19 → 14.70 |
+
+The packed 5/3 loop at `b8a737f` carries the backing bytes and overflow flag
+through F-5 and F-6. The entries are means of two nine-run medians per binary,
+with a warm-up for each batch in A/B/B/A order on CPU 7. Corresponding inverse
+5/3 stage medians fell 20.2%, 21.6% and 11.5%. On cthead1 the codestream-only
+time rose from 15.0 to 15.7 ms. Under load the full-set end-to-end results moved
+in both directions, even though all eight reversible DWT stage times fell.
+
+The compact Tier-1 scan at `dd0620a` carries MQ state, flags, magnitudes and two
+cursors through each stripe. All seven compiled specializations construct one
+Tier-1 state on stripe return. Each binary ran 16 timed decodes in four batches
+of four with warm-ups, in A/B/B/A then B/A/A/B order on CPU 3. The three public
+medians fell 5.2%, 8.1% and 3.2%. CPU affinity restricted the timed process to a
+core also available to other work. The individual trials do not measure the
+combined decoder or establish the final single-thread or parallel targets.
+
 ## Historical baseline method (task 0.6)
 
 ### Machine
