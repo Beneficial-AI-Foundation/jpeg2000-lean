@@ -2,17 +2,132 @@
 
 ## Purpose
 
-Plan section 6 sets the speed target for the decoder, measured on the benchmark set (the 15
-corpus files with role `benchmark`, see `docs/corpus.md`):
+Plan section 6 sets the speed target for the decoder, measured on the 16 streams with
+role `benchmark` in the manifest's `files` and `pdf_jpx` lists:
 
 * single-threaded decode within **2x** of OpenJPEG's single-threaded time;
 * faster than OpenJPEG with parallel tasks on a multi-core machine.
 
-This file turns that into numbers: the OpenJPEG 2.5.3 baseline below, and per file a
-single-thread budget of 2x the baseline (column "Target 1-thread ms") plus the OpenJPEG
-multi-thread time to beat. Milestone M8 is judged against these numbers.
+For M8 use matched process measurements on the fixed set. The original 15-file baseline,
+its budgets, and the earlier measurements and errors are preserved below.
 
-## Machine
+## Current method (wave 41, task 8.1b1)
+
+```sh
+scripts/bench.sh --runs 5                           # paired serial processes and native stages
+scripts/bench.sh --files issue19517-8.jpx --runs 1 --no-stages --verbose
+lake exe bench --files cthead1.j2k --reduce 1 --runs 1 --csv
+scripts/bench-openjpeg.sh --files cthead1.j2k --threads 4 --runs 5 --csv
+```
+
+* Both wrappers select the same manifest entries and verify the input SHA-256 outside the
+  clock. `--manifest` and `--root` select alternate locations. One fixed stream has
+  `benchmark_reduce: 1`, the others use zero. The independent PDF differential retains
+  its `reduce: 2`. An explicit `--reduce` is an exploratory run.
+* The serial process calls `JPEG2000.decode {} data { reduce }` under the default limits,
+  then `Image.interleaved8` with OpenJPEG scaling and opacity included. It writes the
+  raster to a fresh P5/P6/P7 file. OpenJPEG 2.5.3 uses `-threads 1 -r R -p 8S`; at full
+  resolution subsampled inputs also use `-upsample`. Both produce interleaved 8-bit
+  output. For enumerated CMYK (`issue208.jp2`), OpenJPEG's uncompressed TIFF writer
+  retains all four components; its PNM writer converts them to RGB. The Lean writer emits
+  four-channel PAM for this row. The containers have different headers.
+* The driver checks the actual written width, height, channel count and payload length
+  after every child exits. Both codecs must agree on the shape. Fixed rows also check
+  their known sizes. Pixels count the reduced reference grid once; raster bytes count
+  one byte per written sample. The independent native sample count sums the component
+  grids before display upsampling.
+* Each warm-up and timed observation starts one compiled codec in a fresh process.
+  Monotonic process wall time includes launching the system time utility and decoder,
+  opening the input, decoding, packing, writing, closing and exiting. Both use the same
+  temporary filesystem and normal buffered writes. The table reports the median wall
+  time and the highest child peak RSS in KiB among the timed runs. Build, hash, validation,
+  cleanup and warm-up are outside these statistics. Small rows include a measurable launch
+  cost. `--verbose` prints individual wall/RSS observations. Each Lean process uses
+  `LEAN_NUM_THREADS=1`. The OpenJPEG wrapper also runs the selected many-thread count,
+  defaulting to the available CPU count; `--threads 1` measures serial once.
+* The decode and pack clocks are inside the public image process. Two further **separate
+  processes** time the real `decodeCodestream` and an instrumented native tile traversal.
+  The latter measures the reduction check and header parse, native output allocation,
+  Tier-2 (including PPM index), `Decode.centeredTile` (layout, checked Tier-1, dequantisation,
+  DWT, precision retries and inverse MCT), and `NativeOutput.writeTile` (G.1 and placement).
+  Its total includes loop overhead; stage/native compares it to the independent public
+  codestream clock. Both passes check their native sample count against the public image.
+  For finer attribution, sample the public process with a profiler. `--no-stages` omits
+  both extra passes. `--lean-only` omits the reference processes.
+* Each failed cell produces an error row; other cells still run. A failed run makes the
+  driver's exit status nonzero. When OpenJPEG is unavailable its wrapper skips cleanly
+  and the comparison driver can still measure Lean.
+
+### 2026-11-26 serial workload check (8.1b1, production decoder at `ab81f99`)
+
+On the aarch64 VM (eight available CPUs, OpenJPEG 2.5.3), the original 15 files completed
+at reduction zero with both codecs. These are the unadjusted observations from one warm-up
+and one measured process per cell, using `scripts/bench.sh --no-stages --runs 1 --files …`.
+Other worktrees were building; the load varied across files. The measurements document the
+workload and do not establish the M8 targets.
+
+| File | Output pixels | Channels | Raster bytes | Lean ms | OpenJPEG ms | Lean peak KiB | OpenJPEG peak KiB |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| p0_07.j2k | 4194304 | 3 | 12582912 | 3569.29 | 882.00 | 76816 | 57952 |
+| p0_08.j2k | 1575936 | 3 | 4727808 | 1568.07 | 413.69 | 56336 | 29280 |
+| p1_03.j2k | 1048576 | 4 | 4194304 | 696.51 | 156.63 | 44560 | 34896 |
+| zoo1.jp2 | 10163412 | 3 | 30490236 | 3641.11 | 652.37 | 238560 | 188592 |
+| Bretagne2.j2k | 5038848 | 3 | 15116544 | 3364.15 | 730.01 | 94304 | 68720 |
+| kodak_2layers_lrcp.j2c | 3186688 | 3 | 9560064 | 4012.31 | 345.91 | 125056 | 50784 |
+| 123.j2c | 3240000 | 1 | 3240000 | 1092.05 | 309.59 | 47200 | 21088 |
+| movie_00000.j2k | 2073600 | 3 | 6220800 | 776.30 | 82.37 | 83984 | 29280 |
+| _00042.j2k | 2073600 | 3 | 6220800 | 1924.64 | 85.94 | 82448 | 31840 |
+| test_lossless.j2k | 1048576 | 1 | 1048576 | 351.09 | 97.16 | 19472 | 10336 |
+| pacs.ge.j2k | 262144 | 1 | 262144 | 90.25 | 24.59 | 9744 | 6240 |
+| buxI.j2k | 262144 | 1 | 262144 | 88.32 | 27.69 | 9744 | 6240 |
+| issue208.jp2 | 1051658 | 4 | 4206632 | 1259.20 | 45.74 | 27664 | 23120 |
+| issue559-eci-090-CIELab.jp2 | 89888 | 3 | 269664 | 77.51 | 29.80 | 8208 | 7504 |
+| cthead1.j2k | 65536 | 1 | 65536 | 23.88 | 6.22 | 6672 | 5248 |
+
+At reduction one, `cthead1.j2k` wrote 128 × 128 × 1 = 16,384 bytes with both executables.
+The single timed processes took 6.75 ms / 6,160 KiB (Lean) and 2.93 ms / 5,296 KiB
+(OpenJPEG). Requesting the large stream at reduction zero under default limits reported
+`limit exceeded at decode: workSamples = 847560192 > 268435456` and exited 1.
+
+The new large row is the SHA-256-pinned `pdf-jpx/issue19517-8.jpx` at reduction one.
+The public image writer emitted 6,304 × 8,403 × 4 (RGB and alpha), or 52,972,512 pixels
+and 211,890,048 raster bytes. Its first warm-up took 22,726.94 ms and peaked at
+1,915,248 KiB. The next Lean process was killed by signal 9 under host memory pressure;
+that invocation produced an error row. OpenJPEG completed the matching workload in
+5,472.73 ms at 918,640 KiB; an earlier standalone invocation took 3,330.93 ms at
+920,720 KiB. Repeating the full paired command with one timed run after warm-up gave:
+
+| Codec | Reduce | Process ms | Peak KiB | Mpx/s | Decode ms | Pack ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Lean | 1 | 21,829.48 | 1,915,232 | 2.43 | 20,413.54 | 1,342.27 |
+| OpenJPEG 2.5.3 | 1 | 3,429.40 | 920,736 | 15.45 | | |
+
+The serial ratio was **6.37×** on this shared VM. The subsequent solo task measures
+uncontended performance after verified parallel decoding lands.
+
+With five timed runs on `pacs.ge.j2k,cthead1.j2k`, the unadjusted public native medians
+were 93.25 and 17.49 ms; the independent instrumented traversals took 105.11 and 17.44 ms.
+Their centred tiles took 98.57 and 15.89 ms. The earlier wave-40 log recorded 72.7 and
+13.1 ms for the same public native API. During this check the 1-minute load exceeded 13 on
+the eight CPUs. The different clocks, file-output scope and machine load preclude a
+decoder speedup claim.
+
+The compiled profile used `perf record -e task-clock:u -F 499` with invocation-local
+`LD_PRELOAD=/lib/aarch64-linux-gnu/libtinfo.so.6` for record and report. Before and after,
+the public image passes used reduction zero, one colour channel and 262,144 / 65,536
+8-bit output samples for those two files, six passes per file including warm-up. The
+8-bit head image uses identity scaling in both runs; the signed 16-bit PACS image used
+linear scaling in the old driver and OpenJPEG scaling in the current one. The old
+driver also sampled a second native decode and the legacy staged decode (843 samples in
+all, MQ step 126, sigProp column 70, DWT53 lift 57). Running the new driver with
+`--lean-only --no-stages --files pacs.ge.j2k,cthead1.j2k --runs 5` sampled 321 events
+across the fresh public processes and driver, including MQ step 57, MQ renormalisation 28,
+DWT53 lift 22 and magRef column 20. Timing the checked stages separately removes the
+legacy narrow traversal from the public-process profile.
+
+## Historical baseline method (task 0.6)
+
+### Machine
 
 * aarch64, Linux 7.0.14 sandbox, 8 cores (nproc = 8), CPU vendor Apple, model name not
   exposed by the VM.
@@ -22,7 +137,7 @@ multi-thread time to beat. Milestone M8 is judged against these numbers.
   checkout during the measurement, so the timings carry some noise (the median of 5 runs
   damps it, it does not remove it). The multi-thread column is the most exposed.
 
-## Command
+### Original command
 
 ```
 scripts/bench-openjpeg.sh            # Markdown table, median of 5 runs (+1 warm-up) per cell
@@ -36,7 +151,7 @@ reported value is the median wall time of `opj_decompress -i FILE -o OUT -thread
 exits 0 with a message if `opj_decompress` is not installed. Run it on a quiet machine to
 refresh the numbers; the file list comes from `corpus/manifest.json`.
 
-## Baseline (OpenJPEG 2.5.3, wall time in ms)
+### Baseline (OpenJPEG 2.5.3, wall time in ms)
 
 "bits" is the bit depth with `u`nsigned or `s`igned. "out fmt" is the output format that
 `opj_decompress` accepted (`.raw` is tried first, it is the cheapest writer; `.tif`, then
@@ -61,7 +176,7 @@ is written as `.pgx`, one file per component).
 | issue559-eci-090-CIELab.jp2 | 0.09 | 3 | 16u | 9-7 | 8 | 6 | raw | 22 | 18 | 4.1 |  |
 | cthead1.j2k | 0.07 | 1 | 8u | 5-3 | 1 | 1 | raw | 4 | 3 | 17.5 |  |
 
-## Derived targets
+### Derived targets
 
 Single-thread budget = 2 x the single-thread median; the parallel target is to beat the
 8-thread median of OpenJPEG on the same machine. The last column shows how much OpenJPEG
@@ -85,7 +200,7 @@ itself gains from 8 threads.
 | issue559-eci-090-CIELab.jp2 | 22 | 44 | 18 | 1.2x |
 | cthead1.j2k | 4 | 8 | 3 | 1.3x |
 
-## Caveats
+### Caveats
 
 * The wall time includes writing the output file (a temp directory, deleted afterwards) and
   process start-up. OpenJPEG has no decode-only flag. For small files (under about 1 Mpx,
