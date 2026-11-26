@@ -34,7 +34,7 @@ scratch buffer (low samples at absolute even positions, high samples at odd ones
 parity of `u0` decides which comes first), lifted in place (F-5 on even positions, then
 F-6 on odd positions, mirrored neighbours at both ends = F-4 extension) and stored back;
 then batches of up to 8 columns are loaded row by row (contiguous reads), lifted per column
-and stored back.
+and stored back. Both axes use the same packed byte-buffer loop, specialized for F-5 and F-6.
 
 ## Numbers
 
@@ -55,8 +55,8 @@ inside `Int32`.
 the slow path is `Spec.DWT53.srMulti` on it. Proved: the `Int64` lifting steps are exact
 (`upd_exact`, `pred_exact`), and the in-place 1-D kernel computes `1D_SR` exactly whenever
 its overflow flag stays set (`lift1d_eq_sr1d`, every length, offset and start parity).
-Tested, not proved (`Tests/DWT53.lean`): the row/column load–store loops (Mallat layout ↔
-interleaved order) and the level composition, i.e. `idwt53Fast = idwt53Spec` on planes.
+The row/column load–store loops and level composition are proved in `Spec.DWTPlane`
+(`idwt53Fast_spec`) and exercised by `Tests/DWT53.lean`.
 -/
 
 namespace JPEG2000.DWT53
@@ -94,25 +94,52 @@ theorem idx_lt {x y w h : Nat} (hx : x < w) (hy : y < h) : y * w + x < w * h := 
 `i = n − 1`. -/
 @[inline] def rnb (n i : Nat) : Nat := if i + 1 < n then i + 1 else i - 1
 
+/-- F-5 or F-6 at a single interleaved position. -/
+@[inline] def liftCell {N : Nat} (upd : Bool) (off n : Nat) (hN : off + n ≤ N) (hn : 2 ≤ n)
+    (b : Buf N) (i : Nat) (hi : i < n) (ok : Bool) : Buf N × Bool :=
+  let l := lnb i
+  let r := rnb n i
+  have hl : l < n := by simp only [l, lnb]; split <;> omega
+  have hr : r < n := by simp only [r, rnb]; split <;> omega
+  let xl := (b.get (off + l) (by omega)).toInt64
+  let xr := (b.get (off + r) (by omega)).toInt64
+  let xi := (b.get (off + i) (by omega)).toInt64
+  let v : Int64 := if upd then xi - ((xl + xr + 2) >>> 2) else xi + ((xl + xr) >>> 1)
+  let w := v.toInt32
+  (b.set (off + i) w (by omega), ok && w.toInt64 == v)
+
+/-- Only the byte buffer changes during a pass. Thread it directly through the loop
+and reconstruct the original plane dimensions once at the end. -/
+@[specialize upd] private def liftData {N : Nat} (upd : Bool) (off n : Nat) (hN : off + n ≤ N) (hn : 2 ≤ n)
+    (d : { a : ByteArray // a.size = 4 * N }) (i : Nat) (ok : Bool) :
+    { a : ByteArray // a.size = 4 * N } × Bool :=
+  if hi : i < n then
+    let b : Buf N := ⟨⟨N, 1, d.val, by simpa using d.property⟩, Nat.mul_one _⟩
+    let (q, ok) := liftCell upd off n hN hn b i hi ok
+    liftData upd off n hN hn ⟨q.val.data, by rw [q.val.size_eq, q.property]⟩ (i + 2) ok
+  else (d, ok)
+termination_by n - i
+
 /-- One lifting pass over cells `[off, off + n)` (`n ≥ 2`), visiting `i, i + 2, …`:
 `upd = true` is F-5 (`x −= ⌊(l + r + 2)/4⌋`), `upd = false` is F-6 (`x += ⌊(l + r)/2⌋`),
 where `l, r` are the neighbours mirrored at both ends (F-4). `ok` becomes `false` if a
 result does not fit in `Int32`. -/
-def liftPass {N : Nat} (upd : Bool) (off n : Nat) (hN : off + n ≤ N) (hn : 2 ≤ n)
+@[inline] def liftPass {N : Nat} (upd : Bool) (off n : Nat) (hN : off + n ≤ N) (hn : 2 ≤ n)
     (b : Buf N) (i : Nat) (ok : Bool) : Buf N × Bool :=
-  if hi : i < n then
-    let l := lnb i
-    let r := rnb n i
-    have hl : l < n := by simp only [l, lnb]; split <;> omega
-    have hr : r < n := by simp only [r, rnb]; split <;> omega
-    let xl := (b.get (off + l) (by omega)).toInt64
-    let xr := (b.get (off + r) (by omega)).toInt64
-    let xi := (b.get (off + i) (by omega)).toInt64
-    let v : Int64 := if upd then xi - ((xl + xr + 2) >>> 2) else xi + ((xl + xr) >>> 1)
-    let w := v.toInt32
-    liftPass upd off n hN hn (b.set (off + i) w (by omega)) (i + 2) (ok && w.toInt64 == v)
-  else (b, ok)
-termination_by n - i
+  let (d, ok) := liftData upd off n hN hn ⟨b.val.data, by rw [b.val.size_eq, b.property]⟩ i ok
+  (⟨{ b.val with data := d.val, size_eq := by rw [b.property]; exact d.property }, b.property⟩, ok)
+
+/-- One iteration of the packed loop viewed as a step on the original plane. -/
+theorem liftPass_step {N : Nat} (upd : Bool) (off n : Nat) (hN : off + n ≤ N) (hn : 2 ≤ n)
+    (b : Buf N) (i : Nat) (ok : Bool) :
+    liftPass upd off n hN hn b i ok =
+      if hi : i < n then
+        let (q, ok) := liftCell upd off n hN hn b i hi ok
+        liftPass upd off n hN hn q (i + 2) ok
+      else (b, ok) := by
+  unfold liftPass
+  rw [liftData]
+  by_cases hi : i < n <;> simp only [hi, ↓reduceDIte, liftCell] <;> rfl
 
 /-- `1D_SR` (F.3.6) in place on cells `[off, off + n)` holding interleaved coefficients
 whose first has absolute parity `par` (0 even, 1 odd). Length 1 at an odd position is
@@ -448,7 +475,7 @@ def passVal (upd : Bool) (n : Nat) (g : Nat → Int) (k : Nat) : Int :=
 theorem liftPass_ok {N : Nat} (upd : Bool) (off n : Nat) (hN : off + n ≤ N) (hn : 2 ≤ n)
     (b : Buf N) (i : Nat) (ok : Bool) (h : (liftPass upd off n hN hn b i ok).2 = true) :
     ok = true := by
-  rw [liftPass] at h
+  rw [liftPass_step] at h
   split at h
   · have := liftPass_ok upd off n hN hn _ _ _ h
     simp only [Bool.and_eq_true] at this
@@ -465,7 +492,8 @@ theorem liftPass_spec {N : Nat} (upd : Bool) (off n : Nat) (hN : off + n ≤ N) 
     (hok : (liftPass upd off n hN hn b i ok).2 = true) :
     ∀ k (hk : k < n), ((liftPass upd off n hN hn b i ok).1.get (off + k) (by omega)).toInt =
       if k % 2 = i % 2 then passVal upd n g k else g k := by
-  rw [liftPass] at hok ⊢
+  rw [liftPass_step] at hok ⊢
+  simp only [liftCell] at hok ⊢
   split
   · rename_i hi
     simp only [hi, ↓reduceDIte] at hok

@@ -329,6 +329,37 @@ def random2d (cases : Nat) : IO Nat := do
   f := f + (← expect "size mismatch" (match bad with | .error _ => true | .ok _ => false))
   return f
 
+/-- Exact and partial eight-column batches on signed planes. The last case overflows
+only in the final, one-column batch, after both horizontal rows have reconstructed. -/
+private def batchChecks : IO Nat := do
+  let mut failures := 0
+  for w in [7, 8, 9, 17] do
+    for x0 in [0, 1] do
+      for y0 in [0, 1] do
+        let r : Rect := ⟨x0, y0, x0 + w, y0 + 5⟩
+        let (p, _) := randPlane 0x53 w 5 19 false
+        let ok := (idwt53Fast p r 2).any (planeEq (idwt53Spec p r 2))
+        failures := failures + (← expect s!"batch width={w} origin=({x0},{y0})" ok)
+  -- The packed loop also accepts a segment of a two-dimensional buffer.
+  let b : Buf 6 := ⟨Plane.zero 3 2, rfl⟩
+  let b := (b.set 0 11 (by decide)).set 1 (-5) (by decide)
+  let b := (b.set 2 2 (by decide)).set 3 6 (by decide)
+  let b := (b.set 4 (-10) (by decide)).set 5 101 (by decide)
+  let (b, ok) := liftPass true 1 4 (by decide) (by decide) b 0 false
+  failures := failures + (← expect "offset lifting preserves shape, frame and failed flag"
+    (!ok && b.val.width == 3 && b.val.height == 2 &&
+      (List.range 6).map b.val.get? == [some 11, some (-6), some 2, some 8, some (-10), some 101]))
+  let r : Rect := ⟨1, 0, 10, 2⟩
+  let p := ((Plane.zero 9 2).set 8 2147483647 (by decide)).set 17 (-2147483647) (by decide)
+  -- Horizontal endpoint values are ±1610612735. Vertical F-5 produces 2415919102
+  -- and F-6 recovers 805306367; using the wrapped F-5 value would corrupt the latter.
+  let ok := (idwt53Fast p r 1).isNone && match idwt53 p r 1 with
+    | .ok q => q.get? 8 == some 2147483647 && q.get? 17 == some 805306367 &&
+        planeEq q (idwt53Spec p r 1)
+    | .error _ => false
+  failures := failures + (← expect "vertical overflow in last partial batch and exact retry" ok)
+  return failures
+
 /-- Reads a case count from the environment, with a default. -/
 def envNat (name : String) (dflt : Nat) : IO Nat := do
   match (← IO.getEnv name) with
@@ -342,6 +373,7 @@ def run : IO Nat := do
   let mut f := 0
   f := f + (← handChecks)
   f := f + (← random1d n1)
+  f := f + (← batchChecks)
   f := f + (← layoutChecks 300)
   f := f + (← random2d n2)
   return f
