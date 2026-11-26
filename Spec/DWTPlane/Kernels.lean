@@ -24,7 +24,8 @@ open JPEG2000.Spec.DWT53 (Grid Dec interleave)
 theorem liftPass_frame {N : Nat} (upd : Bool) (off n : Nat) (hN : off + n ≤ N) (hn : 2 ≤ n)
     (b : Buf N) (i : Nat) (ok : Bool) (j : Nat) (hj : j < off ∨ off + n ≤ j) :
     rd (DWT53.liftPass upd off n hN hn b i ok).1 j = rd b j := by
-  rw [DWT53.liftPass]
+  rw [DWT53.liftPass_step]
+  simp only [DWT53.liftCell]
   split
   · rename_i hi
     rw [liftPass_frame upd off n hN hn _ (i + 2) _ j hj, rd_set, if_f (by omega)]

@@ -35,7 +35,7 @@ private def finish {α : Type} {x : α} {budget : Nat} (n : Nat) (h : n ≤ budg
 private def pass53 {N : Nat} (upd : Bool) (off n : Nat) (hN : off+n ≤ N) (hn : 2 ≤ n)
     (b : Buf N) (i : Nat) (ok : Bool) :
     Run (DWT53.liftPass upd off n hN hn b i ok) (1 + 20*(n-i)) := by
-  rw [DWT53.liftPass]
+  rw [DWT53.liftPass_step]
   split
   · exact pay 20 (pass53 _ _ _ _ _ _ _ _) (by omega)
   · exact finish 1 (by omega)
