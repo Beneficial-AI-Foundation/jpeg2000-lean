@@ -226,7 +226,7 @@ causal). With `vsc = false` this is the publishing part of `becomeSig`. -/
 
 /-- The significance propagation pass (D.3.1), mode-aware. -/
 def sigPropPassM (g : Geo) (vsc : Bool) (one : UInt32) (s : St) : St :=
-  scanBlock (spColM g vsc one) g s
+  scanSkipping (spColM g vsc one) (spSkip g) (spStepM g vsc one) g rfl s
 
 /-- `cuStep` with `zeroCodeM`. -/
 @[inline] def cuStepM (g : Geo) (vsc : Bool) (one : UInt32) (s : St) (i : Nat) : St :=
@@ -249,7 +249,7 @@ def sigPropPassM (g : Geo) (vsc : Bool) (one : UInt32) (s : St) : St :=
 
 /-- The cleanup pass (D.3.4), mode-aware; the `VIS` bits are cleared afterwards. -/
 def cleanupPassM (g : Geo) (vsc : Bool) (one : UInt32) (s : St) : St :=
-  clearVis (scanBlock (cuColM g vsc one) g s)
+  clearVis (scanCleanup (cuColM g vsc one) (becomeSigM g vsc one false) (cuStepM g vsc one) g rfl s)
 
 /-! ## D.6 — raw significance propagation and magnitude refinement -/
 
@@ -272,7 +272,7 @@ def cleanupPassM (g : Geo) (vsc : Bool) (one : UInt32) (s : St) : St :=
 
 /-- A raw significance propagation pass (D.6). -/
 def rawSigPropPass (g : Geo) (vsc : Bool) (one : UInt32) (s : St) : St :=
-  scanBlock (rawSpCol g vsc one) g s
+  scanSkipping (rawSpCol g vsc one) (spSkip g) (rawSpStep g vsc one) g rfl s
 
 /-- One raw magnitude refinement step (`Spec.Tier1.rawMagRefStep`): the coefficients of
 `mrStep`; the refinement bit is a raw bit. -/
@@ -290,7 +290,8 @@ def rawSigPropPass (g : Geo) (vsc : Bool) (one : UInt32) (s : St) : St :=
   if mrSkip g s i rows then s else colRows (rawMrStep one) g.st rows s i
 
 /-- A raw magnitude refinement pass (D.6). -/
-def rawMagRefPass (g : Geo) (one : UInt32) (s : St) : St := scanBlock (rawMrCol g one) g s
+def rawMagRefPass (g : Geo) (one : UInt32) (s : St) : St :=
+  scanSkipping (rawMrCol g one) (mrSkip g) (rawMrStep one) g rfl s
 
 /-! ## D.5, D.7 — end of a pass -/
 

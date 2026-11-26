@@ -16,7 +16,7 @@ the control structure deliberately follows the spec pass by pass and step by ste
 
 | T.800 | spec (`Spec.Tier1`) | here |
 |---|---|---|
-| D.1 scan | `scanOrder`, `stripeColumns` | `scanBlock` → `scanCols` → `colRows` (`colRowsU`) |
+| D.1 scan | `scanOrder`, `stripeColumns` | `scanSpans` → `spanStripes` → `stripeLoop` (proved equal to `scanBlock`) |
 | D.3.1 + D.3.2 | `sigPropStep`, `zeroCode`, `becomeSignificant`, `decodeSign` | `spStep`, `zeroCode`, `becomeSig` |
 | D.3.3 | `magRefStep` | `mrStep` |
 | D.3.4 | `cleanupColumn`, `cleanupStep`, `runLengthColumn`, `clearVisited` | `cuCol`, `cuStep`, `clearVis` |
@@ -45,8 +45,8 @@ the control structure deliberately follows the spec pass by pass and step by ste
   (sign · magnitude). No `Nat` power or shift on the hot path (`one = 1 <<< p` in `UInt32`).
 * **Zero-column skipping.** In the significance propagation and magnitude refinement
   passes, a full stripe column (four rows) whose four flag words have nothing to code
-  (`spSkip`, `mrSkip`) is skipped with one test; in the cleanup pass such columns take the
-  run-length path of D.3.4 (one decision per column).
+  (`spSkip`, `mrSkip`) is skipped. The flag test stops at the first disqualifying word.
+  In the cleanup pass eligible columns take the run-length path of D.3.4.
 * **In-place updates.** The state `St` (MQ registers, flags, magnitudes) is destructured
   before each update and rebuilt after, so every array stays unique and is updated in place.
 
@@ -179,9 +179,134 @@ the top, columns from the left). Spec: `Spec.Tier1.stripeColumns`. -/
 @[inline] def scanBlock (col : St → Nat → Nat → St) (g : Geo) (s : St) : St :=
   scanStripes col g ((g.h + 3) / 4) s 0
 
+/-- Rows left for ordinary coefficient coding after the pass-specific column prefix
+(zero-column skip or cleanup run-length decision). -/
+structure RowSpan where
+  /-- Number of rows to code. -/
+  count : Nat
+  /-- Bordered index of the first such row. -/
+  index : Nat
+  /-- Decoder after the prefix. -/
+  state : St
+
+/-- Reference interpretation of the column prefix followed by its row scan. -/
+@[inline] def spanColumn (start : St → Nat → Nat → RowSpan) (step : St → Nat → St)
+    (st : Nat) (s : St) (i rows : Nat) : St :=
+  let r := start s i rows
+  colRows step st r.count r.state r.index
+
+/-- Scan the pending rows, then the remaining columns of this stripe. The next column
+and current row have independent cursors. Both backedges pass the decoder fields
+separately so the specialized loop only returns a state at the end of the stripe. -/
+@[specialize] def stripeLoop (start : St → Nat → Nat → RowSpan) (step : St → Nat → St)
+    (st rows cols top pending i : Nat) (mq : MQ.Dec) (fl mags : Array UInt32) : St :=
+  match pending with
+  | n + 1 =>
+    match step ⟨mq, fl, mags⟩ i with
+    | ⟨mq, fl, mags⟩ => stripeLoop start step st rows cols top n (i + st) mq fl mags
+  | 0 =>
+    match cols with
+    | 0 => ⟨mq, fl, mags⟩
+    | k + 1 =>
+      match start ⟨mq, fl, mags⟩ top rows with
+      | ⟨n, j, ⟨mq, fl, mags⟩⟩ =>
+        stripeLoop start step st rows k (top + 1) n j mq fl mags
+termination_by (cols, pending)
+
+/-- Stripes in D.1 order, using the fused row/column kernel for each. -/
+@[specialize] def spanStripes (start : St → Nat → Nat → RowSpan) (step : St → Nat → St)
+    (g : Geo) : Nat → St → Nat → St
+  | 0, s, _ => s
+  | k + 1, ⟨mq, fl, mags⟩, y =>
+    let s := stripeLoop start step g.st (min 4 (g.h - y)) g.w ((y + 1) * g.st + 1)
+      0 0 mq fl mags
+    spanStripes start step g k s (y + 4)
+
+/-- Compact production scan for a pass specified by its column prefix and single-row step. -/
+@[inline] def scanSpans (start : St → Nat → Nat → RowSpan) (step : St → Nat → St)
+    (g : Geo) (s : St) : St :=
+  spanStripes start step g ((g.h + 3) / 4) s 0
+
+section fused
+
+variable (start : St → Nat → Nat → RowSpan) (step : St → Nat → St)
+
+private theorem stripeLoop_eq (st rows cols top n i : Nat) (s : St) :
+    stripeLoop start step st rows cols top n i s.mq s.flags s.mags =
+      scanCols (spanColumn start step st) rows cols
+        (colRows step st n s i) top := by
+  cases n with
+  | succ n =>
+    rw [stripeLoop]
+    change _ = scanCols _ _ _ (colRows step st n (step s i) (i + st)) _
+    exact stripeLoop_eq st rows cols top n (i + st) (step s i)
+  | zero =>
+    rw [stripeLoop.eq_def]
+    cases cols with
+    | zero => rfl
+    | succ k =>
+      rw [scanCols]
+      let r := start s top rows
+      exact stripeLoop_eq st rows k (top + 1) r.count r.index r.state
+termination_by (cols, n)
+
+private theorem spanStripes_eq (g : Geo) (k : Nat) (s : St) (y : Nat) :
+    spanStripes start step g k s y =
+      scanStripes (spanColumn start step g.st) g k s y := by
+  induction k generalizing s y with
+  | zero => rfl
+  | succ k ih =>
+    simp only [spanStripes, scanStripes, ih, stripeLoop_eq]
+    rfl
+
+/-- D.1. The fused scan returns the entire original state for every geometry, prefix
+and row operation, including zero extents and a short final stripe. -/
+theorem scanSpans_eq_scanBlock (g : Geo) (s : St) :
+    scanSpans start step g s = scanBlock (spanColumn start step g.st) g s :=
+  spanStripes_eq start step g _ s 0
+
+end fused
+
+/-- A skipped column has no pending rows. Other columns start at their top row. -/
+@[inline] def skipSpan (skip : St → Nat → Nat → Bool) (s : St) (i rows : Nat) : RowSpan :=
+  ⟨if skip s i rows then 0 else rows, i, s⟩
+
+/-- Logical column action for a pass with a zero-column skip. -/
+@[inline] def skipColumn (skip : St → Nat → Nat → Bool) (step : St → Nat → St)
+    (g : Geo) (t : St) (i rows : Nat) : St :=
+  if skip t i rows then t else colRows step g.st rows t i
+
+/-- A nested scan with a matching column prefix. Retaining the original named column
+lets the reader and storage proofs follow the actual skip and run-length decisions. -/
+@[inline] def scanPass (col : St → Nat → Nat → St) (start : St → Nat → Nat → RowSpan)
+    (step : St → Nat → St) (g : Geo) (_ : col = spanColumn start step g.st) (s : St) : St :=
+  scanBlock col g s
+
+@[inline] private def scanPassFast (col : St → Nat → Nat → St) (start : St → Nat → Nat → RowSpan)
+    (step : St → Nat → St) (g : Geo) (_ : col = spanColumn start step g.st) (s : St) : St :=
+  scanSpans start step g s
+
+/-- The compiler replaces the nested production scan with the proved register-carrying loop. -/
+@[csimp] theorem scanPass_eq_fast : @scanPass = @scanPassFast := by
+  funext col start step g h s
+  rw [scanPass, scanPassFast, scanSpans_eq_scanBlock, h]
+
+/-- Run the fused scan with the same skipped columns as the named pass. -/
+@[inline] def scanSkipping (col : St → Nat → Nat → St) (skip : St → Nat → Nat → Bool)
+    (step : St → Nat → St) (g : Geo) (h : col = skipColumn skip step g) (s : St) : St :=
+  scanPass col (skipSpan skip) step g (by
+    rw [h]
+    funext t i rows
+    cases e : skip t i rows <;> simp [skipColumn, spanColumn, skipSpan, e, colRows, colRowsU]) s
+
 /-- OR of the four flag words of a full stripe column at `i`. -/
 @[inline] def colOr (g : Geo) (fl : Array UInt32) (i : Nat) : UInt32 :=
   fget fl i ||| fget fl (i + g.st) ||| fget fl (i + 2 * g.st) ||| fget fl (i + 3 * g.st)
+
+/-- Read down a full column until a flag rules out the skip or run-length path. -/
+@[inline] def colClear (g : Geo) (fl : Array UInt32) (i : Nat) (mask : UInt32) : Bool :=
+  fget fl i &&& mask == 0 && fget fl (i + g.st) &&& mask == 0 &&
+    fget fl (i + 2 * g.st) &&& mask == 0 && fget fl (i + 3 * g.st) &&& mask == 0
 
 /-! ## D.3.1 — significance propagation pass -/
 
@@ -195,14 +320,15 @@ marked visited. Spec: `Spec.Tier1.sigPropStep`. -/
 coefficient with no significant neighbour is skipped, and since none is coded no flag word of
 the column changes). -/
 @[inline] def spSkip (g : Geo) (s : St) (i rows : Nat) : Bool :=
-  rows == 4 && colOr g s.flags i &&& SIG_NBRS == 0
+  rows == 4 && colClear g s.flags i SIG_NBRS
 
 /-- One stripe column of the significance propagation pass. -/
 @[inline] def spCol (g : Geo) (one : UInt32) (s : St) (i rows : Nat) : St :=
   if spSkip g s i rows then s else colRows (spStep g one) g.st rows s i
 
 /-- The significance propagation pass at the plane of bit value `one` (D.3.1). -/
-def sigPropPass (g : Geo) (one : UInt32) (s : St) : St := scanBlock (spCol g one) g s
+def sigPropPass (g : Geo) (one : UInt32) (s : St) : St :=
+  scanSkipping (spCol g one) (spSkip g) (spStep g one) g rfl s
 
 /-! ## D.3.3 — magnitude refinement pass -/
 
@@ -219,14 +345,15 @@ Table D.4 context and is marked refined. Spec: `Spec.Tier1.magRefStep`. -/
 
 /-- A full column with no significant coefficient refines nothing. -/
 @[inline] def mrSkip (g : Geo) (s : St) (i rows : Nat) : Bool :=
-  rows == 4 && colOr g s.flags i &&& SIG == 0
+  rows == 4 && colClear g s.flags i SIG
 
 /-- One stripe column of the magnitude refinement pass. -/
 @[inline] def mrCol (g : Geo) (one : UInt32) (s : St) (i rows : Nat) : St :=
   if mrSkip g s i rows then s else colRows (mrStep one) g.st rows s i
 
 /-- The magnitude refinement pass at the plane of bit value `one` (D.3.3). -/
-def magRefPass (g : Geo) (one : UInt32) (s : St) : St := scanBlock (mrCol g one) g s
+def magRefPass (g : Geo) (one : UInt32) (s : St) : St :=
+  scanSkipping (mrCol g one) (mrSkip g) (mrStep one) g rfl s
 
 /-! ## D.3.4 — cleanup pass -/
 
@@ -239,12 +366,27 @@ Spec: `Spec.Tier1.cleanupStep`. -/
 /-- The run-length condition (`Spec.Tier1.runLengthColumn`): a full column whose four
 coefficients are insignificant, unvisited and without significant neighbours. -/
 @[inline] def rlCond (g : Geo) (s : St) (i rows : Nat) : Bool :=
-  rows == 4 && colOr g s.flags i &&& (SIG ||| VIS ||| SIG_NBRS) == 0
+  rows == 4 && colClear g s.flags i (SIG ||| VIS ||| SIG_NBRS)
 
-/-- One stripe column of the cleanup pass (D.3.4): run-length mode — one decision in context
+/-- Prefix of a cleanup column (D.3.4): run-length mode — one decision in context
 17; on `1`, two UNIFORM (18) decisions give the row `r` of the first significant coefficient,
 which becomes significant, and normal coding resumes at row `r + 1` — or coefficient by
 coefficient. Spec: `Spec.Tier1.cleanupColumn`. -/
+@[inline] def cleanupPrefix {α : Type} (g : Geo) (significant : St → Nat → St)
+    (visit : Nat → St → Nat → α) (s : St) (i rows : Nat) : α :=
+  if rlCond g s i rows then
+    let ⟨mq, fl, mags⟩ := s
+    let (run, mq) := mq.decode 17
+    if !run then visit 0 ⟨mq, fl, mags⟩ i
+    else
+      let (b1, mq) := mq.decode 18
+      let (b0, mq) := mq.decode 18
+      let r := (if b1 then 2 else 0) + (if b0 then 1 else 0)
+      let s := significant ⟨mq, fl, mags⟩ (i + r * g.st)
+      visit (3 - r) s (i + (r + 1) * g.st)
+  else visit rows s i
+
+/-- One cleanup column, including row coding after the run-length prefix. -/
 @[inline] def cuCol (g : Geo) (one : UInt32) (s : St) (i rows : Nat) : St :=
   if rlCond g s i rows then
     let ⟨mq, fl, mags⟩ := s
@@ -258,6 +400,18 @@ coefficient. Spec: `Spec.Tier1.cleanupColumn`. -/
       colRows (cuStep g one) g.st (3 - r) s (i + (r + 1) * g.st)
   else colRows (cuStep g one) g.st rows s i
 
+/-- Run the fused scan with the same run-length prefix and row suffix as the named cleanup pass. -/
+@[inline] def scanCleanup (col : St → Nat → Nat → St) (significant step : St → Nat → St)
+    (g : Geo) (h : col = cleanupPrefix g significant (colRows step g.st)) (s : St) : St :=
+  scanPass col (cleanupPrefix g significant (fun n t j => ⟨n, j, t⟩)) step g (by
+    rw [h]
+    funext t i rows
+    unfold spanColumn cleanupPrefix
+    split
+    · dsimp only
+      split <;> rfl
+    · rfl) s
+
 /-- Clear the `VIS` bit of words `i, i + 1, …` (`k` of them). -/
 def clearVisFrom (fl : Array UInt32) : Nat → Nat → Array UInt32
   | 0, _ => fl
@@ -270,7 +424,8 @@ def clearVisFrom (fl : Array UInt32) : Nat → Nat → Array UInt32
 
 /-- The cleanup pass at the plane of bit value `one` (D.3.4), then the `VIS` bits are
 cleared. -/
-def cleanupPass (g : Geo) (one : UInt32) (s : St) : St := clearVis (scanBlock (cuCol g one) g s)
+def cleanupPass (g : Geo) (one : UInt32) (s : St) : St :=
+  clearVis (scanCleanup (cuCol g one) (becomeSig g one false) (cuStep g one) g rfl s)
 
 /-! ## D.2 — the sequence of coding passes -/
 
