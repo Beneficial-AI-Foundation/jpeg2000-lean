@@ -17,7 +17,6 @@ Design document: Plan.md
   becomes current. Proof tasks name their theorem IDs from Plan.md §4 (S1–S6, C1–C10).
 
 ## Current wave
-Wave 43 (partially integrated): 8.2c (wt)
 
 
 ## Branches and PRs
@@ -302,13 +301,15 @@ Plan.md §7 row 8, §6. Exit: **M8**: the §6 targets met on the benchmark set, 
 | 8.2b | Inverse DWT: column layout / cache-friendly batches, fewer copies; keep `Spec/DWTPlane*` proofs | 8.1 | `JPEG2000/DWT53.lean`, `JPEG2000/DWT97.lean`, `Spec/DWTPlane*` | wt | split (into 8.2b1–8.2b2) |
 | 8.2b1 | Profile and optimize the checked inverse 5/3 row and batched column layout and copying in native reconstruction, preserving exact overflow, parity, fallback and sample relations. | 8.1 | JPEG2000/DWT53.lean and matching Spec/DWTPlane and Spec/Resources/WaveletCost proofs | wt | done (2026-11-26) |
 | 8.2b2 | Profile and optimize the checked inverse 9/7 row and batched column layout and copying, including native fallback, preserving the C8 and C9 claims. | 8.1 | JPEG2000/DWT97.lean and matching Spec/DWTPlane and Spec/Resources/WaveletCost proofs | wt | done (2026-12-12) |
-| 8.2c | Tier-2 and assembly fixed costs (large single-tile images: 10–20× OpenJPEG on issue19517-8 even at reduce 2) | 8.1 | `JPEG2000/Tier2/*`, `JPEG2000/Assemble.lean`, matching `Spec/*` | wt | doing (2026-12-12) |
+| 8.2c | Tier-2 and assembly fixed costs (large single-tile images: 10–20× OpenJPEG on issue19517-8 even at reduce 2) | 8.1 | `JPEG2000/Tier2/*`, `JPEG2000/Assemble.lean`, matching `Spec/*` | wt | done (2026-12-12) |
 | 8.3 | Parallel code-block / tile decoding with pure `Task`s | 8.1 | `JPEG2000/Parallel.lean` | new | split (into 8.3a–8.3b) |
 | 8.3a | Batch independent Tier-1 code-block decoding with bounded pure Task.spawn on the public path. Prove order, error and serial result preservation and bound speculative work and temporary allocation. Measure single-tile multicore behavior. | 8.1 | JPEG2000/Parallel.lean, actual block dispatch and matching proofs and tests | wt | done (2026-11-26; recovered 2026-12-12 — multicore measurements move to 8.1b2) |
 | 8.3b | Add bounded parallel tile/component inverse transforms on the public path, preserving tile order, cumulative packet limits, deterministic first failure and work/storage bounds. Verify enabled and serial results and performance. | 8.3a | JPEG2000/Parallel.lean, production reconstruction and matching proof modules | wt | done (2026-12-12) |
 | 8.2e | Checked ICT/colour stage is now the top cost on `_00042`, issue208, kodak (8.1c): ~40 % of instructions are GMP big-integer allocation in `compactICT`/`WideICT` (8.2b2 profile) plus per-sample `Source.get?` reads — use fixed-width arithmetic and direct plane access with proved bounds, keep C8/C9 | 8.1c | `JPEG2000/IrreversibleDispatch.lean`, `JPEG2000/MCT.lean`, matching `Spec/*` | wt | done (2026-12-12) |
 | 8.3c | Adaptive Tier-1 parallel window: skip task spawning for bands with few code-blocks (8.1c: +58–61 % on _00042/issue208), keep `= serial` proofs | 8.3b | `JPEG2000/Parallel.lean`, `Spec/Parallel.lean` | wt | done (2026-12-12) |
-| 8.4 | M8 check | 8.1b2, 8.1c, 8.2a, 8.2d3, 8.2b1, 8.2b2, 8.2c, 8.3b | — | solo | todo |
+| 8.2f | Large-plane fixed costs found by 8.2c: `Plane.zero` fills byte by byte (~13 % of issue19517-8 r2 instructions; also ~4 % on 9/7 files), dequantisation reads cells through `Plane.get?` (~6 %), `MCT.dcShiftClampRev` (~⅓ of remaining placement) — bulk fill / direct reads with proved bounds, keep statements | 8.2c | `JPEG2000/Bytes.lean`, `JPEG2000/Quant.lean`, `JPEG2000/MCT.lean` (dcShift only), matching `Spec/*` | wt | todo |
+| 8.2g | Inverse 5/3 on large planes: ~60 % of issue19517-8 r2 decode after 8.2c (still 6.9× OpenJPEG at r2, 4.9× at r1); apply the 8.2b2 line-kernel approach (unboxed `Vector Int32` lines, no packed scratch copies), keep C8/C9 statements | 8.2c | `JPEG2000/DWT53.lean`, `Spec/DWTPlane/*` (5/3 parts) | wt | todo |
+| 8.4 | M8 check | 8.1b2, 8.1c, 8.2a, 8.2d3, 8.2b1, 8.2b2, 8.2c, 8.2e, 8.2f, 8.2g, 8.3b, 8.3c | — | solo | todo |
 The phase 8 base commit `ab81f99` passed both hosted CI runs (45823440639 and 45823448402), including both Linux, macOS and corpus jobs.
 
 Pre-optimization profile (2026-11-26, M7 decoder at `83f96ba`, aarch64, eight available cores). All 15 original benchmark files decoded with `bench --runs 1`. Relative to the stored OpenJPEG single-thread times, decode plus interleaving ranged from 2.92× to 22.70×. The separate stage timer captured only 37% of native decoding on `_00042.j2k`, 41% on `issue208.jp2` and 47% on `kodak_2layers_lrcp.j2c`. Task 8.1b1 now uses aligned public workloads and a separate native stage process. In a separate five-run median on the same checkout, `pacs.ge.j2k` took 74.6 ms and `cthead1.j2k` took 13.5 ms. The compiled profile on these two files sampled MQ decisions and renormalisation, Tier-1 stripe scanning and VIS clearing, and inverse 5/3 lifting. Final target verification uses paired measurements of both codecs on the expanded fixed set.
@@ -611,6 +612,10 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 * `lake env lean` on a scratch file does not apply the lakefile's `autoImplicit := false` — a missing binder can pass there and fail in `lake build`. `diff-segments.py` needs `lake build segment-dump` first.
 * Chains of `exact … (by decide)` over `fadd`-style mask lemmas can time out in whnf; `repeat' (with_reducible apply …)` works (recursive hypothesis last).
 
+* `{ bs with f := bs.f.set … }` on an element still stored in an array copies `bs.f` every time — take the element out (placeholder at that index) before updating it (8.2c `holeBand`). `ByteArray.copySlice` row copies are in place when the destination is unique (check the IR).
+* `rw [Array.getElem?_eq_none (by omega)]` fails (omega runs before the array/index are known) — pass `(xs := d) (i := j)`. v4.36 deprecates `if_pos`/`if_neg` and has no `split_ifs` without Mathlib: `repeat' split` then `first | rfl | omega`.
+* callgrind: `callgrind_control -d` mid-run leaves the final part unusable; `--toggle-collect='*Fn*'` attributes one stage cleanly.
+
 ## Decisions and deviations from the design document
 * 2026-12-12 — Recovered the parked wave 41 (local only, never pushed): commits for 8.1b1, 8.2b1, 8.2d1 and the uncommitted 8.3a merge, plus its ledger. Completed the merge, registered `Spec.Parallel` and 8 unlisted theorems, merged `origin/main` (Phases 0–7, 10 and docs, all merged). Gate green. PR #7 had merged empty, so Phase 8 gets a new PR.
 
@@ -713,11 +718,14 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 
 * 8.2d3: cleanup steps clear VIS for the coefficient they visit (`cuStepV`, `cuStepMV`); after the scan only border words are cleared (`clearBorder`) instead of the full (w+2)(h+2) sweep. Swapped in by `@[csimp] cleanupPass_eq_fused` / `cleanupPassM_eq_fused` (fallback to the old code unless row stride is w+2, which both decoders build). Tier-1 instructions on 123.j2c 9.65 G → 8.99 G (−6.9 %); Tier-1 wall time 0–4 % faster on p0_07, p0_08, zoo1, Bretagne2, 123 (the sweep was a cheap sequential loop). No allocation change.
 
+* 8.2c: Tier-2 `readBodyFast` takes the band out of its array before updating a code-block (was quadratic in blocks per band: one packet carries every block of a band on single-precinct streams); `Assemble.blitRowFast` copies whole rows with `ByteArray.copySlice` when in range, else falls back. Both `@[csimp]` (`readBody_eq_fast`, `blitRow_eq_fast`), statements unchanged. issue19517-8 public decode r2 5.55 → 4.20 s (−24 %), r1 17.71 → 15.86 s (−10 %); parse+Tier-2 1277 → 193 ms and placement 516 → 231 ms at r2; other files −0.4 to −3 %. Still 6.9× (r2) / 4.9× (r1) OpenJPEG CPU time — remaining cost in 5/3 (→ 8.2g) and plane fills / dequant (→ 8.2f).
+
 ## Blocked / questions for the human
 
 * Resolved for the benchmark set (Plan §8.4): the extracted issue19517-8 stream is already pinned. At reduce 1 it yields roughly 53 Mpx within the default limits. Task 8.1b adds this defined workload to both benchmark drivers.
 * M5 reading: is "T.803 profile 0 and 1 pass" satisfied by class 1 (52/52, as OpenJPEG's own suite gates), or must class 0 pass too? Class 0 is 12/26 and every failure is shared with OpenJPEG (reference artefacts). Proceeding with class 1; `conformance --gate-class0` is ready if class 0 is required.
 * Resolved in wave 30. Public C9 now uses checked native reconstruction with exact reversible samples through 38 bits and the C8 error bound plus final rounding for irreversible samples. See `docs/c9.md`.
+* (2026-12-12, from 8.2c) Tier-2 still parses packets of resolution levels that a reduction discards. Skipping them would speed reduced decodes but changes which malformed streams are rejected at reduce > 0 (errors in discarded packets would no longer be reported). Allowed as a deviation? Until answered, packets keep being parsed.
 
 ## Log (append-only; one line per integrated wave)
 * 2026-11-25 — wave 0 (phase 0, PR #1): ledger bootstrapped from Plan.md §7; draft PR #1 opened; commit "wave 0: ledger"
@@ -788,3 +796,4 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 * 2026-12-12 — wave 43 (phase 8, PR #11, partial): 8.2e (fixed-width checked ICT, −59–72 % decode on ICT-bound files) integrated; gate: 37 suites, hygiene OK, class 1 52/52, jp2 9/9, PDF images 42/42; 8.3c, 8.2d3, 8.2c pending
 * 2026-12-12 — wave 43 (phase 8, PR #11, cont.): 8.3c (adaptive Tier-1 window) integrated; gate: 37 suites (parallel-decode 53 comparisons), hygiene OK, class 1 52/52, jp2 9/9, PDF images 42/42; 8.2d3, 8.2c pending
 * 2026-12-12 — wave 43 (phase 8, PR #11, cont.): 8.2d3 (VIS clear fused into cleanup, −6.9 % Tier-1 instructions) integrated; gate: 37 suites, hygiene OK, class 1 52/52, jp2 9/9, segments/coefficients 32/32; 8.2c pending
+* 2026-12-12 — wave 43 (phase 8, PR #11, end): 8.2c (in-place Tier-2 body reads, slice-copy placement; issue19517-8 −24 % r2) integrated; wave complete (8.2e, 8.3c, 8.2d3, 8.2c done); new tasks 8.2f, 8.2g; gate: 37 suites, hygiene OK, class 1 52/52, jp2 9/9, segments/coefficients 32/32, PDF images 42/42; loop deadline 16:00 UTC had passed — loop ended after this wave
