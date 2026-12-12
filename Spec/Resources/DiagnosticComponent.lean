@@ -242,7 +242,7 @@ private def visitReader (wide : Bool) (r : Nat) (pr : PrecinctOut) (hp : pr ∈ 
 private def narrow : A (L := L) (data := data) (cap := cap) (fun _ => True)
     (JPEG2000.ReversibleDispatch.narrow L data tc d F red ps) := by
   unfold JPEG2000.ReversibleDispatch.narrow
-  dsimp only
+  simp only [JPEG2000.WideAssembly.visitDecoded_eq]
   split
   · exact unsupported _ (reductionText ctx.reduction ctx.levels)
   apply chain (packedZero L _ ctx.area)
@@ -258,6 +258,7 @@ private def narrow : A (L := L) (data := data) (cap := cap) (fun _ => True)
 private def compactBands : A (L := L) (data := data) (cap := cap) (fun _ => True)
     (JPEG2000.IrreversibleDispatch.compactBands L data tc d F red ps) := by
   unfold JPEG2000.IrreversibleDispatch.compactBands
+  simp only [JPEG2000.WideAssembly.visitDecoded_eq]
   apply chain (checked L .assemble _ _ (Nat.max_le.mpr ⟨ctx.reduction,ctx.levels⟩))
   intro _ _
   apply chain (packedZero L _ ctx.area)
@@ -283,7 +284,7 @@ private def compactBands : A (L := L) (data := data) (cap := cap) (fun _ => True
 private def wideBands : A (L := L) (data := data) (cap := cap)
     (fun p => p.rect = Assemble.reduceRect tc.rect red) (JPEG2000.WideAssembly.tileComp L data tc d F red ps) := by
   unfold JPEG2000.WideAssembly.tileComp
-  dsimp only
+  simp only [JPEG2000.WideAssembly.visitDecoded_eq]
   split
   · exact unsupported _ (reductionText ctx.reduction ctx.levels)
   apply chain (checked L .assemble _ _ ctx.levels)

@@ -41,7 +41,7 @@ private theorem narrow_eq (L : Limits) (data : ByteArray) (tc : TileCompGeom) (d
         (if sat = 0 then JPEG2000.DWT53.idwt53Fast p (Assemble.reduceRect tc.rect red)
           (tc.params.levels-red) else none,sat)) := by
   unfold JPEG2000.ReversibleDispatch.narrow revBands
-  dsimp only
+  simp only [JPEG2000.WideAssembly.visitDecoded_eq]
   split <;> simp only [bind_assoc] <;> rfl
 
 /-- The actual reversible Mallat plane when the packed DWT is reached. -/
@@ -214,17 +214,29 @@ A visit can touch a descriptor, copy a byte, or process a coefficient. At the
 byte projection allow a full 47-byte coefficient payload for each charged unit. -/
 def assemblyRate (p : Prices) := p.visits+p.headers+p.refs+47*(p.bytes+p.operandBytes)
 
+-- Each record is exposed to each reader at most once per precision attempt. Price
+-- the pair tasks, slice/list slots, options, joins and even a discarded Tier-1 refusal
+-- (one fixed literal of at most 128 bytes). This also covers skipped records.
+private def workerRate (p : Prices) :=
+  assemblyRate p + 256*(p.visits+p.headers+p.refs+p.bytes)
+
 private def component (p : Prices) (L : Limits) (h : Header) (data : ByteArray)
     (g : Progression.Layout) (c : Coding) (a : Option TileCodeBlocks) (red : Nat) (i : Fin g.numComps) :=
   let tc := g.comp i
   let m := AssemblyCost.component L h data g c a i red
   let w := transforms p L data tc (h.siz.components.getD i default).depth.toNat
     (Assemble.fracBitsOf h.siz (c.mctApplies h.siz) i) red (AssemblyCost.selected a i)
+  -- Reserve the entire retained topology twice. This covers work past the first
+  -- rejected placement and a possible wide retry without assuming either succeeds.
+  let nl := tc.params.levels-red
+  let workers := 2 * AssemblyCost.topology nl (AssemblyCost.selected a i)
+    (fun _ _ => AssemblyCost.blockBound data nl) * workerRate p
   -- Reserve both Mallat inputs, even if only one attempt gets past allocation.
-  (m.1, m.2*(assemblyRate p) + w + (4+47)*p.bytes*AssemblyCost.planeArea tc red)
+  (m.1, m.2*(assemblyRate p) + workers + w + (4+47)*p.bytes*AssemblyCost.planeArea tc red)
 
 private def perComponent (p : Prices) (L : Limits) (n : Nat) (caps : StoreCaps) :=
-  assemblyBudget L n caps*(assemblyRate p) + transformBudget p L + 1
+  assemblyBudget L n caps*(assemblyRate p) + assemblyBudget L n caps*workerRate p +
+    transformBudget p L + 1
 
 private theorem component_le {L : Limits} {h : Header} {data : ByteArray} {t : Nat}
     {g : Progression.Layout} {c : Coding} (parsed : Header.parse L data = .ok h)
@@ -243,6 +255,12 @@ private theorem component_le {L : Limits} {h : Header} {data : ByteArray} {t : N
   have bound : (AssemblyCost.component L h data g c a i red).2 ≤ assemblyBudget L data.size caps := by
     exact Nat.le_trans cost (Nat.add_le_add_left (Nat.mul_le_mul_left 2 top) _)
   have weighted := Nat.mul_le_mul_right (assemblyRate p) bound
+  have grid := AssemblyCost.topology_budget data ((g.comp i).params.levels-red)
+    (AssemblyCost.selected a i) _ _ _ _ _ (stores i)
+  have workers := Nat.mul_le_mul_right (workerRate p)
+    (Nat.le_trans (Nat.mul_le_mul_left 2 (Nat.le_trans grid top))
+      (Nat.le_add_left (m := 5*L.maxWorkSamples) _))
+  change _ ≤ assemblyBudget L data.size caps * workerRate p at workers
   have wave := transforms_bound p L data (g.comp i) (h.siz.components.getD i default).depth.toNat
     (Assemble.fracBitsOf h.siz (c.mctApplies h.siz) i) red (AssemblyCost.selected a i) within.1 hd
   exact ⟨erase, by dsimp only [component,perComponent]; omega⟩

@@ -32,8 +32,8 @@ def narrow (L : Limits) (data : ByteArray) (tc : TileCompGeom) (depth F reduce :
   let nl := p.levels - reduce
   let rect := Assemble.reduceRect tc.rect reduce
   let plane ← Plane.zeroChecked L Assemble.loc rect.width rect.height
-  let (pl, sat) ← WideAssembly.visitBlocks nl precs (plane, 0) fun (dst, sat) r b cb => do
-    let o ← checkedBlock data p r b cb
+  let (pl, sat) ← WideAssembly.visitDecoded L nl precs (plane, 0) (checkedBlock data p)
+      fun (dst, sat) r b cb o => do
     let q := Spec.Quant.bandQuant p depth r b
     let (pl, ok) ← Quant.dequantBlock dst rect nl r b cb.geom.rect q F o
     return (pl, if ok then sat else sat+1)

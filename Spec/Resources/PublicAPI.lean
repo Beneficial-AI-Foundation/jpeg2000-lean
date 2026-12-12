@@ -6,8 +6,10 @@ import Spec.ColorResources.DiagnosticImage
 # Resource bounds at the byte-input APIs (Plan.md §§3–4, S2/S3)
 
 The observations count the source operations and logical allocations in the native,
-mapping and display meters once each. Diagnostic construction adds work, temporary
-storage and the final retained record. Optional interleaving uses its own byte limit.
+mapping and display meters once each. The native source meter reserves both full block
+walks, including speculative readers and their fixed diagnostics. The ordered error
+trace adds construction cost and the final retained record. Optional interleaving uses
+its own byte limit.
 -/
 
 namespace JPEG2000.Spec.Resources.PublicAPI
