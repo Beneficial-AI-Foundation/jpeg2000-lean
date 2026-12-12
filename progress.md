@@ -17,7 +17,7 @@ Design document: Plan.md
   becomes current. Proof tasks name their theorem IDs from Plan.md §4 (S1–S6, C1–C10).
 
 ## Current wave
-Wave 43 (partially integrated): 8.2d3 (wt), 8.2c (wt), 8.3c (wt)
+Wave 43 (partially integrated): 8.2d3 (wt), 8.2c (wt)
 
 
 ## Branches and PRs
@@ -307,7 +307,7 @@ Plan.md §7 row 8, §6. Exit: **M8**: the §6 targets met on the benchmark set, 
 | 8.3a | Batch independent Tier-1 code-block decoding with bounded pure Task.spawn on the public path. Prove order, error and serial result preservation and bound speculative work and temporary allocation. Measure single-tile multicore behavior. | 8.1 | JPEG2000/Parallel.lean, actual block dispatch and matching proofs and tests | wt | done (2026-11-26; recovered 2026-12-12 — multicore measurements move to 8.1b2) |
 | 8.3b | Add bounded parallel tile/component inverse transforms on the public path, preserving tile order, cumulative packet limits, deterministic first failure and work/storage bounds. Verify enabled and serial results and performance. | 8.3a | JPEG2000/Parallel.lean, production reconstruction and matching proof modules | wt | done (2026-12-12) |
 | 8.2e | Checked ICT/colour stage is now the top cost on `_00042`, issue208, kodak (8.1c): ~40 % of instructions are GMP big-integer allocation in `compactICT`/`WideICT` (8.2b2 profile) plus per-sample `Source.get?` reads — use fixed-width arithmetic and direct plane access with proved bounds, keep C8/C9 | 8.1c | `JPEG2000/IrreversibleDispatch.lean`, `JPEG2000/MCT.lean`, matching `Spec/*` | wt | done (2026-12-12) |
-| 8.3c | Adaptive Tier-1 parallel window: skip task spawning for bands with few code-blocks (8.1c: +58–61 % on _00042/issue208), keep `= serial` proofs | 8.3b | `JPEG2000/Parallel.lean`, `Spec/Parallel.lean` | wt | doing (2026-12-12) |
+| 8.3c | Adaptive Tier-1 parallel window: skip task spawning for bands with few code-blocks (8.1c: +58–61 % on _00042/issue208), keep `= serial` proofs | 8.3b | `JPEG2000/Parallel.lean`, `Spec/Parallel.lean` | wt | done (2026-12-12) |
 | 8.4 | M8 check | 8.1b2, 8.1c, 8.2a, 8.2d3, 8.2b1, 8.2b2, 8.2c, 8.3b | — | solo | todo |
 The phase 8 base commit `ab81f99` passed both hosted CI runs (45823440639 and 45823448402), including both Linux, macOS and corpus jobs.
 
@@ -606,6 +606,8 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 * `lean -c` on a module can be OOM-killed (exit 137, ~13 GB) when `simp`/`rfl` unfolds `Plane.get`'s byte arithmetic — rewrite with equation lemmas (`NativeOutput.Source.read.eq_1`, `Option.getD_some`) and generalise `Int64` row values before case-splits. A silent `lake env lean` may be that kill: check the exit code. `unfold f; split` on a match with a catch-all splits the outer match — use `simp only [f]` + `dite_eq_left_of_eq_true`. To discharge an `if` condition with `h : a = b` give `simp` `eq_true h`, not `h`.
 * VM pauses can last 15–20 min (realtime moves, `/proc/uptime` doesn't); the bench's in-process monotonic clock doesn't see them — compare `time.time()` with `/proc/uptime` around runs.
 
+* Stage-level Tier-1 gains don't show up in wall time on 2 cores once 8.3b's tile/component tasks keep both cores busy — judge Tier-1 parallel changes with `--stage-pass` and public time together.
+
 ## Decisions and deviations from the design document
 * 2026-12-12 — Recovered the parked wave 41 (local only, never pushed): commits for 8.1b1, 8.2b1, 8.2d1 and the uncommitted 8.3a merge, plus its ledger. Completed the merge, registered `Spec.Parallel` and 8 unlisted theorems, merged `origin/main` (Phases 0–7, 10 and docs, all merged). Gate green. PR #7 had merged empty, so Phase 8 gets a new PR.
 
@@ -704,6 +706,8 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 
 * 8.2e: compact ICT rows computed in `Int64` (`WideICT.red64/green64/blue64`, exact on Int32 inputs: numerators < 2^50) in one pass reading planes directly (`IrreversibleDispatch.ictRows`), swapped in by `@[csimp] compactICT_eq_fast` (old definition stays for C8/C9; statements unchanged). Public decode `_00042` 1421→394 ms (−72 %), issue208 898→266 (−70 %), kodak 3233→1331 (−59 %); MCT now 3–9 % of the centred tile; the inverse 9/7 (35–50 %) is the top cost on those files, Tier-1 on kodak.
 
+* 8.3c: a band gets Tier-1 task windows only if it has ≥ 4 coded records and ≥ 8192 codeword bytes (`Parallel.worthSpawning`; thresholds chosen from per-band logs of 9 streams, every stream within 1.3 % of its best per-band choice). `WideAssembly.visitDecoded` uses `Parallel.foldWhen` (`foldWhen_eq`: equals serial for either decision; `foldWhen_true`: the parallel branch is `fold`, so the window bounds still apply). Bench replica (`Bench/Decode.lean foldBand`) follows the same rule. Tier-1 stage −59 % `_00042`, −36 % issue208, −13 % Bretagne2, −11 % kodak; public decode unchanged within noise (Tier-1 is a small share there).
+
 ## Blocked / questions for the human
 
 * Resolved for the benchmark set (Plan §8.4): the extracted issue19517-8 stream is already pinned. At reduce 1 it yields roughly 53 Mpx within the default limits. Task 8.1b adds this defined workload to both benchmark drivers.
@@ -777,3 +781,4 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 * 2026-12-12 — wave 42 (phase 8, PR #11, cont.): 8.1c (per-stage timing in the checked centred-tile path) integrated; new tasks 8.2e, 8.3c; 8.2b2 still running
 * 2026-12-12 — wave 42 (phase 8, PR #11, end): 8.2b2 (inverse 9/7 line kernel, 2.26× on the transform, −14–15 % decode on 9/7 files) integrated; wave complete (8.1c, 8.2b2, 8.3b done; 8.2d2 measured, not landed); gate: 37 suites, hygiene OK, class 1 52/52, jp2 9/9, PDF images 42/42, segments/coefficients 32/32; loop deadline 04:10 UTC had passed — loop ended after this wave
 * 2026-12-12 — wave 43 (phase 8, PR #11, partial): 8.2e (fixed-width checked ICT, −59–72 % decode on ICT-bound files) integrated; gate: 37 suites, hygiene OK, class 1 52/52, jp2 9/9, PDF images 42/42; 8.3c, 8.2d3, 8.2c pending
+* 2026-12-12 — wave 43 (phase 8, PR #11, cont.): 8.3c (adaptive Tier-1 window) integrated; gate: 37 suites (parallel-decode 53 comparisons), hygiene OK, class 1 52/52, jp2 9/9, PDF images 42/42; 8.2d3, 8.2c pending
