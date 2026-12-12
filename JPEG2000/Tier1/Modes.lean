@@ -251,6 +251,131 @@ def sigPropPassM (g : Geo) (vsc : Bool) (one : UInt32) (s : St) : St :=
 def cleanupPassM (g : Geo) (vsc : Bool) (one : UInt32) (s : St) : St :=
   clearVis (scanCleanup (cuColM g vsc one) (becomeSigM g vsc one false) (cuStepM g vsc one) g rfl s)
 
+/-! ### Clearing `VIS` inside the mode-aware cleanup pass (task 8.2d3) -/
+
+/-- `setSig` (`vis = false`) preserves the relation and leaves its own `VIS` clear. -/
+private theorem setSig_visOff {P : Nat → Prop} {a b : Array UInt32} (g : Geo) (vsc : Bool) (one : UInt32)
+    (neg : Bool) (mq : MQ.Dec) (mags : Array UInt32) (i : Nat)
+    (H : VisOffA P a b) (hi : fget a i = fget b i) :
+    VisOff P (setSig g vsc one false neg mq a mags i) (setSig g vsc one false neg mq b mags i) ∧
+      fget (setSig g vsc one false neg mq b mags i).flags i &&& VIS = 0 := by
+  have hn : (if neg = true then NEG else 0) &&& VIS = 0 := mask_vis _ _ _ (by decide) (by decide)
+  have m1 := mask_vis neg (SIG_S ||| NEG_S) SIG_S (by decide) (by decide)
+  have m2 := mask_vis neg (SIG_E ||| NEG_E) SIG_E (by decide) (by decide)
+  have m3 := mask_vis neg (SIG_W ||| NEG_W) SIG_W (by decide) (by decide)
+  have m4 := mask_vis neg (SIG_N ||| NEG_N) SIG_N (by decide) (by decide)
+  have H0 := H.fset i ((fget b i &&& ~~~VIS) ||| SIG ||| (if neg = true then NEG else 0) |||
+    (if false = true then VIS else 0)) (fun _ => visClr_of _ (own_vis _ _ hn))
+  have c0 : fget (fset b i ((fget b i &&& ~~~VIS) ||| SIG ||| (if neg = true then NEG else 0) |||
+      (if false = true then VIS else 0))) i &&& VIS = 0 := by
+    rw [fget_fset_eq]; split
+    · exact own_vis _ _ hn
+    · rename_i h
+      have hs : ¬ i < b.size := fun hs => h ⟨rfl, hs⟩
+      rw [fget_oob _ _ hs]; decide
+  unfold setSig
+  simp only [hi]
+  refine ⟨⟨rfl, rfl, ?_⟩, ?_⟩
+  · split
+    all_goals
+      repeat (first | with_reducible apply VisOffA.fadd | with_reducible exact H0)
+    all_goals first | assumption | decide
+  · split
+    all_goals
+      repeat' (first | with_reducible exact c0 | with_reducible apply fadd_vis)
+    all_goals first | assumption | decide
+
+/-- `becomeSigM` at a fresh index adds it to the cleared set. -/
+private theorem becomeSigM_visOff_ext {P : Nat → Prop} {F R : St} (g : Geo) (vsc : Bool) (one : UInt32)
+    (i : Nat) (H : VisOff P F R) (hi : ¬ P i) :
+    VisOff (fun k => P k ∨ k = i) (becomeSigM g vsc one false F i) (becomeSigM g vsc one false R i) := by
+  have hfi := H.fl.off i hi
+  obtain ⟨mqF, flF, mgF⟩ := F
+  obtain ⟨mqR, flR, mgR⟩ := R
+  obtain ⟨hmq, hmg, hA⟩ := H
+  simp only at hmq hmg hfi hA
+  subst hmq hmg
+  simp only [becomeSigM, hfi]
+  generalize (mqF.decode _) = p
+  obtain ⟨b, mq⟩ := p
+  obtain ⟨H', hc⟩ := setSig_visOff g vsc one (b != (scEntry (fget flR i) &&& 1 != 0)) mq mgF i hA hfi
+  exact ⟨H'.mq, H'.mags, H'.fl.ext i (H'.fl.off i hi) hc⟩
+
+/-- Mode-aware cleanup zero coding adds a fresh unvisited index to the cleared set. -/
+private theorem zeroCodeM_visOff_ext {P : Nat → Prop} {F R : St} (g : Geo) (vsc : Bool) (one : UInt32)
+    (i : Nat) (H : VisOff P F R) (hi : ¬ P i) (hc : fget R.flags i &&& VIS = 0) :
+    VisOff (fun k => P k ∨ k = i) (zeroCodeM g vsc one false F i) (zeroCodeM g vsc one false R i) := by
+  have hfi := H.fl.off i hi
+  obtain ⟨mqF, flF, mgF⟩ := F
+  obtain ⟨mqR, flR, mgR⟩ := R
+  obtain ⟨hmq, hmg, hA⟩ := H
+  simp only at hmq hmg hfi hA hc
+  subst hmq hmg
+  simp only [zeroCodeM, hfi]
+  generalize (mqF.decode _) = p
+  obtain ⟨b, mq⟩ := p
+  cases b
+  · simp only [Bool.false_eq_true, ↓reduceIte]
+    exact ⟨rfl, rfl, hA.ext i hfi hc⟩
+  · simp only [↓reduceIte]
+    exact becomeSigM_visOff_ext g vsc one i
+      (show VisOff P ⟨mq, flF, mgF⟩ ⟨mq, flR, mgF⟩ from ⟨rfl, rfl, hA⟩) hi
+
+/-- `cuStepM` that also clears the `VIS` bit of the coefficient it visits. -/
+@[inline] def cuStepMV (g : Geo) (vsc : Bool) (one : UInt32) (s : St) (i : Nat) : St :=
+  let f := fget s.flags i
+  if f &&& (SIG ||| VIS) == 0 then zeroCodeM g vsc one false s i
+  else if f &&& VIS == 0 then s
+  else
+    let ⟨mq, fl, mags⟩ := s
+    ⟨mq, fset fl i (f &&& ~~~VIS), mags⟩
+
+/-- The fused mode-aware cleanup step is the reference step followed by clearing its own `VIS`. -/
+private theorem cuStepMV_visOff {P : Nat → Prop} {F R : St} (g : Geo) (vsc : Bool) (one : UInt32) (i : Nat)
+    (H : VisOff P F R) (hi : ¬ P i) :
+    VisOff (fun k => P k ∨ k = i) (cuStepMV g vsc one F i) (cuStepM g vsc one R i) := by
+  have hfi := H.fl.off i hi
+  unfold cuStepMV cuStepM
+  rw [hfi]
+  by_cases h1 : (fget R.flags i &&& (SIG ||| VIS) == 0) = true
+  · simp only [h1, ↓reduceIte]
+    exact zeroCodeM_visOff_ext g vsc one i H hi (and_vis_of_mask _ _ (by simpa using h1) (by decide))
+  · simp only [h1, Bool.false_eq_true, ↓reduceIte]
+    by_cases h2 : (fget R.flags i &&& VIS == 0) = true
+    · simp only [h2, ↓reduceIte]
+      exact ⟨H.mq, H.mags, H.fl.ext i hfi (by simpa using h2)⟩
+    · simp only [h2, Bool.false_eq_true, ↓reduceIte]
+      obtain ⟨mqF, flF, mgF⟩ := F
+      refine ⟨H.mq, H.mags, ?_⟩
+      have := H.fl.clr i hi
+      simp only at this hfi ⊢
+      rw [← hfi]; exact this
+
+/-- `cuColM` with `cuStepMV`. -/
+@[inline] def cuColMV (g : Geo) (vsc : Bool) (one : UInt32) : St → Nat → Nat → St :=
+  cleanupPrefix g (becomeSigM g vsc one false) (colRows (cuStepMV g vsc one) g.st)
+
+/-- The mode-aware cleanup pass with the `VIS` bits cleared during the scan (task 8.2d3);
+equal to `cleanupPassM` (`cleanupPassM_eq_fused`). -/
+def cleanupPassMV (g : Geo) (vsc : Bool) (one : UInt32) (s : St) : St :=
+  if g.st = g.w + 2 then
+    let t := scanCleanup (cuColMV g vsc one) (becomeSigM g vsc one false) (cuStepMV g vsc one) g rfl s
+    ⟨t.mq, clearBorder g t.flags, t.mags⟩
+  else clearVis (scanCleanup (cuColM g vsc one) (becomeSigM g vsc one false) (cuStepM g vsc one) g rfl s)
+
+/-- The compiler replaces the mode-aware cleanup pass with the fused one (every geometry,
+vertically causal or not, bit-plane and state). -/
+@[csimp] theorem cleanupPassM_eq_fused : @cleanupPassM = @cleanupPassMV := by
+  funext g vsc one s
+  unfold cleanupPassM cleanupPassMV
+  split
+  · rename_i hw
+    exact clearVis_eq_clearBorder g hw _ _ (scanBlock_visOff (cuColMV g vsc one) (cuColM g vsc one) g
+      (fun P F R i rows H hf => cleanupPrefix_visOff g (becomeSigM g vsc one false) (cuStepMV g vsc one)
+        (cuStepM g vsc one) (fun _ _ _ i H hi => becomeSigM_visOff_ext g vsc one i H hi)
+        (fun _ _ _ i H hi => cuStepMV_visOff g vsc one i H hi) (by omega) P F R i rows H hf) hw s)
+  · rfl
+
 /-! ## D.6 — raw significance propagation and magnitude refinement -/
 
 /-- One raw significance propagation step (`Spec.Tier1.rawSigPropStep`): the coefficients of

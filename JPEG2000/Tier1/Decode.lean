@@ -427,6 +427,745 @@ cleared. -/
 def cleanupPass (g : Geo) (one : UInt32) (s : St) : St :=
   clearVis (scanCleanup (cuCol g one) (becomeSig g one false) (cuStep g one) g rfl s)
 
+
+/-! ## Clearing `VIS` inside the cleanup pass (task 8.2d3)
+
+The reference `cleanupPass` sweeps every flag word after the scan (`clearVis`). The
+compiled code runs `cleanupPassV` instead (`@[csimp] cleanupPass_eq_fused`): each cleanup
+step clears the `VIS` bit of the coefficient it visits (`cuStepV`; a run-length column has no
+`VIS` bit set), and only the border words are swept afterwards (`clearBorder`). The proof
+relates the two scans by `VisOff P F R` — `F` is `R` with `VIS` cleared at the indices `P`
+already visited — through every row, column and stripe, including the run-length prefix and
+a short last stripe (`scanBlock_visOff`), for any geometry with row stride `w + 2`; other
+geometries take the reference path. -/
+
+
+/-- Clearing `VIS` commutes with OR-ing a mask without the `VIS` bit. -/
+private theorem visBit_or (a m : UInt32) (hm : m &&& VIS = 0) :
+    (a ||| m) &&& ~~~VIS = (a &&& ~~~VIS) ||| m := by
+  apply UInt32.toBitVec_inj.mp
+  have hm' := congrArg UInt32.toBitVec hm
+  simp only [UInt32.toBitVec_and, UInt32.toBitVec_or, UInt32.toBitVec_not, UInt32.toBitVec_zero] at hm' ⊢
+  apply BitVec.eq_of_getLsbD_eq
+  intro j hj
+  have := congrArg (fun v => v.getLsbD j) hm'
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_zero] at this
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_not]
+  cases h1 : m.toBitVec.getLsbD j <;> cases h2 : VIS.toBitVec.getLsbD j <;> simp_all
+
+/-- Clearing a `VIS` bit that is already clear changes nothing. -/
+theorem visClr_of (a : UInt32) (h : a &&& VIS = 0) : a &&& ~~~VIS = a := by
+  apply UInt32.toBitVec_inj.mp
+  have h' := congrArg UInt32.toBitVec h
+  simp only [UInt32.toBitVec_and, UInt32.toBitVec_not, UInt32.toBitVec_zero] at h' ⊢
+  apply BitVec.eq_of_getLsbD_eq
+  intro j hj
+  have := congrArg (fun v => v.getLsbD j) h'
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_zero] at this
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_not]
+  cases h1 : a.toBitVec.getLsbD j <;> cases h2 : VIS.toBitVec.getLsbD j <;> simp_all
+
+/-- After clearing, the `VIS` bit is clear. -/
+private theorem visClr_clr (a : UInt32) : (a &&& ~~~VIS) &&& VIS = 0 := by
+  apply UInt32.toBitVec_inj.mp
+  simp only [UInt32.toBitVec_and, UInt32.toBitVec_not, UInt32.toBitVec_zero]
+  apply BitVec.eq_of_getLsbD_eq
+  intro j hj
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_not, BitVec.getLsbD_zero]
+  cases a.toBitVec.getLsbD j <;> cases VIS.toBitVec.getLsbD j <;> simp
+
+/-- An OR of two words without `VIS` has no `VIS` bit. -/
+private theorem visOr_clr (a m : UInt32) (ha : a &&& VIS = 0) (hm : m &&& VIS = 0) : (a ||| m) &&& VIS = 0 := by
+  apply UInt32.toBitVec_inj.mp
+  have h1 := congrArg UInt32.toBitVec ha
+  have h2 := congrArg UInt32.toBitVec hm
+  simp only [UInt32.toBitVec_and, UInt32.toBitVec_or, UInt32.toBitVec_zero] at h1 h2 ⊢
+  apply BitVec.eq_of_getLsbD_eq
+  intro j hj
+  have e1 := congrArg (fun v => v.getLsbD j) h1
+  have e2 := congrArg (fun v => v.getLsbD j) h2
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_zero] at e1 e2 ⊢
+  cases h3 : a.toBitVec[j] <;> cases h4 : m.toBitVec[j] <;> cases h5 : VIS.toBitVec[j] <;> simp_all
+
+
+/-- A word that misses a mask containing `VIS` has `VIS` clear. -/
+theorem and_vis_of_mask (a M : UInt32) (h : a &&& M = 0) (hM : M &&& VIS = VIS) :
+    a &&& VIS = 0 := by
+  apply UInt32.toBitVec_inj.mp
+  have h1 := congrArg UInt32.toBitVec h
+  have h2 := congrArg UInt32.toBitVec hM
+  simp only [UInt32.toBitVec_and, UInt32.toBitVec_zero] at h1 h2 ⊢
+  apply BitVec.eq_of_getLsbD_eq
+  intro j hj
+  have e1 := congrArg (fun v => v.getLsbD j) h1
+  have e2 := congrArg (fun v => v.getLsbD j) h2
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_zero] at e1 e2 ⊢
+  cases h3 : a.toBitVec[j] <;> cases h4 : M.toBitVec[j] <;> cases h5 : VIS.toBitVec[j] <;> simp_all
+
+/-- Reading out of range gives `0`. -/
+theorem fget_oob (a : Array UInt32) (i : Nat) (h : ¬ i < a.size) : fget a i = 0 := by
+  unfold fget; simp [h]
+
+/-- Reading after `fset`, for every index (out-of-range writes are no-ops). -/
+theorem fget_fset_eq (a : Array UInt32) (i k : Nat) (v : UInt32) :
+    fget (fset a i v) k = if i = k ∧ i < a.size then v else fget a k := by
+  unfold fget fset
+  by_cases hi : i < a.size
+  · simp only [hi, ↓reduceDIte, and_true]
+    by_cases hk : k < a.size
+    · simp only [Array.size_set, hk, ↓reduceDIte, Array.getElem_set]
+    · have : i ≠ k := by omega
+      simp [hk, this]
+  · have : ¬ (i = k ∧ i < a.size) := fun h => hi h.2
+    simp [hi]
+
+/-- `fset` keeps the size. -/
+private theorem fset_size' (a : Array UInt32) (i : Nat) (v : UInt32) : (fset a i v).size = a.size := by
+  unfold fset; split <;> simp
+
+/-- `a` is `b` with the `VIS` bit cleared at the indices satisfying `P`. -/
+structure VisOffA (P : Nat → Prop) (a b : Array UInt32) : Prop where
+  /-- Same size. -/
+  size : a.size = b.size
+  /-- Cleared indices. -/
+  on : ∀ k, P k → fget a k = fget b k &&& ~~~VIS
+  /-- Other indices. -/
+  off : ∀ k, ¬ P k → fget a k = fget b k
+
+/-- Nothing cleared: an array is related to itself. -/
+private theorem VisOffA.refl (a : Array UInt32) : VisOffA (fun _ => False) a a :=
+  ⟨rfl, fun _ h => h.elim, fun _ _ => rfl⟩
+
+/-- The relation depends only on the set of cleared indices. -/
+private theorem VisOffA.congr {P Q : Nat → Prop} {a b : Array UInt32} (H : VisOffA P a b)
+    (h : ∀ k, P k ↔ Q k) : VisOffA Q a b :=
+  ⟨H.size, fun k hk => H.on k ((h k).2 hk), fun k hk => H.off k (fun hp => hk ((h k).1 hp))⟩
+
+/-- The same write on both sides, `VIS`-free where cleared. -/
+theorem VisOffA.fset {P : Nat → Prop} {a b : Array UInt32} (H : VisOffA P a b) (i : Nat)
+    (v : UInt32) (hv : P i → v &&& ~~~VIS = v) : VisOffA P (Tier1.fset a i v) (Tier1.fset b i v) := by
+  refine ⟨by rw [fset_size', fset_size', H.size], fun k hk => ?_, fun k hk => ?_⟩
+  · rw [fget_fset_eq, fget_fset_eq, H.size]
+    split
+    · rename_i h; obtain ⟨rfl, _⟩ := h; exact (hv hk).symm
+    · exact H.on k hk
+  · rw [fget_fset_eq, fget_fset_eq, H.size]
+    split
+    · rfl
+    · exact H.off k hk
+
+/-- The same neighbour update on both sides, with a `VIS`-free mask. -/
+theorem VisOffA.fadd {P : Nat → Prop} {a b : Array UInt32} (H : VisOffA P a b) (j : Nat)
+    (m : UInt32) (hm : m &&& VIS = 0) : VisOffA P (Tier1.fadd a j m) (Tier1.fadd b j m) := by
+  unfold Tier1.fadd
+  refine ⟨by rw [fset_size', fset_size', H.size], fun k hk => ?_, fun k hk => ?_⟩
+  · rw [fget_fset_eq, fget_fset_eq, H.size]
+    split
+    · rename_i h; obtain ⟨rfl, _⟩ := h
+      rw [H.on j hk, visBit_or _ _ hm]
+    · exact H.on k hk
+  · rw [fget_fset_eq, fget_fset_eq, H.size]
+    split
+    · rename_i h; obtain ⟨rfl, _⟩ := h
+      rw [H.off j hk]
+    · exact H.off k hk
+
+/-- An index where both sides agree and `VIS` is clear joins the cleared set. -/
+theorem VisOffA.ext {P : Nat → Prop} {a b : Array UInt32} (H : VisOffA P a b) (i : Nat)
+    (hi : fget a i = fget b i) (hc : fget b i &&& VIS = 0) :
+    VisOffA (fun k => P k ∨ k = i) a b := by
+  refine ⟨H.size, fun k hk => ?_, fun k hk => H.off k (fun h => hk (Or.inl h))⟩
+  rcases hk with hk | rfl
+  · exact H.on k hk
+  · rw [hi, visClr_of _ hc]
+
+/-- Clearing `VIS` at a fresh index on the left adds it to the cleared set. -/
+theorem VisOffA.clr {P : Nat → Prop} {a b : Array UInt32} (H : VisOffA P a b) (i : Nat)
+    (hi : ¬ P i) :
+    VisOffA (fun k => P k ∨ k = i) (Tier1.fset a i (fget a i &&& ~~~VIS)) b := by
+  refine ⟨by rw [fset_size', H.size], fun k hk => ?_, fun k hk => ?_⟩
+  · rw [fget_fset_eq]
+    rcases hk with hk | rfl
+    · split
+      · rename_i h; obtain ⟨rfl, _⟩ := h; exact absurd hk hi
+      · exact H.on k hk
+    · split
+      · rw [H.off k hi]
+      · rename_i h
+        have hs : ¬ k < a.size := fun hs => h ⟨rfl, hs⟩
+        rw [fget_oob _ _ hs, fget_oob _ _ (by rw [← H.size]; exact hs)]; decide
+  · rw [fget_fset_eq]
+    split
+    · rename_i h; exact absurd (Or.inr h.1.symm) hk
+    · exact H.off k (fun h => hk (Or.inl h))
+
+/-- Fast states equal up to `VIS` bits cleared at `P`. -/
+structure VisOff (P : Nat → Prop) (F R : St) : Prop where
+  /-- Same MQ decoder. -/
+  mq : F.mq = R.mq
+  /-- Same magnitudes. -/
+  mags : F.mags = R.mags
+  /-- Flag words related by `VisOffA`. -/
+  fl : VisOffA P F.flags R.flags
+
+/-- A `VIS`-free neighbour update keeps a clear `VIS` bit clear. -/
+theorem fadd_vis (a : Array UInt32) (j k : Nat) (m : UInt32) (hm : m &&& VIS = 0)
+    (h : fget a k &&& VIS = 0) : fget (Tier1.fadd a j m) k &&& VIS = 0 := by
+  unfold Tier1.fadd; rw [fget_fset_eq]; split
+  · rename_i e; obtain ⟨rfl, _⟩ := e; exact visOr_clr _ _ h hm
+  · exact h
+
+/-- The own flag word written by `becomeSig`/`setSig` with `vis = false` has `VIS` clear. -/
+theorem own_vis (f n : UInt32) (hn : n &&& VIS = 0) :
+    ((f &&& ~~~VIS) ||| SIG ||| n ||| (if false = true then VIS else 0)) &&& VIS = 0 :=
+  visOr_clr _ _ (visOr_clr _ _ (visOr_clr _ _ (visClr_clr f) (by decide)) hn) (by decide)
+
+/-- One row step, then the rest of the column. -/
+private theorem colRows_succ (step : St → Nat → St) (st n : Nat) (s : St) (i : Nat) :
+    colRows step st (n + 1) s i = colRows step st n (step s i) (i + st) := rfl
+
+
+/-- A choice between two `VIS`-free masks is `VIS`-free. -/
+theorem mask_vis (neg : Bool) (a b : UInt32) (ha : a &&& VIS = 0) (hb : b &&& VIS = 0) :
+    (if neg then a else b) &&& VIS = 0 := by cases neg <;> assumption
+
+/-- `becomeSig` (`vis = false`) preserves the relation and leaves its own `VIS` clear. -/
+private theorem becomeSig_visOff {P : Nat → Prop} {F R : St} (g : Geo) (one : UInt32) (i : Nat)
+    (H : VisOff P F R) (hi : fget F.flags i = fget R.flags i) :
+    VisOff P (becomeSig g one false F i) (becomeSig g one false R i) ∧
+      fget (becomeSig g one false R i).flags i &&& VIS = 0 := by
+  obtain ⟨mqF, flF, mgF⟩ := F
+  obtain ⟨mqR, flR, mgR⟩ := R
+  obtain ⟨hmq, hmg, hA⟩ := H
+  simp only at hmq hmg hi hA
+  subst hmq hmg
+  simp only [becomeSig, hi]
+  generalize (mqF.decode _) = p
+  obtain ⟨b, mq⟩ := p
+  have hn : (if (b != (scEntry (fget flR i) &&& 1 != 0)) = true then NEG else 0) &&& VIS = 0 :=
+    mask_vis _ _ _ (by decide) (by decide)
+  have m1 := mask_vis (b != (scEntry (fget flR i) &&& 1 != 0)) (SIG_S ||| NEG_S) SIG_S (by decide) (by decide)
+  have m2 := mask_vis (b != (scEntry (fget flR i) &&& 1 != 0)) (SIG_E ||| NEG_E) SIG_E (by decide) (by decide)
+  have m3 := mask_vis (b != (scEntry (fget flR i) &&& 1 != 0)) (SIG_W ||| NEG_W) SIG_W (by decide) (by decide)
+  have m4 := mask_vis (b != (scEntry (fget flR i) &&& 1 != 0)) (SIG_N ||| NEG_N) SIG_N (by decide) (by decide)
+  refine ⟨⟨rfl, rfl, ?_⟩, ?_⟩
+  · simp only
+    refine VisOffA.fadd (VisOffA.fadd (VisOffA.fadd (VisOffA.fadd (VisOffA.fadd (VisOffA.fadd
+      (VisOffA.fadd (VisOffA.fadd (VisOffA.fset hA i _ ?_) _ _ (by decide)) _ _ m1) _ _ (by decide))
+      _ _ m2) _ _ m3) _ _ (by decide)) _ _ m4) _ _ (by decide)
+    intro _; exact visClr_of _ (own_vis _ _ hn)
+  · simp only
+    refine fadd_vis _ _ _ _ (by decide) (fadd_vis _ _ _ _ m4 (fadd_vis _ _ _ _ (by decide)
+      (fadd_vis _ _ _ _ m3 (fadd_vis _ _ _ _ m2 (fadd_vis _ _ _ _ (by decide)
+      (fadd_vis _ _ _ _ m1 (fadd_vis _ _ _ _ (by decide) ?_)))))))
+    rw [fget_fset_eq]; split
+    · exact own_vis _ _ hn
+    · rename_i h
+      have hs : ¬ i < flR.size := fun hs => h ⟨rfl, hs⟩
+      rw [fget_oob _ _ hs]; decide
+
+/-- `becomeSig` at a fresh index adds it to the cleared set. -/
+private theorem becomeSig_visOff_ext {P : Nat → Prop} {F R : St} (g : Geo) (one : UInt32) (i : Nat)
+    (H : VisOff P F R) (hi : ¬ P i) :
+    VisOff (fun k => P k ∨ k = i) (becomeSig g one false F i) (becomeSig g one false R i) := by
+  obtain ⟨H', hc⟩ := becomeSig_visOff g one i H (H.fl.off i hi)
+  exact ⟨H'.mq, H'.mags, H'.fl.ext i (H'.fl.off i hi) hc⟩
+
+/-- Cleanup zero coding of an unvisited fresh coefficient adds it to the cleared set. -/
+private theorem zeroCode_visOff_ext {P : Nat → Prop} {F R : St} (g : Geo) (one : UInt32) (i : Nat)
+    (H : VisOff P F R) (hi : ¬ P i) (hc : fget R.flags i &&& VIS = 0) :
+    VisOff (fun k => P k ∨ k = i) (zeroCode g one false F i) (zeroCode g one false R i) := by
+  have hfi := H.fl.off i hi
+  obtain ⟨mqF, flF, mgF⟩ := F
+  obtain ⟨mqR, flR, mgR⟩ := R
+  obtain ⟨hmq, hmg, hA⟩ := H
+  simp only at hmq hmg hfi hA hc
+  subst hmq hmg
+  simp only [zeroCode, hfi]
+  generalize (mqF.decode _) = p
+  obtain ⟨b, mq⟩ := p
+  cases b
+  · simp only [Bool.false_eq_true, ↓reduceIte]
+    exact ⟨rfl, rfl, hA.ext i hfi hc⟩
+  · simp only [↓reduceIte]
+    exact becomeSig_visOff_ext g one i
+      (show VisOff P ⟨mq, flF, mgF⟩ ⟨mq, flR, mgF⟩ from ⟨rfl, rfl, hA⟩) hi
+
+/-- `cuStep` that also clears the `VIS` bit of the coefficient it visits. -/
+@[inline] def cuStepV (g : Geo) (one : UInt32) (s : St) (i : Nat) : St :=
+  let f := fget s.flags i
+  if f &&& (SIG ||| VIS) == 0 then zeroCode g one false s i
+  else if f &&& VIS == 0 then s
+  else
+    let ⟨mq, fl, mags⟩ := s
+    ⟨mq, fset fl i (f &&& ~~~VIS), mags⟩
+
+/-- The fused cleanup step is the reference step followed by clearing its own `VIS`. -/
+private theorem cuStepV_visOff {P : Nat → Prop} {F R : St} (g : Geo) (one : UInt32) (i : Nat)
+    (H : VisOff P F R) (hi : ¬ P i) :
+    VisOff (fun k => P k ∨ k = i) (cuStepV g one F i) (cuStep g one R i) := by
+  have hfi := H.fl.off i hi
+  unfold cuStepV cuStep
+  rw [hfi]
+  by_cases h1 : (fget R.flags i &&& (SIG ||| VIS) == 0) = true
+  · simp only [h1, ↓reduceIte]
+    have hc : fget R.flags i &&& VIS = 0 :=
+      and_vis_of_mask _ _ (by simpa using h1) (by decide)
+    exact zeroCode_visOff_ext g one i H hi hc
+  · simp only [h1, Bool.false_eq_true, ↓reduceIte]
+    by_cases h2 : (fget R.flags i &&& VIS == 0) = true
+    · simp only [h2, ↓reduceIte]
+      exact ⟨H.mq, H.mags, H.fl.ext i hfi (by simpa using h2)⟩
+    · simp only [h2, Bool.false_eq_true, ↓reduceIte]
+      obtain ⟨mqF, flF, mgF⟩ := F
+      refine ⟨H.mq, H.mags, ?_⟩
+      have := H.fl.clr i hi
+      simp only at this hfi ⊢
+      rw [← hfi]; exact this
+
+
+/-- A column of no rows changes nothing. -/
+private theorem colRows_zero (step : St → Nat → St) (st : Nat) (s : St) (i : Nat) :
+    colRows step st 0 s i = s := rfl
+
+/-- Indices whose `VIS` is clear on the right join the cleared set. -/
+private theorem VisOffA.extSet {P Q : Nat → Prop} {a b : Array UInt32} (H : VisOffA P a b)
+    (hq : ∀ k, Q k → ¬ P k → fget b k &&& VIS = 0) :
+    VisOffA (fun k => P k ∨ Q k) a b := by
+  refine ⟨H.size, fun k hk => ?_, fun k hk => H.off k (fun h => hk (Or.inl h))⟩
+  by_cases hp : P k
+  · exact H.on k hp
+  · rcases hk with hk | hk
+    · exact absurd hk hp
+    · rw [H.off k hp, visClr_of _ (hq k hk hp)]
+
+/-- Rows of one column have distinct indices. -/
+private theorem stride_inj {i a b st : Nat} (hst : 0 < st) (h : i + a * st = i + b * st) : a = b :=
+  Nat.eq_of_mul_eq_mul_right hst (by omega)
+
+/-- A column of fused steps clears the `VIS` bits of exactly its rows. -/
+private theorem colRows_visOff (stepV stepR : St → Nat → St)
+    (hstep : ∀ (P : Nat → Prop) (F R : St) (i : Nat), VisOff P F R → ¬ P i →
+      VisOff (fun k => P k ∨ k = i) (stepV F i) (stepR R i))
+    (st : Nat) (hst : 0 < st) : ∀ (n : Nat) (P : Nat → Prop) (F R : St) (i : Nat),
+    VisOff P F R → (∀ r, r < n → ¬ P (i + r * st)) →
+    VisOff (fun k => P k ∨ ∃ r, r < n ∧ k = i + r * st)
+      (colRows stepV st n F i) (colRows stepR st n R i)
+  | 0, P, F, R, i, H, _ => by
+    rw [colRows_zero, colRows_zero]
+    exact ⟨H.mq, H.mags, H.fl.congr fun k => ⟨Or.inl, fun h => h.elim id fun ⟨_, hr, _⟩ =>
+      absurd hr (Nat.not_lt_zero _)⟩⟩
+  | n + 1, P, F, R, i, H, hfree => by
+    rw [colRows_succ, colRows_succ]
+    have H1 := hstep P F R i H (by simpa using hfree 0 (Nat.zero_lt_succ _))
+    have H2 := colRows_visOff stepV stepR hstep st hst n _ _ _ (i + st) H1 (by
+      intro r hr hp
+      rcases hp with hp | hp
+      · exact hfree (r + 1) (by omega) (by rw [Nat.succ_mul, show i + (r * st + st) = i + st + r * st by omega]; exact hp)
+      · omega)
+    refine ⟨H2.mq, H2.mags, H2.fl.congr fun k => ?_⟩
+    constructor
+    · rintro ((h | rfl) | ⟨r, hr, rfl⟩)
+      · exact Or.inl h
+      · exact Or.inr ⟨0, by omega, by simp⟩
+      · exact Or.inr ⟨r + 1, by omega, by rw [Nat.succ_mul]; omega⟩
+    · rintro (h | ⟨r, hr, rfl⟩)
+      · exact Or.inl (Or.inl h)
+      · cases r with
+        | zero => exact Or.inl (Or.inr (by simp))
+        | succ r => exact Or.inr ⟨r, by omega, by rw [Nat.succ_mul]; omega⟩
+
+
+/-- The run-length condition sees four unvisited coefficients. -/
+private theorem rlCond_vis {g : Geo} {s : St} {i rows : Nat} (h : rlCond g s i rows = true) :
+    rows = 4 ∧ ∀ r, r < 4 → fget s.flags (i + r * g.st) &&& VIS = 0 := by
+  unfold rlCond colClear at h
+  simp only [Bool.and_eq_true, beq_iff_eq] at h
+  obtain ⟨hr, ⟨⟨h0, h1⟩, h2⟩, h3⟩ := h
+  refine ⟨hr, fun r hr4 => ?_⟩
+  have hm : (SIG ||| VIS ||| SIG_NBRS) &&& VIS = VIS := by decide
+  rcases (by omega : r = 0 ∨ r = 1 ∨ r = 2 ∨ r = 3) with rfl | rfl | rfl | rfl
+  · simpa using and_vis_of_mask _ _ h0 hm
+  · simpa using and_vis_of_mask _ _ h1 hm
+  · exact and_vis_of_mask _ _ h2 hm
+  · exact and_vis_of_mask _ _ h3 hm
+
+/-- Both sides take the same run-length decision when the column is fresh. -/
+private theorem rlCond_congr {g : Geo} {F R : St} {P : Nat → Prop} {i rows : Nat}
+    (H : VisOffA P F.flags R.flags) (hfree : ∀ r, r < rows → ¬ P (i + r * g.st)) :
+    rlCond g F i rows = rlCond g R i rows := by
+  by_cases hr : rows = 4
+  · subst hr
+    have e : ∀ r, r < 4 → fget F.flags (i + r * g.st) = fget R.flags (i + r * g.st) :=
+      fun r hr => H.off _ (hfree r hr)
+    have e0 := e 0 (by decide); have e1 := e 1 (by decide)
+    have e2 := e 2 (by decide); have e3 := e 3 (by decide)
+    simp only [Nat.zero_mul, Nat.add_zero, Nat.one_mul] at e0 e1
+    unfold rlCond colClear
+    rw [e0, e1, e2, e3]
+  · unfold rlCond
+    simp only [show (rows == 4) = false from beq_false_of_ne hr, Bool.false_and]
+
+/-- A cleanup column built from a significance operation and a row step. -/
+theorem cleanupPrefix_visOff (g : Geo) (sig stepV stepR : St → Nat → St)
+    (hsig : ∀ (P : Nat → Prop) (F R : St) (i : Nat), VisOff P F R → ¬ P i →
+      VisOff (fun k => P k ∨ k = i) (sig F i) (sig R i))
+    (hstep : ∀ (P : Nat → Prop) (F R : St) (i : Nat), VisOff P F R → ¬ P i →
+      VisOff (fun k => P k ∨ k = i) (stepV F i) (stepR R i))
+    (hst : 0 < g.st) (P : Nat → Prop) (F R : St) (i rows : Nat) (H : VisOff P F R)
+    (hfree : ∀ r, r < rows → ¬ P (i + r * g.st)) :
+    VisOff (fun k => P k ∨ ∃ r, r < rows ∧ k = i + r * g.st)
+      (cleanupPrefix g sig (colRows stepV g.st) F i rows)
+      (cleanupPrefix g sig (colRows stepR g.st) R i rows) := by
+  unfold cleanupPrefix
+  rw [rlCond_congr H.fl hfree]
+  split
+  · rename_i hrl
+    obtain ⟨rfl, hvis⟩ := rlCond_vis hrl
+    have hfR : ∀ r, r < 4 → fget F.flags (i + r * g.st) = fget R.flags (i + r * g.st) :=
+      fun r hr => H.fl.off _ (hfree r hr)
+    obtain ⟨mqF, flF, mgF⟩ := F
+    obtain ⟨mqR, flR, mgR⟩ := R
+    obtain ⟨hmq, hmg, hA⟩ := H
+    simp only at hmq hmg hA hvis
+    subst hmq hmg
+    simp only
+    generalize (mqF.decode 17) = p
+    obtain ⟨run, mq⟩ := p
+    cases run
+    · simp only [Bool.not_false, ↓reduceIte, colRows_zero]
+      refine ⟨rfl, rfl, ?_⟩
+      exact hA.extSet (Q := fun k => ∃ r, r < 4 ∧ k = i + r * g.st) (fun k ⟨r, hr, e⟩ _ => e ▸ hvis r hr)
+    · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      generalize (mq.decode 18) = p1
+      obtain ⟨b1, mq1⟩ := p1
+      simp only
+      generalize (mq1.decode 18) = p2
+      obtain ⟨b0, mq2⟩ := p2
+      simp only
+      generalize hR0 : (if b1 = true then 2 else 0) + (if b0 = true then 1 else 0) = R0
+      have hR0' : R0 ≤ 3 := by rw [← hR0]; cases b1 <;> cases b0 <;> decide
+      -- the rows above the first significant one: VIS already clear
+      have A1 := hA.extSet (Q := fun k => ∃ r, r < R0 ∧ k = i + r * g.st)
+        (fun k ⟨r, hr, e⟩ _ => e ▸ hvis r (by omega))
+      have hfree' : ∀ r, r < 4 → ¬ P (i + r * g.st) := hfree
+      have A2 := hsig _ ⟨mq2, flF, mgF⟩ ⟨mq2, flR, mgF⟩ (i + R0 * g.st) ⟨rfl, rfl, A1⟩ (by
+        rintro (h | ⟨r, hr, e⟩)
+        · exact hfree' R0 (by omega) h
+        · have := stride_inj hst e; omega)
+      have A3 := colRows_visOff stepV stepR hstep g.st hst (3 - R0) _ _ _ (i + (R0 + 1) * g.st) A2 (by
+        intro r hr hp
+        rcases hp with (h | ⟨r', hr', e⟩) | e
+        · exact hfree' (R0 + 1 + r) (by omega) (by
+            rw [show i + (R0 + 1 + r) * g.st = i + (R0 + 1) * g.st + r * g.st by
+              simp only [Nat.add_mul]; omega]; exact h)
+        · have : i + (R0 + 1 + r) * g.st = i + r' * g.st := by
+            rw [← e]; simp only [Nat.add_mul]; omega
+          have := stride_inj hst this; omega
+        · have : i + (R0 + 1 + r) * g.st = i + R0 * g.st := by
+            rw [← e]; simp only [Nat.add_mul]; omega
+          have := stride_inj hst this; omega)
+      refine ⟨A3.mq, A3.mags, A3.fl.congr fun k => ?_⟩
+      constructor
+      · rintro (((h | ⟨r, hr, rfl⟩) | rfl) | ⟨r, hr, rfl⟩)
+        · exact Or.inl h
+        · exact Or.inr ⟨r, by omega, rfl⟩
+        · exact Or.inr ⟨R0, by omega, rfl⟩
+        · exact Or.inr ⟨R0 + 1 + r, by omega, by simp only [Nat.add_mul]; omega⟩
+      · rintro (h | ⟨r, hr, rfl⟩)
+        · exact Or.inl (Or.inl (Or.inl h))
+        · rcases Nat.lt_trichotomy r R0 with h | rfl | h
+          · exact Or.inl (Or.inl (Or.inr ⟨r, h, rfl⟩))
+          · exact Or.inl (Or.inr rfl)
+          · obtain ⟨d, rfl⟩ : ∃ d, r = R0 + 1 + d := ⟨r - (R0 + 1), by omega⟩
+            exact Or.inr ⟨d, by omega, by simp only [Nat.add_mul]; omega⟩
+  · exact colRows_visOff stepV stepR hstep g.st hst rows P F R i H hfree
+
+
+/-- Bordered indices of in-block coefficients are distinct for a stride `> w + 1`. -/
+private theorem cell_inj {Y X Y' X' st : Nat} (hX : X + 1 < st) (hX' : X' + 1 < st)
+    (h : (Y + 1) * st + X + 1 = (Y' + 1) * st + X' + 1) : Y = Y' ∧ X = X' := by
+  have h0 : 0 < st := by omega
+  have e1 : (X + 1 + (Y + 1) * st) / st = (X' + 1 + (Y' + 1) * st) / st := by
+    rw [show X + 1 + (Y + 1) * st = (Y + 1) * st + X + 1 by omega,
+      show X' + 1 + (Y' + 1) * st = (Y' + 1) * st + X' + 1 by omega, h]
+  rw [Nat.add_mul_div_right _ _ h0, Nat.add_mul_div_right _ _ h0, Nat.div_eq_of_lt (by omega),
+    Nat.div_eq_of_lt (by omega)] at e1
+  have : Y = Y' := by omega
+  subst this; omega
+
+/-- The bordered indices of the coefficients `x0 ≤ X < x1`, `y0 ≤ Y < y1`. -/
+def Cells (st x0 x1 y0 y1 : Nat) (k : Nat) : Prop :=
+  ∃ X Y, x0 ≤ X ∧ X < x1 ∧ y0 ≤ Y ∧ Y < y1 ∧ k = (Y + 1) * st + X + 1
+
+/-- The columns of one stripe. -/
+private theorem scanCols_visOff {st : Nat} (colV colR : St → Nat → Nat → St)
+    (hcol : ∀ (P : Nat → Prop) (F R : St) (i rows : Nat), VisOff P F R →
+      (∀ r, r < rows → ¬ P (i + r * st)) →
+      VisOff (fun k => P k ∨ ∃ r, r < rows ∧ k = i + r * st) (colV F i rows) (colR R i rows))
+    (w y0 rows : Nat) (hw : w + 2 ≤ st) (Base : Nat → Prop)
+    (hbase : ∀ k, Cells st 0 w y0 (y0 + rows) k → ¬ Base k) :
+    ∀ (n x : Nat) (F R : St), x + n ≤ w →
+    VisOff (fun k => Base k ∨ Cells st 0 x y0 (y0 + rows) k) F R →
+    VisOff (fun k => Base k ∨ Cells st 0 (x + n) y0 (y0 + rows) k)
+      (scanCols colV rows n F ((y0 + 1) * st + x + 1))
+      (scanCols colR rows n R ((y0 + 1) * st + x + 1))
+  | 0, x, F, R, _, H => H
+  | n + 1, x, F, R, hn, H => by
+    have hidx : ∀ r, (y0 + 1) * st + x + 1 + r * st = (y0 + r + 1) * st + x + 1 := by
+      intro r; simp only [Nat.add_mul, Nat.one_mul]; omega
+    have H1 := hcol _ F R ((y0 + 1) * st + x + 1) rows H (by
+      intro r hr hp
+      rw [hidx] at hp
+      rcases hp with hp | ⟨X, Y, _, hX, _, _, e⟩
+      · exact hbase _ ⟨x, y0 + r, by omega, by omega, by omega, by omega, rfl⟩ hp
+      · have := cell_inj (by omega) (by omega) e; omega)
+    have H2 := scanCols_visOff colV colR hcol w y0 rows hw Base hbase n (x + 1) _ _ (by omega) (by
+      refine ⟨H1.mq, H1.mags, H1.fl.congr fun k => ?_⟩
+      constructor
+      · rintro ((h | ⟨X, Y, h0, h1, h2, h3, rfl⟩) | ⟨r, hr, rfl⟩)
+        · exact Or.inl h
+        · exact Or.inr ⟨X, Y, h0, by omega, h2, h3, rfl⟩
+        · exact Or.inr ⟨x, y0 + r, by omega, by omega, by omega, by omega, hidx r⟩
+      · rintro (h | ⟨X, Y, h0, h1, h2, h3, rfl⟩)
+        · exact Or.inl (Or.inl h)
+        · by_cases hX : X < x
+          · exact Or.inl (Or.inr ⟨X, Y, h0, hX, h2, h3, rfl⟩)
+          · exact Or.inr ⟨Y - y0, by omega, by
+              rw [hidx, show X = x by omega, show y0 + (Y - y0) = Y by omega]⟩)
+    rw [show x + (n + 1) = x + 1 + n by omega]
+    rw [show (y0 + 1) * st + (x + 1) + 1 = (y0 + 1) * st + x + 1 + 1 by omega] at H2
+    exact H2
+
+/-- The stripes from row `y0`. -/
+private theorem scanStripes_visOff (colV colR : St → Nat → Nat → St) (g : Geo)
+    (hcol : ∀ (P : Nat → Prop) (F R : St) (i rows : Nat), VisOff P F R →
+      (∀ r, r < rows → ¬ P (i + r * g.st)) →
+      VisOff (fun k => P k ∨ ∃ r, r < rows ∧ k = i + r * g.st) (colV F i rows) (colR R i rows))
+    (hw : g.st = g.w + 2) :
+    ∀ (n y0 : Nat) (F R : St), VisOff (Cells g.st 0 g.w 0 (min g.h y0)) F R →
+    VisOff (Cells g.st 0 g.w 0 (min g.h (y0 + 4 * n)))
+      (scanStripes colV g n F y0) (scanStripes colR g n R y0)
+  | 0, y0, F, R, H => by simpa [scanStripes] using H
+  | n + 1, y0, F, R, H => by
+    simp only [scanStripes]
+    have H0 : VisOff (fun k => Cells g.st 0 g.w 0 (min g.h y0) k ∨
+        Cells g.st 0 0 y0 (y0 + min 4 (g.h - y0)) k) F R :=
+      ⟨H.mq, H.mags, H.fl.congr fun k => ⟨Or.inl, fun h => h.elim id
+        fun ⟨X, _, _, hX, _⟩ => absurd hX (Nat.not_lt_zero _)⟩⟩
+    have H1 := scanCols_visOff colV colR hcol g.w y0 (min 4 (g.h - y0)) (by omega)
+      (Cells g.st 0 g.w 0 (min g.h y0)) (by
+        rintro k ⟨X, Y, _, hX, hY0, _, rfl⟩ ⟨X', Y', _, hX', _, hY', e⟩
+        have := cell_inj (by omega) (by omega) e; omega) g.w 0 F R (by omega) H0
+    simp only [Nat.zero_add, Nat.add_zero] at H1
+    have H2 := scanStripes_visOff colV colR g hcol hw n (y0 + 4) _ _ (by
+      refine ⟨H1.mq, H1.mags, H1.fl.congr fun k => ?_⟩
+      constructor
+      · rintro (⟨X, Y, h0, h1, h2, h3, rfl⟩ | ⟨X, Y, h0, h1, h2, h3, rfl⟩)
+        · exact ⟨X, Y, h0, h1, h2, by omega, rfl⟩
+        · exact ⟨X, Y, h0, h1, by omega, by omega, rfl⟩
+      · rintro ⟨X, Y, h0, h1, h2, h3, rfl⟩
+        by_cases hy : Y < y0
+        · exact Or.inl ⟨X, Y, h0, h1, h2, by omega, rfl⟩
+        · exact Or.inr ⟨X, Y, h0, h1, by omega, by omega, rfl⟩)
+    rw [show y0 + 4 * (n + 1) = y0 + 4 + 4 * n by omega]
+    exact H2
+
+/-- D.1: the fused cleanup scan equals the reference scan with the `VIS` bits of every coefficient cell cleared. -/
+theorem scanBlock_visOff (colV colR : St → Nat → Nat → St) (g : Geo)
+    (hcol : ∀ (P : Nat → Prop) (F R : St) (i rows : Nat), VisOff P F R →
+      (∀ r, r < rows → ¬ P (i + r * g.st)) →
+      VisOff (fun k => P k ∨ ∃ r, r < rows ∧ k = i + r * g.st) (colV F i rows) (colR R i rows))
+    (hw : g.st = g.w + 2) (s : St) :
+    VisOff (Cells g.st 0 g.w 0 g.h) (scanBlock colV g s) (scanBlock colR g s) := by
+  have H := scanStripes_visOff colV colR g hcol hw ((g.h + 3) / 4) 0 s s
+    ⟨rfl, rfl, (VisOffA.refl s.flags).congr fun k => ⟨False.elim,
+      fun ⟨_, _, _, _, _, hY, _⟩ => by omega⟩⟩
+  rw [show min g.h (0 + 4 * ((g.h + 3) / 4)) = g.h by omega] at H
+  exact H
+
+
+/-- Clear the `VIS` bit of words `i, i + st, i + 2st, …` (`k` of them). -/
+def clearVisStep (st : Nat) (fl : Array UInt32) : Nat → Nat → Array UInt32
+  | 0, _ => fl
+  | k + 1, i => clearVisStep st (fset fl i (fget fl i &&& ~~~VIS)) k (i + st)
+
+/-- Reading after clearing one `VIS` bit. -/
+private theorem fget_clr (fl : Array UInt32) (i k : Nat) :
+    fget (fset fl i (fget fl i &&& ~~~VIS)) k = if k = i then fget fl k &&& ~~~VIS else fget fl k := by
+  rw [fget_fset_eq]
+  by_cases e : k = i
+  · subst e
+    by_cases hs : k < fl.size
+    · simp [hs]
+    · simp [hs, fget_oob _ _ hs]
+  · have : ¬ (i = k ∧ i < fl.size) := fun h => e h.1.symm
+    simp [e, this]
+
+/-- Clearing `VIS` twice is clearing it once. -/
+private theorem visClr_idem (a : UInt32) : a &&& ~~~VIS &&& ~~~VIS = a &&& ~~~VIS :=
+  visClr_of _ (visClr_clr a)
+
+/-- `clearVisStep` keeps the size. -/
+private theorem clearVisStep_size (st : Nat) : ∀ (fl : Array UInt32) (n i : Nat),
+    (clearVisStep st fl n i).size = fl.size
+  | _, 0, _ => rfl
+  | fl, n + 1, i => by rw [clearVisStep, clearVisStep_size, fset_size']
+
+/-- Reading after `clearVisStep`. -/
+private theorem clearVisStep_get (st : Nat) : ∀ (fl : Array UInt32) (n i k : Nat),
+    fget (clearVisStep st fl n i) k =
+      if ∃ r, r < n ∧ k = i + r * st then fget fl k &&& ~~~VIS else fget fl k
+  | fl, 0, i, k => by simp [clearVisStep]
+  | fl, n + 1, i, k => by
+    rw [clearVisStep, clearVisStep_get, fget_clr]
+    by_cases h0 : k = i
+    · subst h0
+      have : ∃ r, r < n + 1 ∧ k = k + r * st := ⟨0, by omega, by simp⟩
+      simp only [this, ↓reduceIte]
+      split <;> simp [visClr_idem]
+    · simp only [h0, ↓reduceIte]
+      have e : (∃ r, r < n ∧ k = i + st + r * st) ↔ (∃ r, r < n + 1 ∧ k = i + r * st) := by
+        constructor
+        · rintro ⟨r, hr, rfl⟩; exact ⟨r + 1, by omega, by rw [Nat.succ_mul]; omega⟩
+        · rintro ⟨r, hr, rfl⟩
+          cases r with
+          | zero => simp at h0
+          | succ r => exact ⟨r, by omega, by rw [Nat.succ_mul]; omega⟩
+      by_cases h : ∃ r, r < n + 1 ∧ k = i + r * st
+      · simp only [e.2 h, h, ↓reduceIte]
+      · have h' : ¬ ∃ r, r < n ∧ k = i + st + r * st := fun h' => h (e.1 h')
+        simp only [h', h, ↓reduceIte]
+
+/-- `clearVisFrom` is `clearVisStep` with stride 1. -/
+private theorem clearVisFrom_eq (fl : Array UInt32) : ∀ (n i : Nat),
+    clearVisFrom fl n i = clearVisStep 1 fl n i := by
+  intro n
+  induction n generalizing fl with
+  | zero => intro i; rfl
+  | succ n ih => intro i; rw [clearVisFrom, clearVisStep, ih]
+
+/-- Clear the `VIS` bit of every word outside the `w × h` coefficients of a block with
+row stride `st = w + 2`: the top border row, the left and right border columns, and
+everything from the bottom border row on. -/
+def clearBorder (g : Geo) (fl : Array UInt32) : Array UInt32 :=
+  let st := g.st
+  let fl := clearVisStep 1 fl st 0
+  let fl := clearVisStep 1 fl (fl.size - (g.h + 1) * st) ((g.h + 1) * st)
+  let fl := clearVisStep st fl g.h st
+  clearVisStep st fl g.h (st + g.w + 1)
+
+/-- The border words: not one of the `w × h` coefficient cells. -/
+private theorem border_of {st w h k : Nat} (hw : st = w + 2) (hc : ¬ Cells st 0 w 0 h k) :
+    (∃ r, r < st ∧ k = 0 + r * 1) ∨ (h + 1) * st ≤ k ∨
+      (∃ r, r < h ∧ k = st + r * st) ∨ (∃ r, r < h ∧ k = st + w + 1 + r * st) := by
+  have hst : 0 < st := by omega
+  have hd := Nat.div_add_mod k st
+  have hm := Nat.mod_lt k hst
+  generalize k / st = R at hd
+  generalize k % st = C at hd hm
+  subst hd
+  rcases Nat.eq_zero_or_pos R with rfl | hR
+  · left; exact ⟨C, hm, by simp⟩
+  · obtain ⟨Y, rfl⟩ : ∃ Y, R = Y + 1 := ⟨R - 1, by omega⟩
+    by_cases hY : Y < h
+    · rcases Nat.eq_zero_or_pos C with rfl | hC
+      · right; right; left; exact ⟨Y, hY, by rw [Nat.mul_comm, Nat.succ_mul]; omega⟩
+      · by_cases hCw : C = w + 1
+        · subst hCw; right; right; right
+          exact ⟨Y, hY, by rw [Nat.mul_comm, Nat.succ_mul]; omega⟩
+        · exact absurd ⟨C - 1, Y, by omega, by omega, by omega, hY, by
+            rw [Nat.mul_comm]; omega⟩ hc
+    · right; left
+      have : (h + 1) * st ≤ (Y + 1) * st := Nat.mul_le_mul_right _ (by omega)
+      rw [Nat.mul_comm st]; omega
+
+/-- `clearBorder` keeps the size. -/
+private theorem clearBorder_size (g : Geo) (fl : Array UInt32) : (clearBorder g fl).size = fl.size := by
+  simp only [clearBorder, clearVisStep_size]
+
+/-- Each word of `clearBorder g fl` is the original word or the original with `VIS` clear,
+and every border word has `VIS` clear. -/
+private theorem clearBorder_get (g : Geo) (hw : g.st = g.w + 2) (fl : Array UInt32) (k : Nat) :
+    (fget (clearBorder g fl) k = fget fl k ∨ fget (clearBorder g fl) k = fget fl k &&& ~~~VIS) ∧
+      (k < fl.size → ¬ Cells g.st 0 g.w 0 g.h k → fget (clearBorder g fl) k = fget fl k &&& ~~~VIS) := by
+  simp only [clearBorder, clearVisStep_get, clearVisStep_size]
+  refine ⟨?_, fun hk hc => ?_⟩
+  · repeat' split
+    all_goals simp [visClr_idem]
+  · rcases border_of hw hc with h | h | h | h
+    · simp only [h, ↓reduceIte]
+      repeat' split
+      all_goals simp [visClr_idem]
+    · have h' : ∃ r, r < fl.size - (g.h + 1) * g.st ∧ k = (g.h + 1) * g.st + r * 1 :=
+        ⟨k - (g.h + 1) * g.st, by omega, by omega⟩
+      simp only [h', ↓reduceIte]
+      repeat' split
+      all_goals simp [visClr_idem]
+    · simp only [h, ↓reduceIte]
+      repeat' split
+      all_goals simp [visClr_idem]
+    · rw [show g.st + g.w + 1 = g.st + g.w + 1 from rfl]
+      simp only [h, ↓reduceIte]
+      repeat' split
+      all_goals simp [visClr_idem]
+
+/-- Arrays of equal size with equal words are equal. -/
+private theorem arr_ext_fget (a b : Array UInt32) (hs : a.size = b.size)
+    (h : ∀ k, k < a.size → fget a k = fget b k) : a = b :=
+  Array.ext hs fun k h1 h2 => by
+    have := h k h1; unfold fget at this; simpa [h1, h2] using this
+
+/-- The fused cleanup: `VisOff` on the coefficient cells, then the border words. -/
+theorem clearVis_eq_clearBorder (g : Geo) (hw : g.st = g.w + 2) (F R : St)
+    (H : VisOff (Cells g.st 0 g.w 0 g.h) F R) :
+    clearVis R = ⟨F.mq, clearBorder g F.flags, F.mags⟩ := by
+  obtain ⟨mqF, flF, mgF⟩ := F
+  obtain ⟨mqR, flR, mgR⟩ := R
+  obtain ⟨hmq, hmg, hA⟩ := H
+  simp only at hmq hmg hA
+  subst hmq hmg
+  simp only [clearVis, St.mk.injEq, true_and, and_true]
+  apply arr_ext_fget
+  · rw [clearVisFrom_eq, clearVisStep_size, clearBorder_size, hA.size]
+  · intro k hk
+    rw [clearVisFrom_eq, clearVisStep_size] at hk
+    rw [clearVisFrom_eq, clearVisStep_get]
+    have hin : ∃ r, r < flR.size ∧ k = 0 + r * 1 := ⟨k, hk, by simp⟩
+    simp only [hin, ↓reduceIte]
+    obtain ⟨h1, h2⟩ := clearBorder_get g hw flF k
+    by_cases hc : Cells g.st 0 g.w 0 g.h k
+    · rw [← hA.on k hc]
+      rcases h1 with h1 | h1
+      · exact h1.symm
+      · rw [h1, hA.on k hc, visClr_idem]
+    · rw [h2 (by rw [hA.size]; exact hk) hc, hA.off k hc]
+
+/-- A cleanup column with `cuStepV` rows. -/
+@[inline] def cuColV (g : Geo) (one : UInt32) : St → Nat → Nat → St :=
+  cleanupPrefix g (becomeSig g one false) (colRows (cuStepV g one) g.st)
+
+/-- The cleanup pass with the `VIS` bits cleared during the scan; only the border words are
+swept afterwards. Equal to `cleanupPass` (`cleanupPass_eq_fused`). -/
+def cleanupPassV (g : Geo) (one : UInt32) (s : St) : St :=
+  if g.st = g.w + 2 then
+    let t := scanCleanup (cuColV g one) (becomeSig g one false) (cuStepV g one) g rfl s
+    ⟨t.mq, clearBorder g t.flags, t.mags⟩
+  else clearVis (scanCleanup (cuCol g one) (becomeSig g one false) (cuStep g one) g rfl s)
+
+/-- The compiler replaces the cleanup pass with the fused one: equal for every geometry,
+bit-plane and state. -/
+@[csimp] theorem cleanupPass_eq_fused : @cleanupPass = @cleanupPassV := by
+  funext g one s
+  unfold cleanupPass cleanupPassV
+  split
+  · rename_i hw
+    exact clearVis_eq_clearBorder g hw _ _ (scanBlock_visOff (cuColV g one) (cuCol g one) g
+      (fun P F R i rows H hf => cleanupPrefix_visOff g (becomeSig g one false) (cuStepV g one)
+        (cuStep g one) (fun _ _ _ i H hi => becomeSig_visOff_ext g one i H hi)
+        (fun _ _ _ i H hi => cuStepV_visOff g one i H hi) (by omega) P F R i rows H hf) hw s)
+  · rfl
+
 /-! ## D.2 — the sequence of coding passes -/
 
 /-- Pass type of pass number `i`: `0` significance propagation, `1` magnitude refinement,

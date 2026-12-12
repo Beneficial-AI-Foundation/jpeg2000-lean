@@ -239,6 +239,56 @@ A 4-byte store would need a core primitive that v4.36 lacks. Alternatives are a
 or fusing the VIS clear into cleanup (8.2d3, which removes the `clearVisFrom` sweep
 of about 9 % of Tier-1 instructions).
 
+### 2026-12-12 VIS clearing fused into the cleanup pass (task 8.2d3)
+
+Base `aa597ec`. The reference cleanup pass sweeps all `(w + 2)(h + 2)` flag words after
+its scan to clear `VIS` (`clearVis`). The compiled decoder now runs `cleanupPassV` and
+`cleanupPassMV` (`@[csimp] cleanupPass_eq_fused`, `cleanupPassM_eq_fused`). Each cleanup
+step clears `VIS` on the coefficient it visits, and writes only if the bit was set. A
+run-length column has no `VIS` bit set, so it writes nothing. Afterwards only the border
+words are cleared (`clearBorder`, about `2(w + 2) + 2h` words). The equations hold for
+every geometry, bit-plane and state, in every code-block style. That includes
+vertically causal publishing, partial last stripes, the run-length prefix and any pass
+count. The fused path requires stride `w + 2`, which both decoders build. Any other
+geometry falls back to the reference expression. The C3 definitions and statements are
+unchanged.
+
+Timer: the same kind of scratch executable as 8.2d2. It decodes every code-block of a file
+through `Tier1.decodeCodeBlockSegs` seven times per process. Segment preparation is
+outside the clock. Both binaries ran pinned to `taskset -c 0,1`, in A/B/B/A then B/A/A/B
+order. The table gives the median over the four processes of each process's median ms.
+Outputs had the same checksum in all 40 processes. Several processes contained one VM
+pause (wall time in minutes, CPU in seconds). The per-process median discards that run.
+p0_07 is bimodal on this machine (about 1.92 s or 2.25 s in either binary).
+
+| file | blocks | base | fused | change |
+|---|---:|---:|---:|---:|
+| p0_07.j2k | 7680 | 2093 | 2002 | −4.3 % |
+| p0_08.j2k | 2523 | 886 | 877 | −1.0 % |
+| zoo1.jp2 | 4125 | 1125 | 1088 | −3.3 % |
+| Bretagne2.j2k | 18684 | 1265 | 1253 | −0.9 % |
+| 123.j2c | 949 | 584 | 582 | −0.3 % |
+
+An unproved prototype of the same loop, timed earlier under heavier load (load average
+7–14), gave −7.5, −1.2, −2.9, −11.4 and −3.1 %.
+
+Callgrind on 123.j2c, one Tier-1 run:
+
+| | base | fused |
+|---|---:|---:|
+| total instructions | 9.65 G | 8.99 G (−6.9 %) |
+| `clearVisFrom` sweep | 0.927 G | — |
+| `clearVisStep` (border only) | — | 0.065 G |
+| cleanup stripe loop | 0.937 G | 1.282 G |
+| allocator (`lean_alloc_small_object_core`, `mi_free`) | 29.0 M | 29.0 M |
+
+* The sweep was in place, so fusion saves no allocation. Allocation calls are identical.
+* The savings are instructions, not wall time. The sweep was a branch-free sequential
+  read-modify-write. The cleanup loop absorbs a third of its cost as extra tests and
+  writes on visited coefficients. The wall-time gain is therefore small, 0–4 %.
+* Memory traffic per cleanup pass drops from `(w + 2)(h + 2)` read-modify-writes to the
+  visited words with `VIS` set, plus `2(w + 2) + 2h` border words.
+
 ## Historical baseline method (task 0.6)
 
 ### Machine
