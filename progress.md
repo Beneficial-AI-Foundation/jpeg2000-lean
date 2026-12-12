@@ -295,7 +295,7 @@ Plan.md §7 row 8, §6. Exit: **M8**: the §6 targets met on the benchmark set, 
 | 8.2 | Profile and optimise | — | — | — | split (into 8.2a–8.2c) |
 | 8.2a | (landed on `phase-6-jp2-output`) Tier-1 + MQ allocation-free hot loops: `MQ.Dec.decode` allocates a fresh `Dec` on 4 of 5 paths + a result tuple per decision; Tier-1 pass loops box state — restructure (unboxed loop arguments, in-place updates) keeping C2 (`Spec.MQEquiv.*`), C3 (`c3_plain`, `c3_all*`), Tier1Wire and C9 building; measure with `lake exe bench` before/after | 8.1 | `JPEG2000/MQ.lean`, `JPEG2000/Tier1/*`, `Spec/MQEquiv.lean`, `Spec/Tier1Equiv*`, `Spec/Tier1Wire.lean`, `docs/performance.md` | wt | done (2026-11-25) |
 | 8.2d | Tier-1 buffers: `ByteArray`-backed `UInt32` flags/magnitudes with `USize` indices (boundary: `fget`/`fset` lemmas in `Spec/Tier1Equiv/Basic.lean`), one fused stripe loop without the per-column state record, clear VIS inside the cleanup pass instead of a sweep per bit-plane; keep C3 proofs | 8.2a | `JPEG2000/Tier1/*`, `Spec/Tier1Equiv*` | wt | split (into 8.2d1–8.2d3) |
-| 8.2d1 | Remove the per-column state return in the profiled compact Tier-1 stripe loop. Prove serial scan equivalence on the production path and measure compiled before/after behavior for partial and full stripes. | 8.2a | JPEG2000/Tier1/Decode.lean and Modes.lean, matching Tier1Equiv proofs | wt | doing (2026-11-26) |
+| 8.2d1 | Remove the per-column state return in the profiled compact Tier-1 stripe loop. Prove serial scan equivalence on the production path and measure compiled before/after behavior for partial and full stripes. | 8.2a | JPEG2000/Tier1/Decode.lean and Modes.lean, matching Tier1Equiv proofs | wt | done (2026-11-26; recovered 2026-12-12) |
 | 8.2d2 | Use byte-backed UInt32 flags and magnitudes with bounded USize indexing on the hot passes. Prove reads and updates preserve C3 and C9 and measure the actual decoder. | 8.2d1 | JPEG2000/Tier1, matching Spec/Tier1Equiv and Spec/Resources | wt | todo |
 | 8.2d3 | Fuse VIS clearing into cleanup with the same pass states, including abbreviated mode and partial stripes, and quantify sweep and allocation savings. | 8.2d2 | JPEG2000/Tier1, matching Spec/Tier1Equiv and Spec/Resources | wt | todo |
 | 8.2b | Inverse DWT: column layout / cache-friendly batches, fewer copies; keep `Spec/DWTPlane*` proofs | 8.1 | `JPEG2000/DWT53.lean`, `JPEG2000/DWT97.lean`, `Spec/DWTPlane*` | wt | split (into 8.2b1–8.2b2) |
@@ -303,7 +303,7 @@ Plan.md §7 row 8, §6. Exit: **M8**: the §6 targets met on the benchmark set, 
 | 8.2b2 | Profile and optimize the checked inverse 9/7 row and batched column layout and copying, including native fallback, preserving the C8 and C9 claims. | 8.1 | JPEG2000/DWT97.lean and matching Spec/DWTPlane and Spec/Resources/WaveletCost proofs | wt | todo |
 | 8.2c | Tier-2 and assembly fixed costs (large single-tile images: 10–20× OpenJPEG on issue19517-8 even at reduce 2) | 8.1 | `JPEG2000/Tier2/*`, `JPEG2000/Assemble.lean`, matching `Spec/*` | wt | todo |
 | 8.3 | Parallel code-block / tile decoding with pure `Task`s | 8.1 | `JPEG2000/Parallel.lean` | new | split (into 8.3a–8.3b) |
-| 8.3a | Batch independent Tier-1 code-block decoding with bounded pure Task.spawn on the public path. Prove order, error and serial result preservation and bound speculative work and temporary allocation. Measure single-tile multicore behavior. | 8.1 | JPEG2000/Parallel.lean, actual block dispatch and matching proofs and tests | wt | doing (2026-11-26) |
+| 8.3a | Batch independent Tier-1 code-block decoding with bounded pure Task.spawn on the public path. Prove order, error and serial result preservation and bound speculative work and temporary allocation. Measure single-tile multicore behavior. | 8.1 | JPEG2000/Parallel.lean, actual block dispatch and matching proofs and tests | wt | done (2026-11-26; recovered 2026-12-12 — multicore measurements move to 8.1b2) |
 | 8.3b | Add bounded parallel tile/component inverse transforms on the public path, preserving tile order, cumulative packet limits, deterministic first failure and work/storage bounds. Verify enabled and serial results and performance. | 8.3a | JPEG2000/Parallel.lean, production reconstruction and matching proof modules | wt | todo |
 | 8.4 | M8 check | 8.1b2, 8.1c, 8.2a, 8.2d3, 8.2b1, 8.2b2, 8.2c, 8.3b | — | solo | todo |
 The phase 8 base commit `ab81f99` passed both hosted CI runs (45823440639 and 45823448402), including both Linux, macOS and corpus jobs.
@@ -334,7 +334,7 @@ Plan.md §7 row 10, §9. Exit: **M10**: safe-pdf renders every JPX image of its 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
 | 10.1 | Document the public consumer API, isolate development targets, and verify the M7-based pin from safe-pdf. | 6.2, 7.5 | README.md, docs/api.md, lakefile.lean, safe-pdf Lake files and dependency decision | solo | done (2026-11-26) |
-| 10.1c | Verify the pinned private dependency can be fetched in a clean safe-pdf Actions job. The consumer repository token cannot fetch jpeg2000-lean; an owner decision on a scoped read credential is pending. | 10.1 | safe-pdf CI | solo | blocked (cross-repository read access) |
+| 10.1c | Verify the pinned private dependency can be fetched in a clean safe-pdf Actions job. The consumer repository token cannot fetch jpeg2000-lean; an owner decision on a scoped read credential is pending. | 10.1 | safe-pdf CI | solo | done (2026-12-12: repo public; safe-pdf main CI d08d672 fetched pin 9a8880a and passed all 6 jobs) |
 | 10.2a | Implement the pure Quarantine.JPX adapter. Check original dimensions, propagate budgets and typed errors, preserve native indices and embedded opacity. | 10.1 | safe-pdf Quarantine and adapter tests | wt | done (2026-11-26) |
 | 10.2b | Wire XObjects, inline images and mask streams into the confined render path. Test PDF colour precedence, Decode and mask rules, premultiplication and reduced rendering. | 10.2a | safe-pdf raster and integration tests | wt | done (safe-pdf `8e6983b`) |
 | 10.2c | Build a source-PDF corpus gate from the pinned JPX-bearing documents. Verify placements, filter chains, reference versions and image tolerances. | 6.3b | safe-pdf corpus and worker render comparisons | wt | done (2026-11-26) |
@@ -343,7 +343,7 @@ Plan.md §7 row 10, §9. Exit: **M10**: safe-pdf renders every JPX image of its 
 | 10.2t | Evaluate PDF DeviceN tint functions for the six-placement grid and two-component subsampling page. | 10.2b, 10.2r | safe-pdf raster image colour conversion and tests | wt | done (safe-pdf `9f3b6b2`) |
 | 10.2u | Match documented PDF channel recovery for the grid and preserve valid embedded gray plus alpha. | 10.2b, 10.2r | safe-pdf JPX adapter and tests | wt | done (safe-pdf `f43d5bb`) |
 | 10.2v | Resolve sampling and mask differences on PDFBox CMYK/gray/RGB, S2 mask 35 and odd-origin subsampling 11 using independently checked controls. | 10.2b | safe-pdf raster sampling, mask composition and placement evidence | wt | done (safe-pdf `b40bf01`) |
-| 10.3 | Run consumer tests and worker rendering comparisons, check every JPX occurrence, and record the M10 result. Review the consumer version tag against the tested pin at release. | 10.1c, 10.2s, 10.2t, 10.2u, 10.2v | both repos | solo | local rendering complete; hosted verification awaits 10.1c |
+| 10.3 | Run consumer tests and worker rendering comparisons, check every JPX occurrence, and record the M10 result. Review the consumer version tag against the tested pin at release. | 10.1c, 10.2s, 10.2t, 10.2u, 10.2v | both repos | solo | done (2026-12-12) |
 Wave 44 verified safe-pdf `9f3b6b2` against all 20 PDF sources, 22 pages, 46
 objects and 42 distinct streams. **All 45 painted object/page rows passed** at the
 original tolerance. Two additional objects were unpainted thumbnails. The six
@@ -396,7 +396,7 @@ pikepdf sample and limit check, and passed its default build, test/fuzz build,
 45 test suites and hygiene (1,223 axiom checks). The decoder’s standalone
 build, 36 suites and hygiene (1,756 axiom checks) also passed.
 
-Exit criterion checked: [ ]
+Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` — all 45 painted JPX image/mask placements of the 20 source PDFs pass against reviewed references, no placeholder boxes; hosted safe-pdf CI on `main` (d08d672, run green on all 6 jobs) fetches the public decoder pin `9a8880a`. A decoder release tag is still to be cut and the consumer pin moved to it at release.)
 
 ## Gotchas (append-only; read before every wave, pasted into every brief)
 * M10 raster wiring: a JPX colour image ignores its PDF `/Decode` array, even with an explicit PDF colour space. For a stencil, require one native one-bit channel and apply the stencil polarity. In 10.2b, test the same reversed array on both an ordinary colour image and a stencil. A nonzero `/SMaskInData` takes its opacity from the JPX image and takes precedence over an external `/SMask`. Read PDF Indexed indices before bit-depth scaling. [ISO 32000-1 §7.4.9 and §8.6.6.3](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf#page=45) · [ISO 32000-2 Table 87 corrections](https://pdf-issues.pdfa.org/32000-2-2020/clause08.html).
@@ -591,6 +591,7 @@ Exit criterion checked: [ ]
 * On a propagated decode error, the independent interleaver contributes zero work and zero new record storage. A reached byte-budget refusal owns the proposed byte count and borrows the external ceiling. Count the record at the stage that creates it.
 
 ## Decisions and deviations from the design document
+* 2026-12-12 — Recovered the parked wave 41 (local only, never pushed): commits for 8.1b1, 8.2b1, 8.2d1 and the uncommitted 8.3a merge, plus its ledger. Completed the merge, registered `Spec.Parallel` and 8 unlisted theorems, merged `origin/main` (Phases 0–7, 10 and docs, all merged). Gate green. PR #7 had merged empty, so Phase 8 gets a new PR.
 
 * 2026-11-26 — Prioritize M10 immediately after M7 at the user’s request.
   M8 and M9 remain open on their own schedule. The M7 decoder base is `ab81f995ce528e78f6635f8a3ff855f50725fe3a`.
@@ -746,3 +747,4 @@ Exit criterion checked: [ ]
 * 2026-11-26 — Wave 42 (M10, decoder #8 / safe-pdf #20): integrated 10.2a and 10.2c at safe-pdf `a17967c`. Added 10.2r and 10.2s for the eight measured reference gaps.
 * 2026-11-26 — Wave 43 (M10): merged the renderer and all placement references into safe-pdf `8e6983b`; split the 12 remaining painted comparisons into 10.2t, 10.2u and 10.2v for wave 44.
 * 2026-11-26 — Wave 44 (M10): integrated 10.2t, 10.2u and 10.2v at safe-pdf `9f3b6b2`. All painted corpus comparisons pass locally. Hosted safe-pdf CI awaits private dependency access.
+* 2026-12-12 — wave 41 (recovered, phase 8): 8.2d1, 8.3a recorded done; merged origin/main; 10.1c and 10.3 done, M10 ticked (hosted safe-pdf CI green on the public pin); gate: 36 suites, 1773 theorems, class 1 52/52, jp2 9/9, segments 32/32

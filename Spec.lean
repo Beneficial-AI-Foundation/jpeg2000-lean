@@ -182,6 +182,7 @@ import Spec.ColorResources.DisplayReads
 import Spec.ColorResources.DisplayPrefix
 import Spec.ColorResources.DiagnosticImage
 import Spec.Resources.PublicAPI
+import Spec.Parallel
 
 /-!
 # Executable specifications

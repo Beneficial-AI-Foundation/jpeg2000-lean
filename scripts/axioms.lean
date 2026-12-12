@@ -1968,3 +1968,13 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.Spec.Resources.Tier1Work.stripe_pass_budget
 #print axioms JPEG2000.Spec.Resources.Tier1Work.fused_scan_work
 #print axioms JPEG2000.Spec.Resources.Tier1Work.compact_scan_work
+
+-- Phase 8, task 8.3a: bounded parallel Tier-1 (JPEG2000/Parallel.lean, Spec/Parallel.lean)
+#print axioms JPEG2000.Parallel.window_resources
+#print axioms JPEG2000.Parallel.fold_eq
+#print axioms JPEG2000.WideAssembly.visitDecoded_eq
+#print axioms JPEG2000.Spec.Parallel.decodeCodestream_eq_serial
+#print axioms JPEG2000.Spec.Resources.AssemblyCost.readerWork_le
+#print axioms JPEG2000.Spec.Resources.AssemblyCost.blockBound_le
+#print axioms JPEG2000.Spec.Resources.DiagnosticCodeBlock.worker_diagnostics
+#print axioms JPEG2000.Spec.Resources.SegmentHistory.worker_window
