@@ -22,8 +22,9 @@ that it is a genuine definition:
 
 The hygiene guard runs `lake env lean scripts/closure.lean` on `decodeCodestream`,
 `decode` and both image interleavers. The audit resolves each entry point, walks the
-types and values in its kernel dependency graph and reports how many declarations it
-visited. It rejects reachable unsafe declarations and `sorryAx`, as well as project
+types and values in its kernel dependency graph and follows each compiler simplification
+to its equality proof and replacement implementation. It reports the number of
+reachable declarations. It rejects reachable unsafe declarations and `sorryAx`, as well as project
 axioms, opaque definitions, externs and implementation overrides. Lean's generated
 constructor index is recognized by its parent inductive and the pinned compiler's
 `T.ctorIdx._impl` replacement. Lean core primitives remain part of the trusted runtime.
@@ -162,6 +163,13 @@ or 8,196 words in each compact work array. `Tier1Work.parsed_cells` gives a
 magnitude below `2^292` and a last plane at most 291 for every returned wide cell.
 `ReconstructionCost.public_work` accumulates the selected block and retry
 charges over the reached tiles on this input.
+
+For the compiled compact scan, `Tier1Work.compact_scan_work` meters the actual
+stripe cursors and evolving state for both the skip and cleanup prefixes. Each
+stripe charges at most one transition per column plus four row transitions per
+column. Their sum fits `passBudget` for the admitted block, including short last
+stripes, zero axes and interrupted runs. Reader decisions and cleanup-prefix
+work use the same bounds as the source column actions.
 
 ### Coefficient assembly
 

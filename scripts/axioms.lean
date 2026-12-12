@@ -287,6 +287,7 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.DWT53.pred_exact
 #print axioms JPEG2000.DWT53.narrow_exact
 #print axioms JPEG2000.DWT53.Buf.get_set
+#print axioms JPEG2000.DWT53.liftPass_step
 #print axioms JPEG2000.DWT53.liftPass_ok
 #print axioms JPEG2000.DWT53.liftPass_spec
 #print axioms JPEG2000.DWT53.unupdate_sym
@@ -537,6 +538,29 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.DWT97.liftPass97_spec
 #print axioms JPEG2000.DWT97.scalePass97_spec
 #print axioms JPEG2000.DWT97.lift1d97_eq
+-- Task 8.2b2: unboxed-line 9/7 kernel and line loops (JPEG2000/DWT97.lean, Spec/DWTPlane/Lines.lean)
+#print axioms JPEG2000.DWT97.lift1d97Ref_eq
+#print axioms JPEG2000.DWT97.liftPass97_get_frame
+#print axioms JPEG2000.DWT97.scalePass97_get_frame
+#print axioms JPEG2000.DWT97.liftLine_sim
+#print axioms JPEG2000.DWT97.scaleLine_sim
+#print axioms JPEG2000.DWT97.loadLine_get
+#print axioms JPEG2000.DWT97.storeLine_get
+#print axioms JPEG2000.DWT97.lift1d97_agree
+#print axioms JPEG2000.Spec.DWTPlane.rd_lift1d97
+#print axioms JPEG2000.Spec.DWTPlane.get_eq_of_rd
+#print axioms JPEG2000.Spec.DWTPlane.loadRowLine_get
+#print axioms JPEG2000.Spec.DWTPlane.storeRowLine_rd
+#print axioms JPEG2000.Spec.DWTPlane.loadColLine_get
+#print axioms JPEG2000.Spec.DWTPlane.storeColLine_rd
+#print axioms JPEG2000.Spec.DWTPlane.rowLines_sim
+#print axioms JPEG2000.Spec.DWTPlane.colLines_sim
+#print axioms JPEG2000.Spec.DWTPlane.levelLines_sim
+#print axioms JPEG2000.Spec.DWTPlane.storeRowLine_width
+#print axioms JPEG2000.Spec.DWTPlane.storeColLine_width
+#print axioms JPEG2000.Spec.DWTPlane.rowLines_width
+#print axioms JPEG2000.Spec.DWTPlane.colLines_width
+#print axioms JPEG2000.Spec.DWTPlane.levelLines_width
 
 -- Phase 5, task 5.4: RCT/ICT, DC shift, C7, C8 for ICT (Spec/MCT.lean, JPEG2000/MCT.lean)
 #print axioms JPEG2000.MCT.shrK
@@ -1519,6 +1543,11 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.Spec.NativeComposition.of_tiles
 
 #print axioms JPEG2000.Spec.IrreversibleDispatch.ict_sources
+#print axioms JPEG2000.WideICT.roundRow64_toInt
+#print axioms JPEG2000.WideICT.red64_toInt
+#print axioms JPEG2000.WideICT.green64_toInt
+#print axioms JPEG2000.WideICT.blue64_toInt
+#print axioms JPEG2000.IrreversibleDispatch.compactICT_eq_fast
 #print axioms JPEG2000.Spec.TileDispatch.component_equiv
 #print axioms JPEG2000.Spec.TileDispatch.ComponentRel.centered
 #print axioms JPEG2000.Spec.TileDispatch.parsed_component
@@ -1957,3 +1986,67 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.Spec.Resources.PublicAPI.allocation_limits
 #print axioms JPEG2000.Spec.Resources.PublicAPI.codestream_resources
 #print axioms JPEG2000.Spec.Resources.PublicAPI.interleaved_resources
+
+-- Phase 8, 8.2d1. Compiled compact Tier-1 stripe scan and masked column skip.
+#print axioms JPEG2000.Tier1.scanSpans_eq_scanBlock
+#print axioms JPEG2000.Tier1.scanPass_eq_fast
+#print axioms JPEG2000.Spec.Tier1Equiv.colClear_eq
+#print axioms JPEG2000.Spec.Resources.Tier1Work.stripe_work
+#print axioms JPEG2000.Spec.Resources.Tier1Work.stripe_prefix
+#print axioms JPEG2000.Spec.Resources.Tier1Work.stripe_pass_budget
+#print axioms JPEG2000.Spec.Resources.Tier1Work.fused_scan_work
+#print axioms JPEG2000.Spec.Resources.Tier1Work.compact_scan_work
+
+-- Phase 8, task 8.3a: bounded parallel Tier-1 (JPEG2000/Parallel.lean, Spec/Parallel.lean)
+#print axioms JPEG2000.Parallel.window_resources
+#print axioms JPEG2000.Parallel.fold_eq
+#print axioms JPEG2000.Parallel.foldWhen_eq
+#print axioms JPEG2000.Parallel.foldWhen_true
+#print axioms JPEG2000.Parallel.foldWhen_false
+#print axioms JPEG2000.Parallel.worthSpawning_iff
+#print axioms JPEG2000.WideAssembly.visitDecoded_eq
+#print axioms JPEG2000.Spec.Parallel.decodeCodestream_eq_serial
+#print axioms JPEG2000.Spec.Resources.AssemblyCost.readerWork_le
+#print axioms JPEG2000.Spec.Resources.AssemblyCost.blockBound_le
+#print axioms JPEG2000.Spec.Resources.DiagnosticCodeBlock.worker_diagnostics
+#print axioms JPEG2000.Spec.Resources.SegmentHistory.worker_window
+
+-- Phase 8, task 8.3b: bounded parallel tile/component reconstruction
+#print axioms JPEG2000.Parallel.windowMap_eq
+#print axioms JPEG2000.Parallel.mapList_eq
+#print axioms JPEG2000.Parallel.mapFinIdxM_eq
+#print axioms JPEG2000.Parallel.pipeline_eq
+#print axioms JPEG2000.Parallel.forIn_interleave
+#print axioms JPEG2000.Parallel.transformWidth_le
+#print axioms JPEG2000.Parallel.windowCalls_le
+#print axioms JPEG2000.Parallel.windowMap_window
+#print axioms JPEG2000.Parallel.produce_window
+#print axioms JPEG2000.Parallel.pipelineLaunches_le
+#print axioms JPEG2000.TileDispatch.tile_eq_par
+#print axioms JPEG2000.Decode.withTiles_eq_par
+#print axioms JPEG2000.Spec.Parallel.compiled_eq_serial
+#print axioms JPEG2000.Spec.Parallel.tile_components_bounded
+#print axioms JPEG2000.Spec.Parallel.tiles_bounded
+
+-- Phase 8, task 8.2d3. VIS bits cleared inside the cleanup pass (JPEG2000/Tier1/Decode.lean, Modes.lean).
+#print axioms JPEG2000.Tier1.visClr_of
+#print axioms JPEG2000.Tier1.and_vis_of_mask
+#print axioms JPEG2000.Tier1.fget_oob
+#print axioms JPEG2000.Tier1.fget_fset_eq
+#print axioms JPEG2000.Tier1.VisOffA.fset
+#print axioms JPEG2000.Tier1.VisOffA.fadd
+#print axioms JPEG2000.Tier1.VisOffA.ext
+#print axioms JPEG2000.Tier1.VisOffA.clr
+#print axioms JPEG2000.Tier1.fadd_vis
+#print axioms JPEG2000.Tier1.own_vis
+#print axioms JPEG2000.Tier1.mask_vis
+#print axioms JPEG2000.Tier1.cleanupPrefix_visOff
+#print axioms JPEG2000.Tier1.scanBlock_visOff
+#print axioms JPEG2000.Tier1.clearVis_eq_clearBorder
+#print axioms JPEG2000.Tier1.cleanupPass_eq_fused
+#print axioms JPEG2000.Tier1.cleanupPassM_eq_fused
+
+-- Phase 8, 8.2c. Tier-2 body reads and tile placement without quadratic/per-cell copies.
+#print axioms JPEG2000.Tier2.Packet.updateBlock_eq
+#print axioms JPEG2000.Tier2.Packet.readBody_eq_fast
+#print axioms JPEG2000.Assemble.blitRow_eq_fast

@@ -56,7 +56,7 @@ theorem compactBands_ok {L : Limits} {data : ByteArray} {tc : TileCompGeom} {dep
   simp only [checked, Equiv.ok_bind, Nat.not_lt_of_ge reduction, ↓reduceIte, Plane.zeroChecked, Decode.initSpec, bind_assoc]
   apply Equiv.ERel.bind_same
   intro _
-  simp only [pure_bind, JPEG2000.WideAssembly.visitBlocks, Equiv.imagePrecs_getD, List.forIn_map,
+  simp only [pure_bind, JPEG2000.WideAssembly.visitDecoded_eq, JPEG2000.WideAssembly.visitBlocks, Equiv.imagePrecs_getD, List.forIn_map,
     Array.forIn_toList]
   simp only [Equiv.imagePrecs, List.length_map, Array.length_toList, Tier2Equiv.imageBand,
     List.forIn_map, Array.forIn_toList]

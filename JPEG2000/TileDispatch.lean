@@ -6,6 +6,9 @@ import JPEG2000.IrreversibleDispatch
 
 The effective tile-component coding determines the wavelet and the precision required
 for lifting. Keep the irreversible component's scale until the optional colour transform.
+
+The compiled decoder reconstructs the components of a tile with bounded pure tasks
+(`tilePar`, Plan.md §6 item 6, task 8.3b); `tile_eq_par` proves it equal to `tile`.
 -/
 
 namespace JPEG2000.TileDispatch
@@ -53,5 +56,21 @@ def tile (L : Limits) (h : Header) (data : ByteArray) (g : Progression.Layout) (
     n + Tier2.Geometry.rectArea (Assemble.reduceRect tc.rect reduce)) 0)
   let ps ← g.comps.mapFinIdxM fun i _ hi => component L h data g coding store ⟨i, hi⟩ reduce
   sources L (coding.mctApplies h.siz) ps
+
+/-- Reconstruct up to `Parallel.transformWidth L` tile-components at once (task 8.3b). The
+components are joined in SIZ order, so the first failing component supplies the error. -/
+def tilePar (L : Limits) (h : Header) (data : ByteArray) (g : Progression.Layout) (coding : Coding)
+    (store : Option TileCodeBlocks) (reduce : Nat) : Except Error (Array Source) := do
+  L.check Assemble.loc .workSamples (g.comps.foldl (fun n tc =>
+    n + Tier2.Geometry.rectArea (Assemble.reduceRect tc.rect reduce)) 0)
+  let ps ← Parallel.mapList L (fun c => component L h data g coding store c reduce)
+    (List.finRange g.numComps)
+  sources L (coding.mctApplies h.siz) ps
+
+/-- The compiled decoder runs `tilePar`; every proof about `tile` applies to it unchanged. -/
+@[csimp] theorem tile_eq_par : @tile = @tilePar := by
+  funext L h data g coding store reduce
+  unfold tile tilePar
+  rw [Parallel.mapList_eq, ← Parallel.mapFinIdxM_eq g.comps g.numComps rfl]
 
 end JPEG2000.TileDispatch

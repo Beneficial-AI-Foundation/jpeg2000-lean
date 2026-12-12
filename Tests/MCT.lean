@@ -1,4 +1,5 @@
 import JPEG2000.MCT
+import JPEG2000.WideICT
 import Spec.MCT
 import Tests.DWT53
 
@@ -21,6 +22,8 @@ Plan.md §4 (C7, C8), §5.4, §8; T.800 Annex G.
    `opj_tcd_dc_level_shift_decode` (ties excluded: we round ties up, `lrintf` to even).
 6. Plane level: `rctInverse`/`ictInverse`/`dcShiftClamp*` = the per-cell kernels; a size
    mismatch is `malformed`.
+7. Decimal G.3 rows (task 8.2e): the `Int64` rows `WideICT.red64`/`green64`/`blue64` equal the
+   `Int` rows on random and extreme `Int32` cells (proved: `WideICT.red64_toInt` …).
 -/
 
 namespace JPEG2000.Tests.MCT
@@ -135,6 +138,28 @@ def fastIct (cases : Nat) : IO Nat := do
     for b in ext32 do
       for c in ext32 do
         if !check a b c then f := f + (← expect s!"ict fast=model extreme {a} {b} {c}" false)
+  return f
+
+/-- The `Int64` decimal rows of the checked compact ICT equal the `Int` rows (task 8.2e). -/
+def fastRows (cases : Nat) : IO Nat := do
+  let mut f := 0
+  let mut s : UInt64 := 0x8E2
+  let check (y cb cr : Int32) : Bool :=
+    (WideICT.red64 y cr).toInt == WideICT.red y.toInt cr.toInt &&
+    (WideICT.green64 y cb cr).toInt == WideICT.green y.toInt cb.toInt cr.toInt &&
+    (WideICT.blue64 y cb).toInt == WideICT.blue y.toInt cb.toInt
+  for k in [0:cases] do
+    let bits := if k % 3 == 0 then 31 else 26
+    let (a, s1) := randInt s bits (k % 4 == 0)
+    let (b, s2) := randInt s1 bits (k % 4 == 0)
+    let (c, s3) := randInt s2 bits (k % 4 == 0)
+    s := s3
+    if !check (Int32.ofInt a) (Int32.ofInt b) (Int32.ofInt c) then
+      f := f + (← expect s!"ict Int64 rows {a} {b} {c}" false)
+  for a in ext32 do
+    for b in ext32 do
+      for c in ext32 do
+        if !check a b c then f := f + (← expect s!"ict Int64 rows extreme {a} {b} {c}" false)
   return f
 
 /-- The measured C8 error of the ICT against the bound, for `F` fractional bits and an input
@@ -365,6 +390,7 @@ def run : IO Nat := do
   f := f + (← c7 n)
   f := f + (← fastRct n)
   f := f + (← fastIct n)
+  f := f + (← fastRows n)
   f := f + (← ictErr n 18 0)
   f := f + (← ictErr n 18 100)
   f := f + (← ictErr n 10 3)

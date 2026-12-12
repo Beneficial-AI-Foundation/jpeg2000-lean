@@ -29,6 +29,7 @@ import Spec.DWTPlane.Kernels
 import Spec.DWTPlane.Out
 import Spec.DWTPlane.Local
 import Spec.DWTPlane.Err97
+import Spec.DWTPlane.Lines
 import Spec.DWTPlane
 import Spec.QuantBlock.Mallat
 import Spec.QuantBlock.Write
@@ -109,6 +110,7 @@ import Spec.Resources.BlockPasses
 import Spec.Resources.Tier1Calls
 import Spec.Resources.Tier1Checks
 import Spec.Resources.Tier1CompactWork
+import Spec.Resources.Tier1Stripe
 import Spec.Resources.Tier1Meter
 import Spec.Resources.Tier1Reader
 import Spec.Resources.Tier1Schedule
@@ -181,6 +183,7 @@ import Spec.ColorResources.DisplayReads
 import Spec.ColorResources.DisplayPrefix
 import Spec.ColorResources.DiagnosticImage
 import Spec.Resources.PublicAPI
+import Spec.Parallel
 
 /-!
 # Executable specifications

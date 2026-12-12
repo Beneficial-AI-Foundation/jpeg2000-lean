@@ -230,6 +230,35 @@ theorem selected_store_bounds {L : Limits} {h : Header} {data : ByteArray}
     cases ok
     exact store_bounds parsed (present_mem found) decoded i
 
+/-- Actual pair-task count and total reader allowance of any window on a parsed band.
+Both precision attempts are covered, including every speculative suffix of a failing window.
+The 256 extra units per record cover the dispatch descriptors and a fixed Tier-1 diagnostic. -/
+theorem worker_window {L : Limits} {h : Header} {data : ByteArray} {idx t j pb a g coding}
+    (parsed : Header.parse L data = .ok h) (ok : packetStore L h data idx t j pb = .ok a)
+    (layout : Layout.ofHeader h t = .ok (g,coding)) (i : Fin g.numComps) (r : Nat)
+    {pr : PrecinctOut} (hp : pr ∈ (selected a i).getD r #[]) {bo : BandOut} (hb : bo ∈ pr.bands)
+    (offset : Nat) (wide : Bool) :
+    let w := Parallel.width L
+    let rest := bo.blocks[offset...*]
+    let price := fun cb => 256 + readerWork wide data (g.comp i).params r bo.band cb
+    let jobs := Parallel.spawnPairs price rest[*...w].toList
+    jobs.length ≤ (w+1)/2 ∧ ((jobs.flatMap (·.get)).sum ≤
+      w * (256 + blockBudget data.size L.maxDecompLevels (segmentLimit L) (rangeLimit L))) := by
+  dsimp only
+  let rest := bo.blocks[offset...*]
+  let price := fun cb => 256 + readerWork wide data (g.comp i).params r bo.band cb
+  have limits := (((selected_store_bounds parsed ok i r).2 pr hp).2 bo hb).2
+  have params := (WideHeaderBounds.parsed_component_bounds parsed layout i 0).1
+  have bound (cb) (hc : cb ∈ rest.toList) : price cb ≤
+      256 + blockBudget data.size L.maxDecompLevels (segmentLimit L) (rangeLimit L) := by
+    have member : cb ∈ bo.blocks := Array.mem_toList_iff.mp (List.mem_of_mem_drop
+      (by simpa only [rest, Array.toList_mkSlice_rci] using hc : cb ∈ bo.blocks.toList.drop offset))
+    obtain ⟨s,k⟩ := limits cb member
+    exact Nat.add_le_add_left (Nat.le_trans (readerWork_le params wide data r bo.band cb _)
+      (blockBound_le s k data L.maxDecompLevels)) 256
+  have win := Parallel.window_resources L price id _ rest bound
+  exact ⟨Nat.le_trans (Nat.le_of_eq win.1) (by omega), by simpa [rest,price] using win.2.2.1⟩
+
 /-- Cumulative byte writes for gathering the tile's part data, once, before
 the packet loop. This count also covers a prefix ending in a gather error. -/
 def tileCopies (h : Header) (data : ByteArray) (t j : Nat) : Nat :=

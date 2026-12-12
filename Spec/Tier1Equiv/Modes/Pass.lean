@@ -153,7 +153,7 @@ theorem spColM_rel (one : UInt32) (p : Nat) (hone : HOne one p) (s : JPEG2000.Ti
     RelM w h b vc start false
       (JPEG2000.Tier1.spColM (fgeo w h b) vc one s (bidx w x y0) (min 4 (h - y0)))
       ((Spec.Tier1.stripeColumn h x y0).foldl (Spec.Tier1.sigPropStep (gV w h b vc) p) d) := by
-  unfold JPEG2000.Tier1.spColM JPEG2000.Tier1.spSkip
+  rw [JPEG2000.Tier1.spColM, JPEG2000.Tier1.spSkip, colClear_eq]
   refine skipCol_rel JPEG2000.Tier1.SIG_NBRS _ _ (fun s d x y R hx hy => spStepM_rel R hx hy one p hone)
     (fun s d x y R hx hy hz => ?_) s d R x y0 hx hy
   have hn := nbrTest_relM R hx hy
@@ -167,7 +167,7 @@ theorem rawSpCol_rel (one : UInt32) (p : Nat) (hone : HOne one p) (s : JPEG2000.
     RelM w h b vc start true
       (JPEG2000.Tier1.rawSpCol (fgeo w h b) vc one s (bidx w x y0) (min 4 (h - y0)))
       ((Spec.Tier1.stripeColumn h x y0).foldl (Spec.Tier1.rawSigPropStep (gV w h b vc) p) d) := by
-  unfold JPEG2000.Tier1.rawSpCol JPEG2000.Tier1.spSkip
+  rw [JPEG2000.Tier1.rawSpCol, JPEG2000.Tier1.spSkip, colClear_eq]
   refine skipCol_rel JPEG2000.Tier1.SIG_NBRS _ _
     (fun s d x y R hx hy => rawSpStep_rel R hx hy one p hone)
     (fun s d x y R hx hy hz => ?_) s d R x y0 hx hy
@@ -191,7 +191,7 @@ theorem mrCol_relM (one : UInt32) (p : Nat) (hone : HOne one p) (s : JPEG2000.Ti
     RelM w h b vc start false
       (JPEG2000.Tier1.mrCol (fgeo w h b) one s (bidx w x y0) (min 4 (h - y0)))
       ((Spec.Tier1.stripeColumn h x y0).foldl (Spec.Tier1.magRefStep (gV w h b vc) p) d) := by
-  unfold JPEG2000.Tier1.mrCol JPEG2000.Tier1.mrSkip
+  rw [JPEG2000.Tier1.mrCol, JPEG2000.Tier1.mrSkip, colClear_eq]
   refine skipCol_rel JPEG2000.Tier1.SIG _ _ (fun s d x y R hx hy => mrStep_relM R hx hy one p hone)
     (fun s d x y R hx hy hz => ?_) s d R x y0 hx hy
   have := sig_false_of R hx hy hz
@@ -203,7 +203,7 @@ theorem rawMrCol_rel (one : UInt32) (p : Nat) (hone : HOne one p) (s : JPEG2000.
     RelM w h b vc start true
       (JPEG2000.Tier1.rawMrCol (fgeo w h b) one s (bidx w x y0) (min 4 (h - y0)))
       ((Spec.Tier1.stripeColumn h x y0).foldl (Spec.Tier1.rawMagRefStep (gV w h b vc) p) d) := by
-  unfold JPEG2000.Tier1.rawMrCol JPEG2000.Tier1.mrSkip
+  rw [JPEG2000.Tier1.rawMrCol, JPEG2000.Tier1.mrSkip, colClear_eq]
   refine skipCol_rel JPEG2000.Tier1.SIG _ _ (fun s d x y R hx hy => rawMrStep_rel R hx hy one p hone)
     (fun s d x y R hx hy hz => ?_) s d R x y0 hx hy
   have := sig_false_of R hx hy hz
@@ -232,7 +232,7 @@ theorem cuColM_rel (one : UInt32) (p : Nat) (hone : HOne one p) (s : JPEG2000.Ti
       Spec.Tier1.runLengthColumn (gV w h b vc) d.coeffs
         ((List.range (min 4 (h - y0))).map fun r => (x, y0 + r)) := by
     rw [runLength_eqM]
-    simp only [JPEG2000.Tier1.rlCond]
+    simp only [JPEG2000.Tier1.rlCond, colClear_eq]
     by_cases h4 : min 4 (h - y0) = 4
     · rw [h4, colOr_test]
       have hy3 : y0 + 3 < h := by omega
@@ -304,12 +304,12 @@ theorem cuColM_rel (one : UInt32) (p : Nat) (hone : HOne one p) (s : JPEG2000.Ti
           (becomeSigM_rel R3 hx (by omega) (insig r (by omega)) one p hone false) hx (by omega)
       cases b1 <;> cases b0 <;>
         simp only [Bool.false_eq_true, ↓reduceIte, Nat.zero_add, Nat.add_zero] <;>
-        simp [List.drop, List.range, List.range.loop]
+        simp [List.drop]
       · have := go 0 (by omega); simpa [List.range, List.range.loop] using this
       · have := go 1 (by omega); simpa [List.range, List.range.loop, Nat.add_assoc] using this
       · have := go 2 (by omega); simpa [List.range, List.range.loop, Nat.add_assoc] using this
       · have := go 3 (by omega); simpa [List.range, List.range.loop, Nat.add_assoc] using this
-  · exact hcu _ s d x y0 R hx (by omega)
+  · exact hcu (min 4 (h - y0)) s d x y0 R hx (by omega)
 
 end cols
 

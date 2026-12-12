@@ -77,7 +77,7 @@ Each entry of `files`:
 | `conformance-stream` | 23 | T.803 profile 0 `p0_01`…`p0_16`, profile 1 `p1_01`…`p1_07` (`input/conformance`) |
 | `reference-decode` | 87 | 18 class-0 profile-0 (`c0p0_*`, incl. `03r0/r1`, `15r0/r1`), 8 class-0 profile-1 (`c0p1_*`, incl. `04r0/r3`), 35 class-1 profile-0 (`c1p0_NN_K`, one per component), 17 class-1 profile-1 (`c1p1_NN_K`), 9 JP2 TIFFs `jp2_1…9.tif` |
 | `jp2` | 9 | T.803 JP2 file-format tests `file1.jp2`…`file9.jp2` |
-| `benchmark` | 15 | 4 of them also in the conformance directory (see below) |
+| `benchmark` | 15 | OpenJPEG files, including four conformance streams. One separately extracted PDF stream brings the benchmark set to 16. |
 | `notice` | 1 | `input/conformance/COPYRIGHT` (fetched so every local copy carries the notice) |
 
 Class-1 references are full-resolution per-component PGX files compared on all
@@ -98,11 +98,13 @@ when the differential (§8.2), adversarial (§8.7) or fuzzing (§8.6) work needs
 
 ## Benchmark set (Plan §8.4)
 
-Every stream here decodes in OpenJPEG's own test suite (none is a `!opj_decompress`
-expected-failure case in `tests/nonregression/test_suite.ctest.in` at the commit above).
+The set includes 15 streams from OpenJPEG’s passing suite and one hash-pinned PDF extract.
+The size and megapixel columns give the output grid at the benchmark reduction. All
+streams use full resolution except `issue19517-8.jpx`, which uses reduction 1.
 
 | file | size | Mpx | comps | bits | wavelet | tiles | layers | prog |
 |---|---|---|---|---|---|---|---|---|
+| PDF `issue19517-8.jpx` (reduction 1) | 6304x8403 | 52.97 | 4 | 8 | 5-3 | 1 | 1 | LRCP |
 | conformance `zoo1.jp2` | 3906x2602 | 10.16 | 3 (2x2 chroma) | 8 | 9-7 | 1 | 6 | LRCP |
 | `Bretagne2.j2k` | 2592x1944 | 5.04 | 3 | 8 | 5-3 | 25 | 3 | LRCP |
 | conformance `p0_07.j2k` | 2048x2048 | 4.19 | 3 | 12 signed | 5-3 | 256 | 8 | RLCP |
@@ -121,15 +123,13 @@ expected-failure case in `tests/nonregression/test_suite.ctest.in` at the commit
 
 Covered: reversible 5-3 and irreversible 9-7; 8, 12 and 16 bit (signed and unsigned); 1, 3
 and 4 components; single tile and 8-256 tiles; 1 to 30 layers; progression orders LRCP, RLCP, PCRL and CPRL;
-raw codestreams and JP2; 0.07 to 10.2 Mpx.
+raw codestreams, JP2 and a PDF-extracted JPX stream, spanning 0.07 to 52.97 Mpx.
+The PDF stream has 12,608 × 16,806 source pixels. Its benchmark produces
+211,890,048 eight-bit samples across four channels. The separate image differential
+uses reduction 2.
 
 **Not covered (do not assume otherwise):**
 
-* **Large images (≥ 20 Mpx)**: the largest stream that OpenJPEG's suite decodes is `zoo1.jp2`
-  at 10.2 Mpx. The only bigger ones in openjpeg-data (`issue391.jp2` 15.4 Mpx,
-  `issue420.jp2` 18.7 Mpx, `issue432.jp2` with a bogus 2.3 Gpx header) are expected-failure
-  crash reproducers. A ≥ 20 Mpx stream must come from elsewhere (e.g. encoded with
-  `opj_compress` from a large raw image, or from the PDF corpus, §8.3).
 * RPCL progression in the benchmark set (it occurs in conformance `p0_06`, `p1_07`).
 * "Lossless" is not verified: the `wavelet` column is the COD transform; reversible streams
   may still be rate-truncated (`movie_00000.j2k` is about 1.6 % of raw size).

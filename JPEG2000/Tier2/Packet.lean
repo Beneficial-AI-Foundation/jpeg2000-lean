@@ -360,6 +360,62 @@ def readBody (st : PrecState) (cs : Array Contribution) (body : Reader) :
     bands := bands.setIfInBounds c.band { bs with blocks := bs.blocks.setIfInBounds c.block cb }
   return ({ st with bands }, body)
 
+/-- A placeholder band, stored in a band array while the band is updated (task 8.2c). -/
+def holeBand : BandState :=
+  { band := .LL, rect := ⟨0, 0, 0, 0⟩, maxZero := 0, incl := emptyTree, zbp := emptyTree,
+    blocks := #[] }
+
+/-- Replaces code-block `k` of band `i` by `cb`. The band is taken out of the array first,
+so its code-block array is updated in place when uniquely held (task 8.2c); `readBody`'s
+`{ bs with blocks := … }` while `bs` is still stored copied the whole array per
+contribution, quadratic in the code-blocks of a precinct-band. -/
+@[inline] def updateBlock (bands : Array BandState) (i k : Nat) (cb : CodeBlock) :
+    Array BandState :=
+  match bands[i]? with
+  | none => bands
+  | some ⟨band, rect, maxZero, incl, zbp, blocks⟩ =>
+    let bands := bands.setIfInBounds i holeBand
+    bands.setIfInBounds i ⟨band, rect, maxZero, incl, zbp, blocks.setIfInBounds k cb⟩
+
+/-- `updateBlock` is the update `readBody` performs. -/
+theorem updateBlock_eq (bands : Array BandState) (i k : Nat) (cb : CodeBlock) (bs : BandState)
+    (h : bands[i]? = some bs) :
+    updateBlock bands i k cb =
+      bands.setIfInBounds i { bs with blocks := bs.blocks.setIfInBounds k cb } := by
+  unfold updateBlock
+  rw [h]
+  cases bs
+  simp only [Array.setIfInBounds_setIfInBounds]
+
+/-- `readBody` with in-place band updates (`updateBlock`); the compiled decoder runs this
+(`readBody_eq_fast`). -/
+def readBodyFast (st : PrecState) (cs : Array Contribution) (body : Reader) :
+    Except Error (PrecState × Reader) := do
+  let mut bands := st.bands
+  let mut body := body
+  for c in cs do
+    let (rs, body') ← takePieces body c.pieces
+    body := body'
+    let some bs := bands[c.band]? | throw (.malformed loc "band index out of range")
+    let some cb := bs.blocks[c.block]? | throw (.malformed loc "code-block index out of range")
+    bands := updateBlock bands c.band c.block (addPieces cb c.cont rs)
+  return ({ st with bands }, body)
+
+/-- The compiled decoder reads packet bodies with `readBodyFast`. -/
+@[csimp] theorem readBody_eq_fast : @readBody = @readBodyFast := by
+  funext st cs body
+  unfold readBody readBodyFast
+  dsimp only
+  congr 2
+  funext c s
+  refine congrArg (takePieces s.2 c.pieces >>= ·) (funext fun x => ?_)
+  split
+  · rename_i bs hb
+    split
+    · rw [updateBlock_eq _ _ _ _ _ hb]
+    · rfl
+  · rfl
+
 /-! ## One packet -/
 
 /-- Facts about one decoded packet (for statistics and tests). -/
