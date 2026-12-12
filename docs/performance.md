@@ -154,6 +154,57 @@ medians fell 5.2%, 8.1% and 3.2%. CPU affinity restricted the timed process to a
 core also available to other work. The individual trials do not measure the
 combined decoder or establish the final single-thread or parallel targets.
 
+### 2026-12-12 byte-backed Tier-1 buffers (task 8.2d2, measured, not landed)
+
+Base `35b49de`. The prototype replaced the boxed `Array UInt32` flag words and
+magnitudes with a one-field structure over a `ByteArray` (four little-endian bytes
+per cell, represented as the bare `ByteArray` at run time). `fget`/`fset` kept their
+`Nat` index and out-of-range semantics. After the `i < size` test they used
+`uget`/`uset` at the `USize` offset `4i`, with a `Nat`-indexed fallback for buffers of
+`2^32` bytes or more. Zero buffers were copied from a 32 KiB constant. The C3 boundary
+lemmas (`fget_fset`, `fset_size`, `fget_zeros`, `zeros_size`) were proved in a scratch file for the
+v2 wrapper, so the change was proof-compatible.
+
+Timer: a scratch executable decoded every code-block of each file through
+`Tier1.decodeCodeBlockSegs` seven times. Segment preparation stayed outside the clock.
+The table gives the minimum ms with both binaries pinned to `taskset -c 2,3` and
+alternated A/B/A/B. Checksums of all outputs were identical.
+
+| file | blocks | base | v2: 4-byte `uset` | v4: byte-selective OR/AND |
+|---|---:|---:|---:|---:|
+| p0_07.j2k | 7680 | 1904–1942 | 2215–2260 | 2040–2079 |
+| p0_08.j2k | 2523 | 858–909 | 970–1034 | 907–915 |
+| zoo1.jp2 | 4125 | 1041–1104 | 1217 | 1093–1107 |
+| Bretagne2.j2k | 18684 | 1186–1245 | 1344–1384 | 1237–1247 |
+| 123.j2c | 949 | 561–592 | 650–666 | 590–602 |
+
+End-to-end `bench --native-pass` (best of 3) gave p0_07 3055 → 3094 ms and p0_08
+944 → 969 ms, within the noise on this shared machine. Every variant was slower, so
+the code is unchanged.
+
+Callgrind on 123.j2c, Tier-1 instructions per run: base 9.5 G, v2 12.5 G (+31 %),
+v4 10.7 G (+12 %).
+
+* Reads are cheap. Clang merges the four `uget` loads and shifts into one 32-bit
+  `ldr`, as cheap as the boxed read (load plus unbox).
+* Writes cost more. Each `ByteArray.uset` re-checks exclusivity, and a byte store may
+  alias the reference count, so the count is reloaded and compared before every byte.
+  A cell write is therefore four checked stores. A boxed `Array.set` of a scalar is
+  one exclusivity check, one scalar test on the old element and one store.
+* Writing only the bytes a mask touches (`fadd` of neighbour bits, VIS/REF marks, and
+  `clearVis` as an AND on byte 1) recovered most of the loss. Magnitude updates and
+  significance writes still change all four bytes.
+* The compact layout halves the footprint, about 35 KB instead of 70 KB for a 64×64
+  block, but that did not pay for the extra stores.
+* Lean compiles a `Nat` literal of `2^32` or more as `lean_cstr_to_nat("…")` on every
+  evaluation. Bounds such as `size < 4294967296` must be written as
+  `size ≤ 4294967295`, so the literal fits `lean_unsigned_to_nat`.
+
+A 4-byte store would need a core primitive that v4.36 lacks. Alternatives are a
+`UInt16` or byte-plane layout for the flag words, so each update writes one byte,
+or fusing the VIS clear into cleanup (8.2d3, which removes the `clearVisFrom` sweep
+of about 9 % of Tier-1 instructions).
+
 ## Historical baseline method (task 0.6)
 
 ### Machine
