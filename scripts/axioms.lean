@@ -2018,3 +2018,8 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.Spec.Parallel.compiled_eq_serial
 #print axioms JPEG2000.Spec.Parallel.tile_components_bounded
 #print axioms JPEG2000.Spec.Parallel.tiles_bounded
+
+-- Phase 8, 8.2c. Tier-2 body reads and tile placement without quadratic/per-cell copies.
+#print axioms JPEG2000.Tier2.Packet.updateBlock_eq
+#print axioms JPEG2000.Tier2.Packet.readBody_eq_fast
+#print axioms JPEG2000.Assemble.blitRow_eq_fast
