@@ -17,7 +17,7 @@ Design document: Plan.md
   becomes current. Proof tasks name their theorem IDs from Plan.md §4 (S1–S6, C1–C10).
 
 ## Current wave
-Wave 42: 8.1c (wt), 8.2d2 (wt), 8.2b2 (wt), 8.3b (wt)
+Wave 42 (partially integrated): 8.1c (wt, running), 8.2b2 (wt, running)
 
 
 ## Branches and PRs
@@ -297,7 +297,7 @@ Plan.md §7 row 8, §6. Exit: **M8**: the §6 targets met on the benchmark set, 
 | 8.2a | (landed on `phase-6-jp2-output`) Tier-1 + MQ allocation-free hot loops: `MQ.Dec.decode` allocates a fresh `Dec` on 4 of 5 paths + a result tuple per decision; Tier-1 pass loops box state — restructure (unboxed loop arguments, in-place updates) keeping C2 (`Spec.MQEquiv.*`), C3 (`c3_plain`, `c3_all*`), Tier1Wire and C9 building; measure with `lake exe bench` before/after | 8.1 | `JPEG2000/MQ.lean`, `JPEG2000/Tier1/*`, `Spec/MQEquiv.lean`, `Spec/Tier1Equiv*`, `Spec/Tier1Wire.lean`, `docs/performance.md` | wt | done (2026-11-25) |
 | 8.2d | Tier-1 buffers: `ByteArray`-backed `UInt32` flags/magnitudes with `USize` indices (boundary: `fget`/`fset` lemmas in `Spec/Tier1Equiv/Basic.lean`), one fused stripe loop without the per-column state record, clear VIS inside the cleanup pass instead of a sweep per bit-plane; keep C3 proofs | 8.2a | `JPEG2000/Tier1/*`, `Spec/Tier1Equiv*` | wt | split (into 8.2d1–8.2d3) |
 | 8.2d1 | Remove the per-column state return in the profiled compact Tier-1 stripe loop. Prove serial scan equivalence on the production path and measure compiled before/after behavior for partial and full stripes. | 8.2a | JPEG2000/Tier1/Decode.lean and Modes.lean, matching Tier1Equiv proofs | wt | done (2026-11-26; recovered 2026-12-12) |
-| 8.2d2 | Use byte-backed UInt32 flags and magnitudes with bounded USize indexing on the hot passes. Prove reads and updates preserve C3 and C9 and measure the actual decoder. | 8.2d1 | JPEG2000/Tier1, matching Spec/Tier1Equiv and Spec/Resources | wt | | doing (2026-12-12) |
+| 8.2d2 | Use byte-backed UInt32 flags and magnitudes with bounded USize indexing on the hot passes. Prove reads and updates preserve C3 and C9 and measure the actual decoder. | 8.2d1 | JPEG2000/Tier1, matching Spec/Tier1Equiv and Spec/Resources | wt | | done (2026-12-12: measured, not landed — byte-backed UInt32 buffers were 1–15 % slower on Tier-1 (four checked byte stores per cell; no 4-byte store in Lean 4.36); prototype in `docs/prototypes/8.2d2-bytebacked-tier1-v4.patch`) |
 | 8.2d3 | Fuse VIS clearing into cleanup with the same pass states, including abbreviated mode and partial stripes, and quantify sweep and allocation savings. | 8.2d2 | JPEG2000/Tier1, matching Spec/Tier1Equiv and Spec/Resources | wt | todo |
 | 8.2b | Inverse DWT: column layout / cache-friendly batches, fewer copies; keep `Spec/DWTPlane*` proofs | 8.1 | `JPEG2000/DWT53.lean`, `JPEG2000/DWT97.lean`, `Spec/DWTPlane*` | wt | split (into 8.2b1–8.2b2) |
 | 8.2b1 | Profile and optimize the checked inverse 5/3 row and batched column layout and copying in native reconstruction, preserving exact overflow, parity, fallback and sample relations. | 8.1 | JPEG2000/DWT53.lean and matching Spec/DWTPlane and Spec/Resources/WaveletCost proofs | wt | done (2026-11-26) |
@@ -305,7 +305,7 @@ Plan.md §7 row 8, §6. Exit: **M8**: the §6 targets met on the benchmark set, 
 | 8.2c | Tier-2 and assembly fixed costs (large single-tile images: 10–20× OpenJPEG on issue19517-8 even at reduce 2) | 8.1 | `JPEG2000/Tier2/*`, `JPEG2000/Assemble.lean`, matching `Spec/*` | wt | todo |
 | 8.3 | Parallel code-block / tile decoding with pure `Task`s | 8.1 | `JPEG2000/Parallel.lean` | new | split (into 8.3a–8.3b) |
 | 8.3a | Batch independent Tier-1 code-block decoding with bounded pure Task.spawn on the public path. Prove order, error and serial result preservation and bound speculative work and temporary allocation. Measure single-tile multicore behavior. | 8.1 | JPEG2000/Parallel.lean, actual block dispatch and matching proofs and tests | wt | done (2026-11-26; recovered 2026-12-12 — multicore measurements move to 8.1b2) |
-| 8.3b | Add bounded parallel tile/component inverse transforms on the public path, preserving tile order, cumulative packet limits, deterministic first failure and work/storage bounds. Verify enabled and serial results and performance. | 8.3a | JPEG2000/Parallel.lean, production reconstruction and matching proof modules | wt | | doing (2026-12-12) |
+| 8.3b | Add bounded parallel tile/component inverse transforms on the public path, preserving tile order, cumulative packet limits, deterministic first failure and work/storage bounds. Verify enabled and serial results and performance. | 8.3a | JPEG2000/Parallel.lean, production reconstruction and matching proof modules | wt | | done (2026-12-12) |
 | 8.4 | M8 check | 8.1b2, 8.1c, 8.2a, 8.2d3, 8.2b1, 8.2b2, 8.2c, 8.3b | — | solo | todo |
 The phase 8 base commit `ab81f99` passed both hosted CI runs (45823440639 and 45823448402), including both Linux, macOS and corpus jobs.
 
@@ -591,6 +591,11 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 
 * On a propagated decode error, the independent interleaver contributes zero work and zero new record storage. A reached byte-budget refusal owns the proposed byte count and borrows the external ceiling. Count the record at the stage that creates it.
 
+* `@[csimp]` swaps a proved-equal parallel definition into compiled code without touching the definition the proofs unfold (8.2d1 `scanPass_eq_fast`, 8.3b `tile_eq_par`, `withTiles_eq_par`); it must sit right after the replaced definition and before its callers — check the generated C (`.lake/build/ir/…`).
+* A `Nat` literal ≥ 2^32 compiles to `lean_cstr_to_nat("…")` on every evaluation — write `size ≤ 4294967295`, not `< 4294967296`. `ByteArray.uget/uset` reduce to `get/set` at `.toNat` by `rfl`; `USize.toNat_ofNat_of_lt_32` with `USize.le_size` for index conversions. Byte stores each re-check uniqueness (no 4-byte store in v4.36), so byte-backed UInt32 cells lose on write-heavy loops.
+* Benchmarks in this VM: runs whose wall time is far above CPU time (e.g. 462–1959 s wall, 19–25 s CPU) are VM pauses — compare wall with CPU time and `uptime` before trusting a large number. `pgrep -f "valgrind.*X"` matches its own shell loop.
+* `mapFinIdxM` over `Fin g.numComps` vs `Fin g.comps.size` fails to rewrite / times out — use `Parallel.mapFinIdxM_eq` with explicit `n` and `as.size = n`.
+
 ## Decisions and deviations from the design document
 * 2026-12-12 — Recovered the parked wave 41 (local only, never pushed): commits for 8.1b1, 8.2b1, 8.2d1 and the uncommitted 8.3a merge, plus its ledger. Completed the merge, registered `Spec.Parallel` and 8 unlisted theorems, merged `origin/main` (Phases 0–7, 10 and docs, all merged). Gate green. PR #7 had merged empty, so Phase 8 gets a new PR.
 
@@ -680,6 +685,9 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 * 9.1: ~22 000 mutated inputs (tight and default limits): 0 crashes, 0 limit escapes; slow-decode family → 9.6 (bug); a few reversible-component disagreements with OpenJPEG → 9.7 (triage); 6 OpenJPEG crashes. CI runs a 300-case smoke.
 * 7.3b/7.3c: packet- and header-level C10 layers proved; the tile-level link (initPrecincts ↔ encoder bands, tile bytes, HeaderFits) is 7.3f.
 
+* 8.3b: compiled public decoder pipelines up to 4 tiles' reconstruction and 4 components per tile as pure tasks (Tier-2 stays serial in codestream order), joined in order — output and first error identical to serial (`TileDispatch.tile_eq_par`, `Decode.withTiles_eq_par`, `@[csimp]`); `Limits.tier1BatchSize < 4` keeps it fully serial. Window bounds proved on the parallel structure (≤ 3 extra items past the first error, ≤ 4 in flight, storage ≤ 4·cap) but not yet connected to the S3 meters, which still describe the serial definitions. Measured with 4 threads vs base 1 thread: issue19517-8 r1 1.78×, Bretagne2 2.40×, p0_07 2.09×, zoo1 1.46×; read-ahead raises peak RSS on multi-tile files (Bretagne2 +54 %, p0_07 +26 %).
+* 8.2d2: not landed (slower); see the task row.
+
 ## Blocked / questions for the human
 
 * Resolved for the benchmark set (Plan §8.4): the extracted issue19517-8 stream is already pinned. At reduce 1 it yields roughly 53 Mpx within the default limits. Task 8.1b adds this defined workload to both benchmark drivers.
@@ -749,3 +757,4 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 * 2026-11-26 — Wave 43 (M10): merged the renderer and all placement references into safe-pdf `8e6983b`; split the 12 remaining painted comparisons into 10.2t, 10.2u and 10.2v for wave 44.
 * 2026-11-26 — Wave 44 (M10): integrated 10.2t, 10.2u and 10.2v at safe-pdf `9f3b6b2`. All painted corpus comparisons pass locally. Hosted safe-pdf CI awaits private dependency access.
 * 2026-12-12 — wave 41 (recovered, phase 8): 8.2d1, 8.3a recorded done; merged origin/main; 10.1c and 10.3 done, M10 ticked (hosted safe-pdf CI green on the public pin); gate: 36 suites, 1773 theorems, class 1 52/52, jp2 9/9, segments 32/32
+* 2026-12-12 — wave 42 (phase 8, PR #11, partial): 8.3b (parallel tile/component reconstruction, = serial proved) and 8.2d2 (measured slower, not landed) integrated; 8.1c and 8.2b2 still running; deadline 04:10 UTC passed, no new wave; gate: 37 suites, hygiene OK, class 1 52/52, jp2 9/9, PDF images 42/42
