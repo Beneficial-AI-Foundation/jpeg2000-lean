@@ -17,7 +17,7 @@ Design document: Plan.md
   becomes current. Proof tasks name their theorem IDs from Plan.md §4 (S1–S6, C1–C10).
 
 ## Current wave
-Wave 43 (partially integrated): 8.2d3 (wt), 8.2c (wt)
+Wave 43 (partially integrated): 8.2c (wt)
 
 
 ## Branches and PRs
@@ -298,7 +298,7 @@ Plan.md §7 row 8, §6. Exit: **M8**: the §6 targets met on the benchmark set, 
 | 8.2d | Tier-1 buffers: `ByteArray`-backed `UInt32` flags/magnitudes with `USize` indices (boundary: `fget`/`fset` lemmas in `Spec/Tier1Equiv/Basic.lean`), one fused stripe loop without the per-column state record, clear VIS inside the cleanup pass instead of a sweep per bit-plane; keep C3 proofs | 8.2a | `JPEG2000/Tier1/*`, `Spec/Tier1Equiv*` | wt | split (into 8.2d1–8.2d3) |
 | 8.2d1 | Remove the per-column state return in the profiled compact Tier-1 stripe loop. Prove serial scan equivalence on the production path and measure compiled before/after behavior for partial and full stripes. | 8.2a | JPEG2000/Tier1/Decode.lean and Modes.lean, matching Tier1Equiv proofs | wt | done (2026-11-26; recovered 2026-12-12) |
 | 8.2d2 | Use byte-backed UInt32 flags and magnitudes with bounded USize indexing on the hot passes. Prove reads and updates preserve C3 and C9 and measure the actual decoder. | 8.2d1 | JPEG2000/Tier1, matching Spec/Tier1Equiv and Spec/Resources | wt | done (2026-12-12: measured, not landed — byte-backed UInt32 buffers were 1–15 % slower on Tier-1 (four checked byte stores per cell; no 4-byte store in Lean 4.36); prototype in `docs/prototypes/8.2d2-bytebacked-tier1-v4.patch`) |
-| 8.2d3 | Fuse VIS clearing into cleanup with the same pass states, including abbreviated mode and partial stripes, and quantify sweep and allocation savings. | 8.2d2 | JPEG2000/Tier1, matching Spec/Tier1Equiv and Spec/Resources | wt | doing (2026-12-12) |
+| 8.2d3 | Fuse VIS clearing into cleanup with the same pass states, including abbreviated mode and partial stripes, and quantify sweep and allocation savings. | 8.2d2 | JPEG2000/Tier1, matching Spec/Tier1Equiv and Spec/Resources | wt | done (2026-12-12) |
 | 8.2b | Inverse DWT: column layout / cache-friendly batches, fewer copies; keep `Spec/DWTPlane*` proofs | 8.1 | `JPEG2000/DWT53.lean`, `JPEG2000/DWT97.lean`, `Spec/DWTPlane*` | wt | split (into 8.2b1–8.2b2) |
 | 8.2b1 | Profile and optimize the checked inverse 5/3 row and batched column layout and copying in native reconstruction, preserving exact overflow, parity, fallback and sample relations. | 8.1 | JPEG2000/DWT53.lean and matching Spec/DWTPlane and Spec/Resources/WaveletCost proofs | wt | done (2026-11-26) |
 | 8.2b2 | Profile and optimize the checked inverse 9/7 row and batched column layout and copying, including native fallback, preserving the C8 and C9 claims. | 8.1 | JPEG2000/DWT97.lean and matching Spec/DWTPlane and Spec/Resources/WaveletCost proofs | wt | done (2026-12-12) |
@@ -608,6 +608,9 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 
 * Stage-level Tier-1 gains don't show up in wall time on 2 cores once 8.3b's tile/component tasks keep both cores busy — judge Tier-1 parallel changes with `--stage-pass` and public time together.
 
+* `lake env lean` on a scratch file does not apply the lakefile's `autoImplicit := false` — a missing binder can pass there and fail in `lake build`. `diff-segments.py` needs `lake build segment-dump` first.
+* Chains of `exact … (by decide)` over `fadd`-style mask lemmas can time out in whnf; `repeat' (with_reducible apply …)` works (recursive hypothesis last).
+
 ## Decisions and deviations from the design document
 * 2026-12-12 — Recovered the parked wave 41 (local only, never pushed): commits for 8.1b1, 8.2b1, 8.2d1 and the uncommitted 8.3a merge, plus its ledger. Completed the merge, registered `Spec.Parallel` and 8 unlisted theorems, merged `origin/main` (Phases 0–7, 10 and docs, all merged). Gate green. PR #7 had merged empty, so Phase 8 gets a new PR.
 
@@ -708,6 +711,8 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 
 * 8.3c: a band gets Tier-1 task windows only if it has ≥ 4 coded records and ≥ 8192 codeword bytes (`Parallel.worthSpawning`; thresholds chosen from per-band logs of 9 streams, every stream within 1.3 % of its best per-band choice). `WideAssembly.visitDecoded` uses `Parallel.foldWhen` (`foldWhen_eq`: equals serial for either decision; `foldWhen_true`: the parallel branch is `fold`, so the window bounds still apply). Bench replica (`Bench/Decode.lean foldBand`) follows the same rule. Tier-1 stage −59 % `_00042`, −36 % issue208, −13 % Bretagne2, −11 % kodak; public decode unchanged within noise (Tier-1 is a small share there).
 
+* 8.2d3: cleanup steps clear VIS for the coefficient they visit (`cuStepV`, `cuStepMV`); after the scan only border words are cleared (`clearBorder`) instead of the full (w+2)(h+2) sweep. Swapped in by `@[csimp] cleanupPass_eq_fused` / `cleanupPassM_eq_fused` (fallback to the old code unless row stride is w+2, which both decoders build). Tier-1 instructions on 123.j2c 9.65 G → 8.99 G (−6.9 %); Tier-1 wall time 0–4 % faster on p0_07, p0_08, zoo1, Bretagne2, 123 (the sweep was a cheap sequential loop). No allocation change.
+
 ## Blocked / questions for the human
 
 * Resolved for the benchmark set (Plan §8.4): the extracted issue19517-8 stream is already pinned. At reduce 1 it yields roughly 53 Mpx within the default limits. Task 8.1b adds this defined workload to both benchmark drivers.
@@ -782,3 +787,4 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 * 2026-12-12 — wave 42 (phase 8, PR #11, end): 8.2b2 (inverse 9/7 line kernel, 2.26× on the transform, −14–15 % decode on 9/7 files) integrated; wave complete (8.1c, 8.2b2, 8.3b done; 8.2d2 measured, not landed); gate: 37 suites, hygiene OK, class 1 52/52, jp2 9/9, PDF images 42/42, segments/coefficients 32/32; loop deadline 04:10 UTC had passed — loop ended after this wave
 * 2026-12-12 — wave 43 (phase 8, PR #11, partial): 8.2e (fixed-width checked ICT, −59–72 % decode on ICT-bound files) integrated; gate: 37 suites, hygiene OK, class 1 52/52, jp2 9/9, PDF images 42/42; 8.3c, 8.2d3, 8.2c pending
 * 2026-12-12 — wave 43 (phase 8, PR #11, cont.): 8.3c (adaptive Tier-1 window) integrated; gate: 37 suites (parallel-decode 53 comparisons), hygiene OK, class 1 52/52, jp2 9/9, PDF images 42/42; 8.2d3, 8.2c pending
+* 2026-12-12 — wave 43 (phase 8, PR #11, cont.): 8.2d3 (VIS clear fused into cleanup, −6.9 % Tier-1 instructions) integrated; gate: 37 suites, hygiene OK, class 1 52/52, jp2 9/9, segments/coefficients 32/32; 8.2c pending
