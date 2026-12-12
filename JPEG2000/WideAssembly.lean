@@ -40,7 +40,8 @@ empty rectangles and blocks without coding passes leave the accumulator untouche
 private def selected (cb : CodeBlock) := cb.numPasses != 0 && !rectEmpty cb.geom.rect
 
 /-- Decode active Tier-1 records after Tier-2 and place the results in serial traversal order.
-Both the packed attempt and the wide retry take their inputs from the original packet store. -/
+Both the packed attempt and the wide retry take their inputs from the original packet store.
+A band opens task windows only when `Parallel.worthSpawning` accepts its records (8.3c). -/
 def visitDecoded {α β : Type} (L : Limits) (nl : Nat) (precs : Array (Array PrecinctOut))
     (init : α) (decode : Nat → Band → CodeBlock → Except Error β)
     (place : α → Nat → Band → CodeBlock → β → Except Error α) : Except Error α := do
@@ -49,7 +50,7 @@ def visitDecoded {α β : Type} (L : Limits) (nl : Nat) (precs : Array (Array Pr
     for prec in precs.getD r #[] do
       for bo in prec.bands do
         let prepare := fun cb => if selected cb then some (cb, decode r bo.band cb) else none
-        acc ← Parallel.fold L prepare (fun dst job => match job with
+        acc ← Parallel.foldWhen (Parallel.worthSpawning bo.blocks) L prepare (fun dst job => match job with
           | none => .ok dst
           | some (cb, result) => result >>= place dst r bo.band cb) bo.blocks acc
   return acc
@@ -60,7 +61,7 @@ theorem visitDecoded_eq {α β : Type} (L : Limits) (nl : Nat) (ps : Array (Arra
     (place : α → Nat → Band → CodeBlock → β → Except Error α) :
     visitDecoded L nl ps init decode place = visitBlocks nl ps init
       (fun dst r b cb => decode r b cb >>= place dst r b cb) := by
-  simp only [visitDecoded, visitBlocks, Parallel.fold_eq, bind_pure]
+  simp only [visitDecoded, visitBlocks, Parallel.foldWhen_eq, bind_pure]
   congr 1
   funext r a
   congr 1

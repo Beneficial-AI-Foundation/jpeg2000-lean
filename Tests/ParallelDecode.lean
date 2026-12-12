@@ -16,7 +16,10 @@ sample, the saturation count and the error value:
   tile (packet or reconstruction stage) and the cumulative pass budget decide the error;
 * a pass budget (`maxCodingPasses`) that runs out in a later tile;
 * the generic `Parallel.pipeline` and `Parallel.windowMap` against their serial references
-  with failures at every position and widths one to five.
+  with failures at every position and widths one to five;
+* the adaptive Tier-1 window (task 8.3c): `Parallel.foldWhen` for both decisions against the
+  serial fold, the edges of `Parallel.worthSpawning`, and `p1_02.j2k`, whose large bands pass
+  the rule (the other small conformance streams decode every band serially).
 
 Corpus-backed cases are skipped when `corpus/files` is absent.
 -/
@@ -76,11 +79,53 @@ def pipelineCases : Bool := Id.run do
           if Parallel.windowMap w h f xs #[] != (List.toArray <$> xs.mapM f) then return false
   return true
 
+/-- `Parallel.foldWhen` for both decisions and two widths, with a failing preparation or
+placement at every position, against the serial array fold. -/
+def foldWhenCases : Bool := Id.run do
+  let xs := (List.range 37).toArray
+  for bad in List.range 39 do
+    for par in [true, false] do
+      for L in [({} : Limits), { tier1BatchSize := 1 }, { tier1BatchSize := 5 }] do
+        let prep := fun (x : Nat) => if x = bad then none else some (x * 7)
+        let commit := fun (acc : List Nat) (y : Option Nat) => match y with
+          | none => (Except.error (.malformed (Location.at .tier1) s!"prepare {bad}") : Except Error (List Nat))
+          | some v => if v = 7 * (bad - 1) ∧ bad % 3 = 0 then .error (.malformed (Location.at .tier1) s!"commit {v}")
+            else .ok (v :: acc)
+        let serial := xs.foldlM (fun z x => commit z (prep x)) []
+        if Parallel.foldWhen par L prep commit xs [] != serial then return false
+  return true
+
+open Tier2.Packet in
+/-- A record with `passes` passes on a `w`×1 rectangle and one segment of `bytes` bytes. -/
+def record (passes w bytes : Nat) : CodeBlock :=
+  { geom := { index := 0, gx := 0, gy := 0, rect := { x0 := 0, y0 := 0, x1 := w, y1 := 1 } },
+    numPasses := passes,
+    segments := #[{ ranges := #[{ offset := 0, length := bytes }], passes := passes }] }
+
+/-- Edges of the adaptive rule: both thresholds, and records Tier-1 skips do not count. -/
+def worthCases : Bool :=
+  let big := Parallel.spawnMinBytes
+  let four (b : Nat) := Array.replicate 4 (record 1 8 b)
+  Parallel.worthSpawning (four (big / 4)) &&
+  !Parallel.worthSpawning (four (big / 4 - 1)) &&
+  !Parallel.worthSpawning (Array.replicate 3 (record 1 8 big)) &&
+  -- uncoded (no passes) and empty records add neither count nor bytes
+  !Parallel.worthSpawning ((Array.replicate 3 (record 1 8 big)).push (record 0 8 big)) &&
+  !Parallel.worthSpawning ((Array.replicate 3 (record 1 8 big)).push (record 3 0 big)) &&
+  Parallel.worthSpawning ((Array.replicate 5 (record 0 8 big)) ++ four (big / 4)) &&
+  !Parallel.worthSpawning #[]
+
 /-- Runs the suite; returns the number of failures. -/
 def run : IO Nat := do
   let mut n := 0
   if !pipelineCases then
     IO.eprintln "  FAIL parallel-decode: generic pipeline or window map differs from serial"
+    n := n + 1
+  if !foldWhenCases then
+    IO.eprintln "  FAIL parallel-decode: Parallel.foldWhen differs from the serial fold"
+    n := n + 1
+  if !worthCases then
+    IO.eprintln "  FAIL parallel-decode: Parallel.worthSpawning thresholds"
     n := n + 1
   if !(← corpusDir.isDir) then
     IO.println "  parallel-decode: corpus/files missing, corpus cases skipped"
@@ -88,7 +133,7 @@ def run : IO Nat := do
   let mut cases := 0
   let mut errors := 0
   for name in ["p0_03.j2k", "p0_06.j2k", "p0_10.j2k", "p0_13.j2k", "p1_04.j2k", "p1_05.j2k",
-      "p1_06.j2k", "p1_07.j2k"] do
+      "p1_06.j2k", "p1_07.j2k", "p1_02.j2k"] do
     let data ← IO.FS.readBinFile (corpusDir / name)
     for red in [0, 1] do
       cases := cases + 1
@@ -98,7 +143,7 @@ def run : IO Nat := do
         IO.eprintln s!"  FAIL parallel-decode: {name} r{red}: {msg}"
         n := n + 1
   -- Damaged multi-tile streams: the first failing tile decides the error in both settings.
-  for name in ["p0_10.j2k", "p1_06.j2k", "p1_04.j2k"] do
+  for name in ["p0_10.j2k", "p1_06.j2k", "p1_04.j2k", "p1_02.j2k"] do
     let data ← IO.FS.readBinFile (corpusDir / name)
     let mut variants : Array (String × ByteArray) := #[]
     for k in [3, 5, 7, 9] do

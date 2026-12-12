@@ -188,7 +188,8 @@ def windowBand {σ β : Type} (st : IO.Ref Stats) (wide : Bool) (prepare : CodeB
     | .ok v => windowBand st wide prepare commit rest v
     | .error e => return .error e
 
-/-- One band of `WideAssembly.visitDecoded`: `Parallel.fold` on its block records. -/
+/-- One band of `WideAssembly.visitDecoded`: `Parallel.foldWhen (Parallel.worthSpawning …)` on
+its block records. -/
 def foldBand {σ β : Type} (st : IO.Ref Stats) (L : Limits) (wide : Bool) (r : Nat) (bo : BandOut)
     (decode : Nat → Band → CodeBlock → Except Error β)
     (place : σ → Nat → Band → CodeBlock → β → Except Error σ) (acc : σ) :
@@ -199,7 +200,7 @@ def foldBand {σ β : Type} (st : IO.Ref Stats) (L : Limits) (wide : Bool) (r : 
     | some (cb, result) => result >>= place dst r bo.band cb
   let xs := bo.blocks
   let w := Parallel.width L
-  if 4 ≤ w ∧ 4 ≤ xs.size then
+  if Parallel.worthSpawning xs ∧ 4 ≤ w ∧ 4 ≤ xs.size then
     let chunks := (List.range ((xs.size + w - 1) / w)).map fun k => xs[k * w...(k * w + w)].toList
     addBlocks st wide (xs.filter selected).size chunks.length
     windowBand st wide prepare commit chunks acc
