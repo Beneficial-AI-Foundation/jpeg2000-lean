@@ -690,3 +690,69 @@ kodak run with wall 1001 s vs 3.2 s CPU discarded as a VM pause). All rasters by
 (The base MCT stage figures come from a single `--stage-pass` taken while other agents loaded
 the machine; the decode column is the controlled A/B.) After the change the MCT is 3–9 % of
 the centred tile; on these files the inverse 9/7 (35–50 %) and Tier-1 (kodak 42 %) lead.
+
+### 2026-12-12 adaptive Tier-1 window (8.3c, based on `aa597ec`)
+
+Problem (8.1c): parallel Tier-1 made few-block bands slower (`issue208` +61 %, `_00042` +58 %
+Tier-1 time). A per-band log of the stage replica (serial and default mode, one process each,
+CPUs 6–7) showed two causes. Many bands hold four or more records of which none is coded
+(375 of 525 bands on `_00042`, 248 on `issue208`); they cost 0.6 ms serially and 9 ms with
+windows. Bands with a few small blocks (0.05–0.8 ms of work per block, 50–3500 codeword bytes
+per block) do not repay waking the workers and joining the window on this VM.
+
+Rule: `Parallel.worthSpawning` opens Tier-1 windows on a band only when it holds at least
+`spawnMinBlocks` = 4 coded records (passes on a non-empty rectangle) carrying at least
+`spawnMinBytes` = 8192 codeword bytes. Serial Tier-1 cost is 220–790 ns per codeword byte
+across the set, so 8 KiB is about 2–6 ms of band work. The threshold was chosen by replaying
+the per-band logs of nine streams (`_00042`, `issue208`, `Bretagne2`, `kodak`, `p0_08`, `123`,
+`test_lossless`, `zoo1`, `issue19517-8` r1) over minimum counts 2–16 and byte thresholds
+1–128 KiB. At 8 KiB every stream was within 1.3 % of its per-band best (kodak 777.6 vs 767.6 ms). Higher thresholds
+lose on `issue19517-8` (16 KiB +30 ms, 64 KiB +224 ms of Tier-1) and `p0_08`. Lower ones
+lose on `kodak` (2 KiB +18 ms). Batching small blocks into larger tasks was not needed:
+after the rule, the remaining windows are on large bands, where pairs already work.
+
+`WideAssembly.visitDecoded` calls `Parallel.foldWhen (Parallel.worthSpawning bo.blocks)`.
+`foldWhen_eq` proves it equal to the serial fold for both decisions. `foldWhen_true` shows
+the parallel branch is exactly `fold`, so `window_resources` and `worker_window` still describe
+every spawned window. `visitDecoded_eq`, `fold_eq` and `decodeCodestream_eq_serial` keep their
+statements. `Limits.tier1BatchSize < 4` still forces fully serial decoding. The bench replica
+(`foldBand`) applies the same rule.
+
+Measurements, A/B/B/A on `taskset -c 6,7` at default threads, base `aa597ec` against this
+change. Other agents' compilers ran on the same cores (load average 6–14). Every output raster
+was byte-identical across the two binaries (`--one` on all files below).
+
+Tier-1 column of `bench --stage-pass FILE R default` (median of 4 per binary):
+
+| file | windows base → new | Tier-1 ms base → new |
+|---|---:|---:|
+| _00042.j2k | 507 → 0 | 82.4 → 33.5 (−59 %) |
+| issue208.jp2 | 420 → 0 | 50.3 → 32.4 (−36 %) |
+| Bretagne2.j2k | 3168 → 0 | 1462.3 → 1268.0 (−13 %) |
+| kodak_2layers_lrcp.j2c | 705 → 87 | 574.1 → 508.9 (−11 %) |
+| p0_08.j2k | 165 → 162 | 532.4 → 522.7 (−2 %) |
+| p0_07.j2k | 0 → 0 | 1927.5 → 1927.9 (0 %) |
+| zoo1.jp2 | 268 → 262 | 715.5 → 751.1; second batch of 6/5: 724.9 → 790.1 (noise, see below) |
+
+Public `decodeCodestream` (`bench --native-pass FILE R default`, median of 6 per binary):
+
+| file | base ms | new ms |
+|---|---:|---:|
+| _00042.j2k | 1490.2 | 1502.9 (+0.8 %) |
+| issue208.jp2 | 578.4 | 572.5 (−1.0 %) |
+| Bretagne2.j2k | 1751.7 | 1738.1 (−0.8 %) |
+| p0_07.j2k | 1744.8 | 1775.0 (+1.7 %) |
+| zoo1.jp2 | 1551.2 | 1540.4 (−0.7 %) |
+| p0_08.j2k | 754.9 | 760.3 (+0.7 %) |
+| kodak_2layers_lrcp.j2c | 3033.3 | 3426.9 (two disturbed runs per binary; first three 2967–3026 vs 2864–3023) |
+| issue19517-8.jpx r1 (A/B/B/A once) | 11514 / 16161 | 11516 / 11607 |
+
+The public times do not change beyond noise. On these files Tier-1 is small (`_00042`,
+`issue208`: 30–50 ms of 0.6–1.5 s, dominated by the checked ICT, task 8.2e). Otherwise 8.3b
+already keeps both CPUs busy with concurrent tiles and components. The removed overhead is
+real at the stage level, but it is not a wall-time win on two cores.
+Only 6 small bands of `zoo1` change decision. Its stage replay predicts no change (1304.4 →
+1304.3 ms), and the individual runs overlap (base 689–915, new 724–950 ms), so the zoo1
+difference is attributed to contention. Repeated stage runs of `issue19517-8` were discarded:
+realtime advanced 990–1374 s against 2–25 s of `/proc/uptime` (VM pauses). The in-process
+monotonic clocks above did not show those pauses.

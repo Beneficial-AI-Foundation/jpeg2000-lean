@@ -1,4 +1,5 @@
 import JPEG2000.Limits
+import JPEG2000.Tier2.Packet
 
 /-!
 # Bounded parallel dispatch (Plan.md §§3, 4 S6, 6 item 6; T.800 B.10, Annexes D, F, G)
@@ -13,6 +14,12 @@ Tier-2 producer serial, so the tile-part cursor and the cumulative pass budget a
 codestream order, and launches each tile's reconstruction as soon as its packets are read.
 Placement consumes the launched tiles in order. Both equal their serial references on the
 whole `Except`, including the first error, without any commutativity assumption.
+
+Adaptive Tier-1 window (task 8.3c). Spawning and joining a window costs about as much as
+decoding several small code-blocks, so a band opens windows only when `worthSpawning` finds
+at least `spawnMinBlocks` coded records carrying at least `spawnMinBytes` codeword bytes
+(measured crossover, docs/performance.md). `foldWhen` takes that decision as a `Bool` and is
+the serial fold on the whole `Except` either way.
 -/
 
 namespace JPEG2000.Parallel
@@ -113,6 +120,68 @@ theorem fold_eq (L : Limits) (f : α → β) (g : σ → β → Except Error σ)
   split
   · simp [windows_eq]
   · rfl
+
+/-! ## Adaptive Tier-1 window (task 8.3c) -/
+
+/-- `fold` when `par` holds, otherwise the serial array fold without any task. -/
+def foldWhen (par : Bool) (L : Limits) (prepare : α → β) (commit : σ → β → Except Error σ)
+    (xs : Array α) (s : σ) : Except Error σ :=
+  if par then fold L prepare commit xs s else xs.foldlM (fun z x => commit z (prepare x)) s
+
+/-- The adaptive fold is the serial fold for either decision. -/
+theorem foldWhen_eq (par : Bool) (L : Limits) (f : α → β) (g : σ → β → Except Error σ)
+    (xs : Array α) (s : σ) : foldWhen par L f g xs s = xs.foldlM (fun z x => g z (f x)) s := by
+  unfold foldWhen
+  split
+  · exact fold_eq L f g xs s
+  · rfl
+
+/-- When the decision is `true`, the adaptive fold is exactly the windowed `fold`, so the
+window, task-count and retained-storage bounds of `window_resources` apply unchanged. -/
+theorem foldWhen_true (L : Limits) (f : α → β) (g : σ → β → Except Error σ) (xs : Array α)
+    (s : σ) : foldWhen true L f g xs s = fold L f g xs s := rfl
+
+/-- When the decision is `false`, no task is created: the plain serial array fold. -/
+theorem foldWhen_false (L : Limits) (f : α → β) (g : σ → β → Except Error σ) (xs : Array α)
+    (s : σ) : foldWhen false L f g xs s = xs.foldlM (fun z x => g z (f x)) s := rfl
+
+open Tier2.Packet Tier2.Geometry in
+/-- A record that Tier-1 decodes: some coding pass on a non-empty rectangle. -/
+def coded (cb : CodeBlock) : Bool := cb.numPasses != 0 && !rectEmpty cb.geom.rect
+
+open Tier2.Packet in
+/-- Codeword bytes of one record, the Tier-1 work estimate (about 0.2–0.8 µs per byte). -/
+def codedBytes (cb : CodeBlock) : Nat := cb.segments.foldl (fun n sg => n + sg.length) 0
+
+/-- Fewest coded records in a band for which tasks are spawned (two pair tasks). -/
+def spawnMinBlocks : Nat := 4
+
+/-- Fewest codeword bytes in a band for which tasks are spawned. Below this the band's
+Tier-1 work (≲ 2–6 ms) does not repay waking workers and joining the window. -/
+def spawnMinBytes : Nat := 8192
+
+open Tier2.Packet in
+/-- Add the coded records of a list and their codeword bytes to the counts `n` and `b`. -/
+def bandWork : List CodeBlock → Nat → Nat → Nat × Nat
+  | [], n, b => (n, b)
+  | cb :: rest, n, b =>
+    if coded cb then bandWork rest (n + 1) (b + codedBytes cb) else bandWork rest n b
+
+open Tier2.Packet in
+/-- The adaptive rule: open Tier-1 windows on a band only when it holds at least
+`spawnMinBlocks` coded records and `spawnMinBytes` codeword bytes. -/
+def worthSpawning (blocks : Array CodeBlock) : Bool :=
+  let (n, b) := bandWork blocks.toList 0 0
+  spawnMinBlocks ≤ n && spawnMinBytes ≤ b
+
+open Tier2.Packet in
+/-- A band below either threshold spawns nothing. -/
+theorem worthSpawning_iff (blocks : Array CodeBlock) :
+    worthSpawning blocks = true ↔
+      spawnMinBlocks ≤ (bandWork blocks.toList 0 0).1 ∧
+        spawnMinBytes ≤ (bandWork blocks.toList 0 0).2 := by
+  unfold worthSpawning
+  simp
 
 /-! ## Tile and tile-component reconstruction windows (task 8.3b) -/
 
