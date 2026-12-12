@@ -388,6 +388,119 @@ stripe loop (columns and rows in one tail-recursive function) so no state record
 per column, and clearing `VIS` inside the cleanup pass. Tier-1 is still 2.1 s of 3.4 s on
 `p0_07`; the inverse DWT (outside this task) is the other large stage.
 
+### 2026-12-12: per-stage timing inside the checked centred-tile stage (task 8.1c, based on `35b49de`)
+
+Command: `taskset -c 0,1 scripts/bench.sh --stage-table --runs 3` (equivalently
+`lake build bench && taskset -c 0,1 .lake/build/bin/bench --stage-table --runs 3`). The
+benchmark was pinned to CPUs 0 and 1 of the eight-CPU aarch64 VM. Other agents were building
+and benchmarking on the remaining cores at the same time, with a 1-minute load average between
+3.3 and 5.9. Unpinned processes could also run on CPUs 0 and 1, so these are contended
+numbers. `--modes serial,default` is the default.
+
+Method. Each cell is one warm-up pair and three timed pairs of fresh processes, alternating
+the public clock and the replica. The public clock is `bench --native-pass FILE R MODE`, which
+times `JPEG2000.decodeCodestream`. The replica is `bench --stage-pass FILE R MODE`. The table
+gives medians. `sum/public` divides the median stage sum by the median public time. Both passes
+must return the same native sample count.
+
+* **`serial`** uses `Limits.tier1BatchSize := 1` with `LEAN_NUM_THREADS=1`. Any batch size
+  below four makes `Parallel.fold` use the serial `Array.foldlM`, so no task is spawned. This
+  is the switch for disabling parallel Tier-1.
+* **`default`** uses the default `Limits` (batch 16) and leaves `LEAN_NUM_THREADS` unset, so
+  the Lean task pool uses its default size, limited to the two pinned CPUs.
+* The replica in `Bench/Decode.lean` calls the production functions in the production order.
+  The chain runs from `Decode.nativeFromHeader`/`withTiles` through `centeredTile` and
+  `TileDispatch.tile`. From there it follows `ReversibleDispatch.tileComp`
+  (`compactPlane?`/`narrow`, then `WideAssembly.tileComp` and `wideSource`) or
+  `IrreversibleDispatch.component` (`compactBands`, `compactSpatial`, then the wide pair).
+  These lead to `WideAssembly.visitDecoded` and `Parallel.fold`, then to
+  `TileDispatch.sources` and `NativeOutput.writeTile`.
+* `Parallel.fold` is expanded with the same `prepare`/`commit` closures, the same windows of
+  `Parallel.width L` records, `Parallel.spawnPairs` and the same join before ordered placement.
+* Serially, each record's Tier-1 `prepare` and its dequantising `commit` are clocked
+  separately. In parallel, the Tier-1 column is the wall time from launching a window to
+  joining it. Dequantisation is the ordered commit.
+* Retries are counted by the stage that refused the compact precision: Tier-1 or range error,
+  dequantisation saturation, lifting overflow, or a guard/allocation refusal. "Discarded
+  compact" is the clocked time of compact attempts that were then retried.
+* "layout+alloc" covers `Layout.ofHeader`, the tile work check, compact or wide component
+  plane allocation and `allocOutput`. "parse+T2" is the header parse plus Tier-2 (PPM index,
+  header streams and `decodeWithStream`). "G.1+place" is `writeTile`, which performs the DC
+  shift, clamping and placement.
+* Each timed call passes the uniquely held destination as the sole owned argument of a
+  `@[noinline]` clock. The second clock read is inside the branch on the result.
+
+| file | mode | T1 windows | parse+T2 ms | layout+alloc ms | Tier-1 ms | dequant ms | DWT 5/3 ms | DWT 9/7 ms | MCT ms | G.1+place ms | stage sum ms | public ms | sum/public | top stage |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| p0_07.j2k | serial | 0 | 47.38 | 85.16 | 1844.77 | 278.00 | 507.21 | 0.00 | 0.02 | 116.17 | 2881.47 | 2895.03 | 0.995 | Tier-1 64% |
+| p0_07.j2k | default | 0 | 50.33 | 94.12 | 1935.38 | 289.70 | 535.53 | 0.00 | 0.03 | 123.69 | 3031.79 | 3027.95 | 1.001 | Tier-1 64% |
+| p0_08.j2k | serial | 0 | 27.36 | 32.85 | 927.80 | 114.82 | 211.27 | 0.00 | 0.00 | 49.25 | 1363.78 | 1345.29 | 1.014 | Tier-1 68% |
+| p0_08.j2k | default | 165 | 28.78 | 37.64 | 547.99 | 114.52 | 209.09 | 0.00 | 0.00 | 49.74 | 984.21 | 1002.79 | 0.981 | Tier-1 56% |
+| p1_03.j2k | serial | 0 | 12.12 | 17.28 | 274.24 | 62.64 | 11.50 | 158.14 | 0.00 | 26.50 | 562.46 | 569.01 | 0.988 | Tier-1 49% |
+| p1_03.j2k | default | 166 | 11.53 | 17.16 | 234.73 | 61.92 | 11.04 | 154.33 | 0.00 | 26.72 | 513.14 | 526.55 | 0.975 | Tier-1 46% |
+| zoo1.jp2 | serial | 0 | 12.46 | 105.47 | 1043.27 | 346.17 | 0.00 | 1035.51 | 0.00 | 161.58 | 2698.34 | 2783.81 | 0.969 | Tier-1 39% |
+| zoo1.jp2 | default | 268 | 12.77 | 105.20 | 730.66 | 345.83 | 0.00 | 1032.64 | 0.00 | 157.95 | 2401.27 | 2491.16 | 0.964 | DWT 9/7 43% |
+| Bretagne2.j2k | serial | 0 | 35.85 | 109.37 | 1213.89 | 376.29 | 657.04 | 0.00 | 271.81 | 153.12 | 2806.34 | 2841.04 | 0.988 | Tier-1 43% |
+| Bretagne2.j2k | default | 3168 | 37.42 | 103.35 | 1364.58 | 394.10 | 664.58 | 0.00 | 265.66 | 150.59 | 2996.16 | 3041.30 | 0.985 | Tier-1 46% |
+| kodak_2layers_lrcp.j2c | serial | 0 | 16.99 | 69.82 | 576.16 | 221.90 | 0.00 | 698.45 | 2034.75 | 94.13 | 3754.79 | 3735.02 | 1.005 | MCT 54% |
+| kodak_2layers_lrcp.j2c | default | 705 | 14.92 | 71.84 | 412.95 | 207.98 | 0.00 | 642.51 | 1930.40 | 94.52 | 3382.26 | 3404.92 | 0.993 | MCT 57% |
+| 123.j2c | serial | 0 | 2.75 | 21.21 | 562.25 | 74.42 | 138.78 | 0.00 | 0.00 | 33.55 | 833.45 | 852.30 | 0.978 | Tier-1 67% |
+| 123.j2c | default | 63 | 2.28 | 21.47 | 376.41 | 73.52 | 137.07 | 0.00 | 0.00 | 33.48 | 642.39 | 637.86 | 1.007 | Tier-1 59% |
+| movie_00000.j2k | serial | 0 | 1.00 | 46.13 | 45.84 | 24.01 | 262.21 | 0.00 | 108.28 | 61.45 | 548.34 | 543.13 | 1.010 | DWT 5/3 48% |
+| movie_00000.j2k | default | 126 | 1.01 | 41.96 | 46.60 | 23.08 | 262.44 | 0.00 | 108.31 | 62.36 | 545.05 | 547.49 | 0.996 | DWT 5/3 48% |
+| _00042.j2k | serial | 0 | 2.71 | 50.27 | 30.02 | 13.15 | 0.00 | 457.73 | 1095.99 | 63.93 | 1703.54 | 1719.40 | 0.991 | MCT 64% |
+| _00042.j2k | default | 507 | 2.66 | 45.98 | 47.29 | 14.53 | 0.00 | 432.31 | 1089.35 | 69.06 | 1693.55 | 1695.11 | 0.999 | MCT 64% |
+| test_lossless.j2k | serial | 0 | 0.80 | 7.05 | 178.90 | 23.69 | 44.52 | 0.00 | 0.00 | 10.18 | 267.11 | 276.00 | 0.968 | Tier-1 67% |
+| test_lossless.j2k | default | 18 | 0.55 | 6.71 | 127.28 | 25.37 | 43.56 | 0.00 | 0.00 | 10.27 | 213.98 | 215.06 | 0.995 | Tier-1 59% |
+| pacs.ge.j2k | serial | 0 | 0.54 | 1.87 | 42.88 | 5.83 | 11.16 | 0.00 | 0.00 | 2.53 | 64.73 | 66.75 | 0.970 | Tier-1 66% |
+| pacs.ge.j2k | default | 6 | 0.49 | 1.91 | 31.78 | 5.92 | 10.67 | 0.00 | 0.00 | 2.60 | 53.43 | 52.24 | 1.023 | Tier-1 59% |
+| buxI.j2k | serial | 0 | 0.21 | 2.03 | 32.88 | 5.96 | 0.00 | 16.88 | 0.00 | 2.60 | 60.54 | 61.23 | 0.989 | Tier-1 54% |
+| buxI.j2k | default | 6 | 0.21 | 1.94 | 27.56 | 6.04 | 0.00 | 16.98 | 0.00 | 2.55 | 54.90 | 57.75 | 0.951 | Tier-1 50% |
+| issue208.jp2 | serial | 0 | 4.01 | 26.57 | 24.22 | 17.31 | 0.00 | 272.72 | 593.37 | 38.38 | 974.09 | 980.20 | 0.994 | MCT 61% |
+| issue208.jp2 | default | 420 | 4.09 | 26.36 | 39.10 | 17.88 | 0.00 | 275.67 | 602.07 | 39.11 | 1001.14 | 1017.56 | 0.984 | MCT 60% |
+| issue559-eci-090-CIELab.jp2 | serial | 0 | 2.36 | 2.12 | 27.74 | 6.78 | 0.00 | 18.80 | 0.00 | 2.68 | 60.55 | 60.80 | 0.996 | Tier-1 46% |
+| issue559-eci-090-CIELab.jp2 | default | 54 | 2.41 | 1.81 | 29.09 | 6.84 | 0.00 | 18.34 | 0.00 | 2.62 | 61.42 | 61.61 | 0.997 | Tier-1 47% |
+| cthead1.j2k | serial | 0 | 0.08 | 0.48 | 6.50 | 1.50 | 2.82 | 0.00 | 0.00 | 0.64 | 11.93 | 11.91 | 1.002 | Tier-1 54% |
+| cthead1.j2k | default | 3 | 0.10 | 0.59 | 6.96 | 1.55 | 2.71 | 0.00 | 0.00 | 0.65 | 12.67 | 12.47 | 1.016 | Tier-1 55% |
+| issue19517-8.jpx | serial | 0 | 1262.34 | 1463.94 | 1474.25 | 1697.57 | 9838.70 | 0.00 | 0.00 | 2037.69 | 17774.48 | 17722.96 | 1.003 | DWT 5/3 55% |
+| issue19517-8.jpx | default | 3340 | 1213.23 | 1363.64 | 1087.69 | 1627.88 | 9693.80 | 0.00 | 0.00 | 1999.34 | 16985.59 | 17041.13 | 0.997 | DWT 5/3 57% |
+
+All 32 cells decoded. All 16 streams stayed on the compact path: 0 wide retries in every cell,
+no wide Tier-1 blocks, no discarded compact time and no wide or lazy MCT tile. The compact
+code-block counts range from 25 (`cthead1`) to 22,177 (`issue19517-8` at reduction 1). The
+full table, with component, retry and block counts and the replica wall time, is printed by
+the command above.
+
+Reconciliation. 28 of 32 cells are within ±3 % of the public clock. Every cell is within ±5 %
+(0.951–1.023). The four outside ±3 % are `zoo1` serial (0.969) and default (0.964),
+`test_lossless` serial (0.968) and `buxI` default (0.951). On those cells the replica was
+faster than the separately clocked public process, so the gap is process-to-process noise
+under contention, not missing stages. The replica's own wall time exceeds its stage sum by at
+most 0.4 %, so per-block clocks and untimed glue are negligible.
+
+Top stage per file:
+
+* **Tier-1** dominates 11 files: `p0_07` 64 %, `p0_08` 68 %/56 %, `p1_03` 49 %, `zoo1`
+  (serial) 39 %, `Bretagne2` 43 %, `123` 67 %, `test_lossless` 67 %, `pacs.ge` 66 %, `buxI`
+  54 %, `issue559` 46 % and `cthead1` 54 %.
+* **MCT** dominates `_00042` (64 %, 1.09 s), `issue208` (61 %, 0.59 s) and `kodak` (54 %,
+  2.0 s). All three are irreversible ICT files. The checked compact ICT
+  (`IrreversibleDispatch.compactICT` and `pack`, using `Source.get?` per sample) now costs
+  more than the 9/7 DWT. The 8.1 table measured 66 ms of MCT+DC on `_00042` for the old
+  narrow path.
+* **DWT 5/3** dominates `movie_00000` (48 %) and `issue19517-8` at reduction 1 (55 %/57 %,
+  9.8 s of 17.7 s).
+* **DWT 9/7** dominates `zoo1` in default mode (43 %), where parallel Tier-1 drops below it.
+* Parallel Tier-1 on two CPUs reduced Tier-1 time by 41 % on `p0_08`, 33 % on `123`, 29 %
+  on `test_lossless`, 26 % on `pacs.ge`, 30 % on `zoo1`, 28 % on `kodak` and 26 % on
+  `issue19517-8`.
+* `p0_07` has 256 small tiles and no band with four records, so it opens no window.
+* On files with few blocks per band, the default mode is slower: `issue208` (+61 % Tier-1),
+  `_00042` (+58 %) and `Bretagne2` (+12 %). Task spawn and join cost more than they save
+  there.
+* Dequantisation is 1–14 % of the stage sum, the RCT 10–20 % on the reversible colour
+  files, and G.1 with placement 2–12 %.
+
 ## MQ decoder throughput
 
 Task 2.6, 2026-11-25, on top of `182e722` (phase-1-headers), same machine as above

@@ -103,17 +103,118 @@ def process_runs(codec, args, entry, path, reduce, threads, expected):
     return expected, wall, peak, detail
 
 
+def parse_stage(stdout):
+    """Parse the `key=value` line printed by `bench --stage-pass`."""
+    return {k: int(v) for k, v in (f.split("=", 1) for f in stdout.split())}
+
+
+# Clocked stages of `--stage-pass`, in pipeline order. Their sum is reconciled with the
+# independent public `decodeCodestream` clock.
+STAGES = ["parse", "alloc", "tier2", "layout", "t1c", "t1w", "dqc", "dqw", "d53c", "d53w",
+          "d97c", "d97w", "mct", "place"]
+CENTRED = ["layout", "t1c", "t1w", "dqc", "dqw", "d53c", "d53w", "d97c", "d97w", "mct"]
+
+
 def stage_runs(args, path, reduce, native_samples, mode):
     rows = []
-    cmd = [args.binary, mode, str(path), str(reduce)]
     for i in range(args.runs + 1):
-        _, _, stdout = measured(cmd, dict(os.environ, LEAN_NUM_THREADS="1"), args.verbose)
-        *times, samples = map(int, stdout.split())
+        if mode == "--native-pass":
+            _, _, stdout = measured([args.binary, mode, str(path), str(reduce)],
+                                    dict(os.environ, LEAN_NUM_THREADS="1"), args.verbose)
+            ns, samples = map(int, stdout.split())
+            times = [ns]
+        else:
+            _, _, stdout = measured([args.binary, mode, str(path), str(reduce)],
+                                    dict(os.environ, LEAN_NUM_THREADS="1"), args.verbose)
+            d = parse_stage(stdout)
+            samples = d["samples"]
+            times = [d["parse"], d["alloc"], d["tier2"], sum(d[k] for k in CENTRED), d["place"],
+                     d["wall"]]
         if samples != native_samples:
             raise ValueError(f"stage traversal returned {samples} native samples, expected {native_samples}")
         if i:
             rows.append(times)
     return [statistics.median(col) for col in zip(*rows)]
+
+
+def pass_env(mode):
+    """Serial passes pin the Lean task pool to one worker; default passes keep the runtime's."""
+    env = dict(os.environ, LC_ALL="C")
+    if mode == "serial":
+        env["LEAN_NUM_THREADS"] = "1"
+    else:
+        env.pop("LEAN_NUM_THREADS", None)
+    return env
+
+
+def stage_table_runs(args, path, reduce, mode):
+    """Alternate the public `decodeCodestream` process and the stage replica, one warm-up pair
+    and `--runs` timed pairs, both in the given Tier-1 mode. Return medians and run lists."""
+    env = pass_env(mode)
+    public, stages = [], []
+    for i in range(args.runs + 1):
+        _, _, out = measured([args.binary, "--native-pass", str(path), str(reduce), mode], env,
+                             args.verbose)
+        ns, samples = map(int, out.split())
+        _, _, out = measured([args.binary, "--stage-pass", str(path), str(reduce), mode], env,
+                             args.verbose)
+        d = parse_stage(out)
+        if d["samples"] != samples:
+            raise ValueError(f"stage replica returned {d['samples']} native samples, public {samples}")
+        if i:
+            public.append(ns)
+            d["sum"] = sum(d[k] for k in STAGES)
+            stages.append(d)
+    med = {k: statistics.median(d[k] for d in stages) for k in stages[0]}
+    return statistics.median(public), med, samples
+
+
+def stage_table(args, entries, emit, cpus):
+    """Task 8.1c: per-stage timings inside the checked centred-tile stage, reconciled with the
+    public native decoder in the same Tier-1 mode."""
+    header = ["file", "r", "mode", "native samples", "comps", "wide retries (T1/dq/DWT/guard)",
+              "blocks compact/wide", "T1 windows", "parse+T2 ms", "layout+alloc ms", "Tier-1 ms",
+              "dequant ms", "DWT 5/3 ms", "DWT 9/7 ms", "MCT ms", "G.1+place ms",
+              "discarded compact ms", "stage sum ms", "replica wall ms", "public ms",
+              "sum/public", "top stage"]
+    emit(header)
+    if not args.csv:
+        emit(["---"] * len(header))
+    failed = False
+
+    def ms(ns):
+        return f"{ns / 1e6:.2f}"
+
+    def split(m, c, w):
+        total = m[c] + m[w]
+        return ms(total) + (f" (wide {ms(m[w])})" if m[w] else "")
+
+    for entry in entries:
+        path = args.root / entry["path"]
+        reduce = args.reduce if args.reduce is not None else entry.get("benchmark_reduce", 0)
+        for mode in args.modes.split(","):
+            row = [path.name, reduce, mode]
+            try:
+                public, m, samples = stage_table_runs(args, path, reduce, mode)
+                named = {"Tier-1": m["t1c"] + m["t1w"], "dequant": m["dqc"] + m["dqw"],
+                         "DWT 5/3": m["d53c"] + m["d53w"], "DWT 9/7": m["d97c"] + m["d97w"],
+                         "MCT": m["mct"], "G.1+place": m["place"],
+                         "parse+T2": m["parse"] + m["tier2"], "layout+alloc": m["layout"] + m["alloc"]}
+                top = max(named, key=named.get)
+                row += [samples, int(m["comps"]),
+                        f"{int(m['retries'])} ({int(m['rt1'])}/{int(m['rdq'])}/{int(m['rdwt'])}/{int(m['rguard'])})",
+                        f"{int(m['blocksc'])}/{int(m['blocksw'])}", int(m["windows"]),
+                        ms(m["parse"] + m["tier2"]), ms(m["layout"] + m["alloc"]),
+                        split(m, "t1c", "t1w"), split(m, "dqc", "dqw"), split(m, "d53c", "d53w"),
+                        split(m, "d97c", "d97w"),
+                        ms(m["mct"]) + (f" ({int(m['mctwide'])}/{int(m['mcttiles'])} wide)" if m["mctwide"] else ""),
+                        ms(m["place"]), ms(m["wasted"]), ms(m["sum"]), ms(m["wall"]), ms(public),
+                        f"{m['sum'] / public:.3f}", f"{top} {100 * named[top] / m['sum']:.0f}%"]
+            except (OSError, ValueError, KeyError) as exc:
+                failed = True
+                row.append("ERROR " + str(exc))
+            emit(row + [""] * (len(header) - len(row)))
+    return int(failed)
 
 
 def positive(value):
@@ -154,6 +255,10 @@ def main():
     p.add_argument("--no-stages", action="store_true", help="only time the public image process")
     p.add_argument("--csv", action="store_true")
     p.add_argument("--verbose", action="store_true", help="log each child command, wall time and RSS")
+    p.add_argument("--stage-table", action="store_true",
+                   help="only the per-stage replica against public decodeCodestream (task 8.1c)")
+    p.add_argument("--modes", default="serial,default",
+                   help="Tier-1 modes for --stage-table: serial (tier1BatchSize 1) and/or default")
     args = p.parse_args()
     if args.reduce is not None and args.reduce < 0:
         p.error("--reduce must be nonnegative")
@@ -162,7 +267,10 @@ def main():
     cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
     many = args.threads or (cpus if args.mode == "openjpeg" else 1)
     codecs = [("Lean", 1)] if args.mode == "compare" else []
-    if not args.lean_only:
+    if args.stage_table:
+        if args.mode != "compare" or set(args.modes.split(",")) - {"serial", "default"}:
+            p.error("--stage-table needs compare mode and --modes from serial,default")
+    elif not args.lean_only:
         if shutil.which("opj_decompress"):
             codecs.extend(("OpenJPEG", n) for n in dict.fromkeys([1, many]))
         else:
@@ -190,6 +298,12 @@ def main():
 
     def ms(ns):
         return f"{ns / 1e6:.2f}"
+
+    if args.stage_table:
+        print(f"# {machine_info(cpus, codecs)}, {args.runs} timed process pairs + 1 warm-up pair "
+              f"per cell; affinity {sorted(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else 'n/a'}",
+              flush=True)
+        return stage_table(args, entries, emit, cpus)
 
     header = ["file", "r", "codec", "threads", "width", "height", "channels", "pixels",
               "raster bytes", "process ms", "peak KiB", "Mpx/s", "decode ms", "pack ms",
