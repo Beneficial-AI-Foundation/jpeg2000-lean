@@ -538,6 +538,29 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.DWT97.liftPass97_spec
 #print axioms JPEG2000.DWT97.scalePass97_spec
 #print axioms JPEG2000.DWT97.lift1d97_eq
+-- Task 8.2b2: unboxed-line 9/7 kernel and line loops (JPEG2000/DWT97.lean, Spec/DWTPlane/Lines.lean)
+#print axioms JPEG2000.DWT97.lift1d97Ref_eq
+#print axioms JPEG2000.DWT97.liftPass97_get_frame
+#print axioms JPEG2000.DWT97.scalePass97_get_frame
+#print axioms JPEG2000.DWT97.liftLine_sim
+#print axioms JPEG2000.DWT97.scaleLine_sim
+#print axioms JPEG2000.DWT97.loadLine_get
+#print axioms JPEG2000.DWT97.storeLine_get
+#print axioms JPEG2000.DWT97.lift1d97_agree
+#print axioms JPEG2000.Spec.DWTPlane.rd_lift1d97
+#print axioms JPEG2000.Spec.DWTPlane.get_eq_of_rd
+#print axioms JPEG2000.Spec.DWTPlane.loadRowLine_get
+#print axioms JPEG2000.Spec.DWTPlane.storeRowLine_rd
+#print axioms JPEG2000.Spec.DWTPlane.loadColLine_get
+#print axioms JPEG2000.Spec.DWTPlane.storeColLine_rd
+#print axioms JPEG2000.Spec.DWTPlane.rowLines_sim
+#print axioms JPEG2000.Spec.DWTPlane.colLines_sim
+#print axioms JPEG2000.Spec.DWTPlane.levelLines_sim
+#print axioms JPEG2000.Spec.DWTPlane.storeRowLine_width
+#print axioms JPEG2000.Spec.DWTPlane.storeColLine_width
+#print axioms JPEG2000.Spec.DWTPlane.rowLines_width
+#print axioms JPEG2000.Spec.DWTPlane.colLines_width
+#print axioms JPEG2000.Spec.DWTPlane.levelLines_width
 
 -- Phase 5, task 5.4: RCT/ICT, DC shift, C7, C8 for ICT (Spec/MCT.lean, JPEG2000/MCT.lean)
 #print axioms JPEG2000.MCT.shrK
