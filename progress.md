@@ -17,7 +17,6 @@ Design document: Plan.md
   becomes current. Proof tasks name their theorem IDs from Plan.md §4 (S1–S6, C1–C10).
 
 ## Current wave
-Wave 42 (partially integrated): 8.2b2 (wt, running)
 
 
 ## Branches and PRs
@@ -301,12 +300,12 @@ Plan.md §7 row 8, §6. Exit: **M8**: the §6 targets met on the benchmark set, 
 | 8.2d3 | Fuse VIS clearing into cleanup with the same pass states, including abbreviated mode and partial stripes, and quantify sweep and allocation savings. | 8.2d2 | JPEG2000/Tier1, matching Spec/Tier1Equiv and Spec/Resources | wt | todo |
 | 8.2b | Inverse DWT: column layout / cache-friendly batches, fewer copies; keep `Spec/DWTPlane*` proofs | 8.1 | `JPEG2000/DWT53.lean`, `JPEG2000/DWT97.lean`, `Spec/DWTPlane*` | wt | split (into 8.2b1–8.2b2) |
 | 8.2b1 | Profile and optimize the checked inverse 5/3 row and batched column layout and copying in native reconstruction, preserving exact overflow, parity, fallback and sample relations. | 8.1 | JPEG2000/DWT53.lean and matching Spec/DWTPlane and Spec/Resources/WaveletCost proofs | wt | done (2026-11-26) |
-| 8.2b2 | Profile and optimize the checked inverse 9/7 row and batched column layout and copying, including native fallback, preserving the C8 and C9 claims. | 8.1 | JPEG2000/DWT97.lean and matching Spec/DWTPlane and Spec/Resources/WaveletCost proofs | wt | | doing (2026-12-12) |
+| 8.2b2 | Profile and optimize the checked inverse 9/7 row and batched column layout and copying, including native fallback, preserving the C8 and C9 claims. | 8.1 | JPEG2000/DWT97.lean and matching Spec/DWTPlane and Spec/Resources/WaveletCost proofs | wt | | done (2026-12-12) |
 | 8.2c | Tier-2 and assembly fixed costs (large single-tile images: 10–20× OpenJPEG on issue19517-8 even at reduce 2) | 8.1 | `JPEG2000/Tier2/*`, `JPEG2000/Assemble.lean`, matching `Spec/*` | wt | todo |
 | 8.3 | Parallel code-block / tile decoding with pure `Task`s | 8.1 | `JPEG2000/Parallel.lean` | new | split (into 8.3a–8.3b) |
 | 8.3a | Batch independent Tier-1 code-block decoding with bounded pure Task.spawn on the public path. Prove order, error and serial result preservation and bound speculative work and temporary allocation. Measure single-tile multicore behavior. | 8.1 | JPEG2000/Parallel.lean, actual block dispatch and matching proofs and tests | wt | done (2026-11-26; recovered 2026-12-12 — multicore measurements move to 8.1b2) |
 | 8.3b | Add bounded parallel tile/component inverse transforms on the public path, preserving tile order, cumulative packet limits, deterministic first failure and work/storage bounds. Verify enabled and serial results and performance. | 8.3a | JPEG2000/Parallel.lean, production reconstruction and matching proof modules | wt | | done (2026-12-12) |
-| 8.2e | Checked ICT/colour stage is now the top cost on `_00042`, issue208, kodak (8.1c): remove per-sample `Source.get?` reads (direct plane access with proved bounds), keep C8/C9 | 8.1c | `JPEG2000/IrreversibleDispatch.lean`, `JPEG2000/MCT.lean`, matching `Spec/*` | wt | todo |
+| 8.2e | Checked ICT/colour stage is now the top cost on `_00042`, issue208, kodak (8.1c): ~40 % of instructions are GMP big-integer allocation in `compactICT`/`WideICT` (8.2b2 profile) plus per-sample `Source.get?` reads — use fixed-width arithmetic and direct plane access with proved bounds, keep C8/C9 | 8.1c | `JPEG2000/IrreversibleDispatch.lean`, `JPEG2000/MCT.lean`, matching `Spec/*` | wt | todo |
 | 8.3c | Adaptive Tier-1 parallel window: skip task spawning for bands with few code-blocks (8.1c: +58–61 % on _00042/issue208), keep `= serial` proofs | 8.3b | `JPEG2000/Parallel.lean`, `Spec/Parallel.lean` | wt | todo |
 | 8.4 | M8 check | 8.1b2, 8.1c, 8.2a, 8.2d3, 8.2b1, 8.2b2, 8.2c, 8.3b | — | solo | todo |
 The phase 8 base commit `ab81f99` passed both hosted CI runs (45823440639 and 45823448402), including both Linux, macOS and corpus jobs.
@@ -600,6 +599,8 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 
 * Bench stage copy (8.1c): `bench --stage-pass FILE R [serial|default]`, `scripts/bench-decode.py --stage-table`; serial = `tier1BatchSize := 1` + `LEAN_NUM_THREADS=1`. A `let mut` destination carried through nested `for` loops is kept alive by the loop-state tuple → plane copied per block (check the IR for `lean_inc` before the timed call); in a `@[noinline]` clock read the second time inside the `match` on the result.
 
+* An `Array.ofFn`/`Vector.ofFn` loop calls a closure per element (`lean_apply_1`) — write an explicit recursive loop. `Vector Int32` cells are unboxed; `Int64` cells are allocated one by one. `generalize`/`rcases` on `let`-bound pairs need `dsimp only` first. `dif_pos`/`dif_neg` are deprecated in v4.36 — `dite_eq_left_of_eq_true (eq_true h)` / `dite_eq_right_of_eq_false (eq_false h)`.
+
 ## Decisions and deviations from the design document
 * 2026-12-12 — Recovered the parked wave 41 (local only, never pushed): commits for 8.1b1, 8.2b1, 8.2d1 and the uncommitted 8.3a merge, plus its ledger. Completed the merge, registered `Spec.Parallel` and 8 unlisted theorems, merged `origin/main` (Phases 0–7, 10 and docs, all merged). Gate green. PR #7 had merged empty, so Phase 8 gets a new PR.
 
@@ -694,6 +695,8 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 
 * 8.1c findings (contended, 2 CPUs): stage sum within ±3 % of public time in 28/32 cells (±5 % all); no wide retries on any stream. Tier-1 tops 11 of 16 files (39–68 %); the checked compact ICT is now the hotspot on `_00042` (64 %), issue208 (61 %), kodak (54 %) — reads through `Source.get?`; 5/3 tops movie_00000 and issue19517-8; parallel Tier-1 helps large bands (−26–41 %) but hurts few-block bands (issue208 +61 %, _00042 +58 %). Follow-ups: 8.2e (fast checked ICT path), 8.3c (adaptive Tier-1 window: no tasks for small bands).
 
+* 8.2b2: checked inverse 9/7 now loads each row/column into an unboxed `Vector Int32` line, lifts it with `kernel97` and stores back (no packed scratch copies); `lift1d97_agree` and `Spec/DWTPlane/Lines.lean` (`levelLines_sim`) prove it equal to the old loops the C8/C9 proofs are stated on, so those statements are unchanged; the old loops stay as reference definitions. 9/7 transform ≈ 2.26× faster; public decode −14 % on `_00042`, −15 % on issue208. Next cost on those files: ~40 % of instructions are GMP allocation in the compact ICT (`IrreversibleDispatch.compactICT` / `WideICT`) → task 8.2e; `Plane.zero` byte-by-byte fill ≈ 4 %.
+
 ## Blocked / questions for the human
 
 * Resolved for the benchmark set (Plan §8.4): the extracted issue19517-8 stream is already pinned. At reduce 1 it yields roughly 53 Mpx within the default limits. Task 8.1b adds this defined workload to both benchmark drivers.
@@ -765,3 +768,4 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 * 2026-12-12 — wave 41 (recovered, phase 8): 8.2d1, 8.3a recorded done; merged origin/main; 10.1c and 10.3 done, M10 ticked (hosted safe-pdf CI green on the public pin); gate: 36 suites, 1773 theorems, class 1 52/52, jp2 9/9, segments 32/32
 * 2026-12-12 — wave 42 (phase 8, PR #11, partial): 8.3b (parallel tile/component reconstruction, = serial proved) and 8.2d2 (measured slower, not landed) integrated; 8.1c and 8.2b2 still running; deadline 04:10 UTC passed, no new wave; gate: 37 suites, hygiene OK, class 1 52/52, jp2 9/9, PDF images 42/42
 * 2026-12-12 — wave 42 (phase 8, PR #11, cont.): 8.1c (per-stage timing in the checked centred-tile path) integrated; new tasks 8.2e, 8.3c; 8.2b2 still running
+* 2026-12-12 — wave 42 (phase 8, PR #11, end): 8.2b2 (inverse 9/7 line kernel, 2.26× on the transform, −14–15 % decode on 9/7 files) integrated; wave complete (8.1c, 8.2b2, 8.3b done; 8.2d2 measured, not landed); gate: 37 suites, hygiene OK, class 1 52/52, jp2 9/9, PDF images 42/42, segments/coefficients 32/32; loop deadline 04:10 UTC had passed — loop ended after this wave
