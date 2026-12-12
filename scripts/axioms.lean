@@ -1543,6 +1543,11 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.Spec.NativeComposition.of_tiles
 
 #print axioms JPEG2000.Spec.IrreversibleDispatch.ict_sources
+#print axioms JPEG2000.WideICT.roundRow64_toInt
+#print axioms JPEG2000.WideICT.red64_toInt
+#print axioms JPEG2000.WideICT.green64_toInt
+#print axioms JPEG2000.WideICT.blue64_toInt
+#print axioms JPEG2000.IrreversibleDispatch.compactICT_eq_fast
 #print axioms JPEG2000.Spec.TileDispatch.component_equiv
 #print axioms JPEG2000.Spec.TileDispatch.ComponentRel.centered
 #print axioms JPEG2000.Spec.TileDispatch.parsed_component

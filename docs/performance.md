@@ -657,3 +657,36 @@ medians. Decode = public `JPEG2000.decode`; centred tile = `--stage-pass` total 
 The isolated checked inverse 9/7 on a random 1920 × 1080 plane, 5 levels (min of nine runs,
 four interleaved runs per binary) fell from 132.7–136.1 ms to 58.8–60.5 ms (2.26×). Its
 instruction count (callgrind, net of the plane generator) fell from 4.82 G to about 2.0 G.
+
+### 2026-12-12 fixed-width compact ICT (8.2e, based on `aa597ec`)
+
+Cause: `IrreversibleDispatch.compactICT` evaluates the decimal G.3 rows (`WideICT.red/green/
+blue`, numerators over 100000) in `Int`. With 12-bit inputs at F = 14 the products exceed
+the small-integer range, so every sample allocated GMP integers; each input was also read
+through the boxed `NativeOutput.Source.get?` path, and the three channels were filled by three
+closure-driven `packRows` passes.
+
+Change: `compactICTFast` makes one fused backwards pass (`ictRows`) over the three compact
+planes with direct `Plane.get` reads (bounds from the equal component areas) and the `Int64`
+rows `WideICT.red64/green64/blue64` (bias-then-divide rounding, `roundRow64`). On `Int32`
+inputs each numerator stays below 2^50, so `red64_toInt`, `green64_toInt`, `blue64_toInt`
+prove them equal to the `Int` rows for every input. `IrreversibleDispatch.compactICT_eq_fast`
+(`@[csimp]`) proves `compactICT = compactICTFast` for all inputs, the Int32-overflow `none`
+(which sends the tile to the wide ICT) included; unequal areas, never produced by `ict`, fall
+back to the reference. C8/C9 statements unchanged. The generated C of `ictRows` has no
+`lean_int_*` calls: only `Int64` arithmetic and byte loads/stores.
+
+Public `decodeCodestream` (`bench --native-pass FILE 0 serial`, `LEAN_NUM_THREADS=1`,
+`taskset -c 4,5`), base `aa597ec` vs change, A/B/B/A × 3 (six runs each, median; one base
+kodak run with wall 1001 s vs 3.2 s CPU discarded as a VM pause). All rasters byte-identical
+(`bench --one`).
+
+| Input | Decode ms, base → change | MCT stage ms (`--stage-pass`), base → change |
+|---|---:|---:|
+| _00042.j2k (12-bit 9/7) | 1421 → 394 (−72%) | 2716 → 35 |
+| issue208.jp2 (8-bit 9/7, 20 tiles) | 898 → 266 (−70%) | 748 → 17 |
+| kodak_2layers_lrcp.j2c (12-bit 9/7) | 3233 → 1331 (−59%) | 2549 → 53 |
+
+(The base MCT stage figures come from a single `--stage-pass` taken while other agents loaded
+the machine; the decode column is the controlled A/B.) After the change the MCT is 3–9 % of
+the centred tile; on these files the inverse 9/7 (35–50 %) and Tier-1 (kodak 42 %) lead.
