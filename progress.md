@@ -17,7 +17,7 @@ Design document: Plan.md
   becomes current. Proof tasks name their theorem IDs from Plan.md §4 (S1–S6, C1–C10).
 
 ## Current wave
-Wave 42 (partially integrated): 8.1c (wt, running), 8.2b2 (wt, running)
+Wave 42 (partially integrated): 8.2b2 (wt, running)
 
 
 ## Branches and PRs
@@ -292,7 +292,7 @@ Plan.md §7 row 8, §6. Exit: **M8**: the §6 targets met on the benchmark set, 
 | 8.1b | Extend the fixed benchmark list with the existing hash-pinned PDF stream issue19517-8 at reduce 1 (53 Mpx of output). Run both decoders at that same reduction and align the stage timings and OpenJPEG baseline with the timed workload. Record single-thread, parallelism and peak-memory measurements for the large case as required by Plan §8.4. | 6.5, 8.1 | `Bench/Decode.lean`, benchmark scripts, `corpus/manifest.json`, `docs/performance.md` | wt | split (into 8.1b1–8.1b2) |
 | 8.1b1 | Add the hash-pinned issue19517-8 stream at reduction 1, measure the actual native stages and expose matching public/OpenJPEG workloads, output extent, thread counts and peak RSS. Demonstrate matched sizes and reductions on the ordinary and large cases. | 8.1, 6.5 | Bench/Decode.lean, benchmark scripts, manifest, docs/performance.md | wt | done (2026-11-26) |
 | 8.1b2 | Record uncontended serial and parallel timings and peak memory for the fixed 53 Mpx case with both codecs and the same reduction. Include source pixels, output geometry and peak bytes. | 8.1b1, 8.3a, 8.3b | docs/performance.md and ledger | solo | todo |
-| 8.1c | Recover separate Tier-1, dequantisation, inverse DWT and MCT measurements inside the new checked centred-tile stage, including compact/wide retries. Reconcile the stage sum with public native time on a matched workload. | 8.1b1 | Bench/Decode.lean, scripts/bench-decode.py, docs/performance.md | wt | | doing (2026-12-12) |
+| 8.1c | Recover separate Tier-1, dequantisation, inverse DWT and MCT measurements inside the new checked centred-tile stage, including compact/wide retries. Reconcile the stage sum with public native time on a matched workload. | 8.1b1 | Bench/Decode.lean, scripts/bench-decode.py, docs/performance.md | wt | | done (2026-12-12) |
 | 8.2 | Profile and optimise | — | — | — | split (into 8.2a–8.2c) |
 | 8.2a | (landed on `phase-6-jp2-output`) Tier-1 + MQ allocation-free hot loops: `MQ.Dec.decode` allocates a fresh `Dec` on 4 of 5 paths + a result tuple per decision; Tier-1 pass loops box state — restructure (unboxed loop arguments, in-place updates) keeping C2 (`Spec.MQEquiv.*`), C3 (`c3_plain`, `c3_all*`), Tier1Wire and C9 building; measure with `lake exe bench` before/after | 8.1 | `JPEG2000/MQ.lean`, `JPEG2000/Tier1/*`, `Spec/MQEquiv.lean`, `Spec/Tier1Equiv*`, `Spec/Tier1Wire.lean`, `docs/performance.md` | wt | done (2026-11-25) |
 | 8.2d | Tier-1 buffers: `ByteArray`-backed `UInt32` flags/magnitudes with `USize` indices (boundary: `fget`/`fset` lemmas in `Spec/Tier1Equiv/Basic.lean`), one fused stripe loop without the per-column state record, clear VIS inside the cleanup pass instead of a sweep per bit-plane; keep C3 proofs | 8.2a | `JPEG2000/Tier1/*`, `Spec/Tier1Equiv*` | wt | split (into 8.2d1–8.2d3) |
@@ -306,6 +306,8 @@ Plan.md §7 row 8, §6. Exit: **M8**: the §6 targets met on the benchmark set, 
 | 8.3 | Parallel code-block / tile decoding with pure `Task`s | 8.1 | `JPEG2000/Parallel.lean` | new | split (into 8.3a–8.3b) |
 | 8.3a | Batch independent Tier-1 code-block decoding with bounded pure Task.spawn on the public path. Prove order, error and serial result preservation and bound speculative work and temporary allocation. Measure single-tile multicore behavior. | 8.1 | JPEG2000/Parallel.lean, actual block dispatch and matching proofs and tests | wt | done (2026-11-26; recovered 2026-12-12 — multicore measurements move to 8.1b2) |
 | 8.3b | Add bounded parallel tile/component inverse transforms on the public path, preserving tile order, cumulative packet limits, deterministic first failure and work/storage bounds. Verify enabled and serial results and performance. | 8.3a | JPEG2000/Parallel.lean, production reconstruction and matching proof modules | wt | | done (2026-12-12) |
+| 8.2e | Checked ICT/colour stage is now the top cost on `_00042`, issue208, kodak (8.1c): remove per-sample `Source.get?` reads (direct plane access with proved bounds), keep C8/C9 | 8.1c | `JPEG2000/IrreversibleDispatch.lean`, `JPEG2000/MCT.lean`, matching `Spec/*` | wt | todo |
+| 8.3c | Adaptive Tier-1 parallel window: skip task spawning for bands with few code-blocks (8.1c: +58–61 % on _00042/issue208), keep `= serial` proofs | 8.3b | `JPEG2000/Parallel.lean`, `Spec/Parallel.lean` | wt | todo |
 | 8.4 | M8 check | 8.1b2, 8.1c, 8.2a, 8.2d3, 8.2b1, 8.2b2, 8.2c, 8.3b | — | solo | todo |
 The phase 8 base commit `ab81f99` passed both hosted CI runs (45823440639 and 45823448402), including both Linux, macOS and corpus jobs.
 
@@ -596,6 +598,8 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 * Benchmarks in this VM: runs whose wall time is far above CPU time (e.g. 462–1959 s wall, 19–25 s CPU) are VM pauses — compare wall with CPU time and `uptime` before trusting a large number. `pgrep -f "valgrind.*X"` matches its own shell loop.
 * `mapFinIdxM` over `Fin g.numComps` vs `Fin g.comps.size` fails to rewrite / times out — use `Parallel.mapFinIdxM_eq` with explicit `n` and `as.size = n`.
 
+* Bench stage copy (8.1c): `bench --stage-pass FILE R [serial|default]`, `scripts/bench-decode.py --stage-table`; serial = `tier1BatchSize := 1` + `LEAN_NUM_THREADS=1`. A `let mut` destination carried through nested `for` loops is kept alive by the loop-state tuple → plane copied per block (check the IR for `lean_inc` before the timed call); in a `@[noinline]` clock read the second time inside the `match` on the result.
+
 ## Decisions and deviations from the design document
 * 2026-12-12 — Recovered the parked wave 41 (local only, never pushed): commits for 8.1b1, 8.2b1, 8.2d1 and the uncommitted 8.3a merge, plus its ledger. Completed the merge, registered `Spec.Parallel` and 8 unlisted theorems, merged `origin/main` (Phases 0–7, 10 and docs, all merged). Gate green. PR #7 had merged empty, so Phase 8 gets a new PR.
 
@@ -688,6 +692,8 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 * 8.3b: compiled public decoder pipelines up to 4 tiles' reconstruction and 4 components per tile as pure tasks (Tier-2 stays serial in codestream order), joined in order — output and first error identical to serial (`TileDispatch.tile_eq_par`, `Decode.withTiles_eq_par`, `@[csimp]`); `Limits.tier1BatchSize < 4` keeps it fully serial. Window bounds proved on the parallel structure (≤ 3 extra items past the first error, ≤ 4 in flight, storage ≤ 4·cap) but not yet connected to the S3 meters, which still describe the serial definitions. Measured with 4 threads vs base 1 thread: issue19517-8 r1 1.78×, Bretagne2 2.40×, p0_07 2.09×, zoo1 1.46×; read-ahead raises peak RSS on multi-tile files (Bretagne2 +54 %, p0_07 +26 %).
 * 8.2d2: not landed (slower); see the task row.
 
+* 8.1c findings (contended, 2 CPUs): stage sum within ±3 % of public time in 28/32 cells (±5 % all); no wide retries on any stream. Tier-1 tops 11 of 16 files (39–68 %); the checked compact ICT is now the hotspot on `_00042` (64 %), issue208 (61 %), kodak (54 %) — reads through `Source.get?`; 5/3 tops movie_00000 and issue19517-8; parallel Tier-1 helps large bands (−26–41 %) but hurts few-block bands (issue208 +61 %, _00042 +58 %). Follow-ups: 8.2e (fast checked ICT path), 8.3c (adaptive Tier-1 window: no tasks for small bands).
+
 ## Blocked / questions for the human
 
 * Resolved for the benchmark set (Plan §8.4): the extracted issue19517-8 stream is already pinned. At reduce 1 it yields roughly 53 Mpx within the default limits. Task 8.1b adds this defined workload to both benchmark drivers.
@@ -758,3 +764,4 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 * 2026-11-26 — Wave 44 (M10): integrated 10.2t, 10.2u and 10.2v at safe-pdf `9f3b6b2`. All painted corpus comparisons pass locally. Hosted safe-pdf CI awaits private dependency access.
 * 2026-12-12 — wave 41 (recovered, phase 8): 8.2d1, 8.3a recorded done; merged origin/main; 10.1c and 10.3 done, M10 ticked (hosted safe-pdf CI green on the public pin); gate: 36 suites, 1773 theorems, class 1 52/52, jp2 9/9, segments 32/32
 * 2026-12-12 — wave 42 (phase 8, PR #11, partial): 8.3b (parallel tile/component reconstruction, = serial proved) and 8.2d2 (measured slower, not landed) integrated; 8.1c and 8.2b2 still running; deadline 04:10 UTC passed, no new wave; gate: 37 suites, hygiene OK, class 1 52/52, jp2 9/9, PDF images 42/42
+* 2026-12-12 — wave 42 (phase 8, PR #11, cont.): 8.1c (per-stage timing in the checked centred-tile path) integrated; new tasks 8.2e, 8.3c; 8.2b2 still running
