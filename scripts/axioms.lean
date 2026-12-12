@@ -1978,3 +1978,20 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.Spec.Resources.AssemblyCost.blockBound_le
 #print axioms JPEG2000.Spec.Resources.DiagnosticCodeBlock.worker_diagnostics
 #print axioms JPEG2000.Spec.Resources.SegmentHistory.worker_window
+
+-- Phase 8, task 8.3b: bounded parallel tile/component reconstruction
+#print axioms JPEG2000.Parallel.windowMap_eq
+#print axioms JPEG2000.Parallel.mapList_eq
+#print axioms JPEG2000.Parallel.mapFinIdxM_eq
+#print axioms JPEG2000.Parallel.pipeline_eq
+#print axioms JPEG2000.Parallel.forIn_interleave
+#print axioms JPEG2000.Parallel.transformWidth_le
+#print axioms JPEG2000.Parallel.windowCalls_le
+#print axioms JPEG2000.Parallel.windowMap_window
+#print axioms JPEG2000.Parallel.produce_window
+#print axioms JPEG2000.Parallel.pipelineLaunches_le
+#print axioms JPEG2000.TileDispatch.tile_eq_par
+#print axioms JPEG2000.Decode.withTiles_eq_par
+#print axioms JPEG2000.Spec.Parallel.compiled_eq_serial
+#print axioms JPEG2000.Spec.Parallel.tile_components_bounded
+#print axioms JPEG2000.Spec.Parallel.tiles_bounded
