@@ -623,3 +623,37 @@ low because skewed data packs many decisions per byte; decisions/s is the figure
 matters for Tier-1. The reference encoder generates data at about 7 M decisions/s. The
 10^6-case random round-trip run (`JPEG2000_MQ_ROUNDTRIPS=1000000 lake exe tests`, suite
 `mq-roundtrip`: encoder → spec and fast decoders, 113 M decisions) takes about 46 s.
+
+### 2026-12-12 inverse 9/7 line loops (8.2b2, based on `35b49de`)
+
+Profile (callgrind, `bench --one`, one process, before the change): the checked inverse 9/7
+was 27% of all instructions on `_00042.j2k` (lifting passes 66% of that, packed scratch
+load/store loops 34%); each lifting update cost about 220 instructions because every cell
+access is four packed byte accesses. The other large cost on both 9/7 files is outside the
+DWT: the compact ICT (`IrreversibleDispatch.compactICT`, `WideICT.red/green/blue`) evaluates
+the decimal G.3 rows with arbitrary-precision `Int` products, which put GMP allocation,
+`malloc` and `free` at about 40% of the instructions on `_00042.j2k` and `issue208.jp2`.
+`Plane.zero` (byte pushes) adds another 4%.
+
+Change: `DWT97.idwt97Fast` now runs `levelLines`. Each row and each column of a level is
+loaded straight from the Mallat plane (de-interleaving the halves) into an unboxed
+`Vector Int32` line, lifted by `kernel97` (scaling and four lifting passes with one access
+per read or write, same checked `Int64` arithmetic and overflow flag) and stored back. The
+packed scratch buffer and its copies are gone from the 9/7 path. `Spec.DWTPlane.levelLines_sim`
+proves the result equal at every cell, flag included, to the reference loops on which the
+C8/C9 proofs are stated; the fallback to the exact `Rat` specification is unchanged.
+
+A/B on CPU 4–5 (`taskset -c 4,5`, `LEAN_NUM_THREADS=1`), base `35b49de` vs this change, each
+batch one warm-up and five timed processes, A/B/B/A then B/A/A/B, mean of the four batch
+medians. Decode = public `JPEG2000.decode`; centred tile = `--stage-pass` total of
+`Decode.centeredTile` (Tier-1, dequantisation, DWT, MCT). All output rasters byte-identical.
+
+| Input | Decode ms, base → change | Centred tile ms, base → change |
+|---|---:|---:|
+| _00042.j2k (12-bit 9/7) | 1604.4 → 1380.0 (−14.0%) | 1524.8 → 1298.6 (−14.8%) |
+| issue208.jp2 (8-bit 9/7, 20 tiles) | 1001.6 → 853.7 (−14.8%) | 945.6 → 796.7 (−15.7%) |
+| movie_00000.j2k (5/3, unaffected) | 533.2 → 553.5 (noise) | 449.5 → 459.2 (noise) |
+
+The isolated checked inverse 9/7 on a random 1920 × 1080 plane, 5 levels (min of nine runs,
+four interleaved runs per binary) fell from 132.7–136.1 ms to 58.8–60.5 ms (2.26×). Its
+instruction count (callgrind, net of the plane generator) fell from 4.82 G to about 2.0 G.

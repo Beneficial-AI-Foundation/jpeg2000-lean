@@ -29,6 +29,7 @@ import Spec.DWTPlane.Kernels
 import Spec.DWTPlane.Out
 import Spec.DWTPlane.Local
 import Spec.DWTPlane.Err97
+import Spec.DWTPlane.Lines
 import Spec.DWTPlane
 import Spec.QuantBlock.Mallat
 import Spec.QuantBlock.Write

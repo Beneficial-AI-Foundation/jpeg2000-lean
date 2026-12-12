@@ -24,18 +24,23 @@ with this property. Narrowing back to `Int32` is checked (a flag, no branch in t
 if any narrowing would overflow, the tile-component is recomputed by the exact `Rat`
 specification (`idwt97Spec`), rounded and saturated.
 
-Layout and loops are those of `JPEG2000.DWT53` (Mallat layout, bands at
-`Tier2.Geometry.bandRect`; `loadRow`/`storeRow`/`loadCols`/`storeCols` are reused); only the
-1-D kernel `lift1d97` differs.
+Layout is that of `JPEG2000.DWT53` (Mallat layout, bands at `Tier2.Geometry.bandRect`).
+The production path (`levelLines`, task 8.2b2) loads each row and each column of a level
+straight from the plane, de-interleaving the Mallat halves, into an unboxed `Vector Int32`
+line (boxed scalars: no allocation per element, one access per read or write), lifts it with
+`kernel97` and stores it back. The reference loops `levels` reuse the 5/3 load/store loops
+through a packed scratch buffer with the buffer kernel `lift1d97`; the proofs are stated for
+them, and `Spec.DWTPlane.levelLines_sim` transfers them to the production loops.
 
 ## Theorem C8 (DWT)
 
 * Model: `QStep`/`qchain`/`qsr1d`/`qsr2d`/`qsrMulti` — the kernel's arithmetic on integer
   signals with the F-4 extension, structured exactly like `Spec.DWT97`.
 * Kernel = model: `lift1d97_eq` (every length, offset, start parity; when the flag stays
-  set it also yields `Ok1d`, the no-overflow hypothesis of C8). The plane loops (Mallat
-  layout ↔ interleaved order) and the level composition are tested, not proved
-  (`Tests/DWT97.lean`: `idwt97Fast = idwt97Model`), as for the 5/3.
+  set it also yields `Ok1d`, the no-overflow hypothesis of C8), via `lift1d97_agree` (the
+  line kernel equals the in-place packed passes `lift1d97Ref`, cell by cell and flag). The
+  plane loops and the level composition are proved in `Spec.DWTPlane` (`idwt97Fast_spec`)
+  and exercised by `Tests/DWT97.lean`.
 * Error: each fixed-point step = the exact step + a residual bounded by
   `1/2 + |ĉ/2^30 − c| · (operand bound)` (`step_resid`; operands are `Int32`, bound `2^31`).
   The exact chain is linear, local and translation-invariant, so the residuals and the input
@@ -610,11 +615,11 @@ def scalePass97 {N : Nat} (qe qo : Int64) (par off n : Nat) (hN : off + n ≤ N)
   else (b, ok)
 termination_by n - i
 
-/-- Fixed-point `1D_SR` (F.3.6 with F-7) in place on cells `[off, off + n)` holding
+/-- Reference form of the kernel: fixed-point `1D_SR` (F.3.6 with F-7) in place on cells `[off, off + n)` holding
 interleaved coefficients whose first has absolute parity `par`: length 1 at an odd position
 is halved (`⌊y/2⌋`); length ≥ 2 runs the scaling, then δ (even), γ (odd), β (even),
 α (odd). -/
-def lift1d97 {N : Nat} (off n par : Nat) (hN : off + n ≤ N) (b : Buf N) (ok : Bool) :
+def lift1d97Ref {N : Nat} (off n par : Nat) (hN : off + n ≤ N) (b : Buf N) (ok : Bool) :
     Buf N × Bool :=
   if hn : 2 ≤ n then
     let s0 := scalePass97 kQ64 invKQ64 par off n hN b 0 ok
@@ -628,7 +633,75 @@ def lift1d97 {N : Nat} (off n par : Nat) (hN : off + n ≤ N) (b : Buf N) (ok : 
     else (b, ok)
   else (b, ok)
 
-/-! ## Row and column passes, levels (the 5/3 loops of `JPEG2000.DWT53` with `lift1d97`) -/
+/-! ## The production kernel on an unboxed line
+
+The passes above read and write four packed bytes per access. The production kernel loads the
+line once into a `Vector Int32 n` (boxed scalars: no allocation per element), runs the same five
+passes on it with single-element accesses, and stores it back once. `lift1d97_agree` proves it
+equal, cell by cell and flag included, to `lift1d97Ref`. -/
+
+/-- `liftPass97` on an unboxed line. -/
+def liftLine (cq : Int64) (n : Nat) (hn : 2 ≤ n) (v : Vector Int32 n) (i : Nat) (ok : Bool) :
+    Vector Int32 n × Bool :=
+  if hi : i < n then
+    let l := lnb i
+    let r := rnb n i
+    have hl : l < n := by simp only [l, lnb]; split <;> omega
+    have hr : r < n := by simp only [r, rnb]; split <;> omega
+    let x : Int64 := v[i].toInt64 + rnd64 (cq * (v[l].toInt64 + v[r].toInt64))
+    let w := x.toInt32
+    liftLine cq n hn (v.set i w hi) (i + 2) (ok && w.toInt64 == x)
+  else (v, ok)
+termination_by n - i
+
+/-- `scalePass97` on an unboxed line. -/
+def scaleLine (qe qo : Int64) (par n : Nat) (v : Vector Int32 n) (i : Nat) (ok : Bool) :
+    Vector Int32 n × Bool :=
+  if hi : i < n then
+    let q := if (par + i) % 2 = 0 then qe else qo
+    let x : Int64 := rnd64 (q * v[i].toInt64)
+    let w := x.toInt32
+    scaleLine qe qo par n (v.set i w hi) (i + 1) (ok && w.toInt64 == x)
+  else (v, ok)
+termination_by n - i
+
+/-- Copy cells `[off + i, off + n)` of a buffer into positions `[i, n)` of a line. -/
+def loadLine {N : Nat} (off n : Nat) (hN : off + n ≤ N) (b : Buf N) (v : Vector Int32 n)
+    (i : Nat) : Vector Int32 n :=
+  if hi : i < n then loadLine off n hN b (v.set i (b.get (off + i) (by omega)) hi) (i + 1) else v
+termination_by n - i
+
+/-- Copy a line back to cells `[off, off + n)`, from position `i`. -/
+def storeLine {N : Nat} (off n : Nat) (hN : off + n ≤ N) (v : Vector Int32 n) (b : Buf N)
+    (i : Nat) : Buf N :=
+  if hi : i < n then storeLine off n hN v (b.set (off + i) v[i] (by omega)) (i + 1) else b
+termination_by n - i
+
+/-- Fixed-point `1D_SR` (F.3.6 with F-7) on an unboxed line of `n` interleaved coefficients
+whose first has absolute parity `par`: length 1 at an odd position is halved (`⌊y/2⌋`);
+length ≥ 2 runs the scaling, then δ (even), γ (odd), β (even), α (odd). `ok` becomes `false`
+if a result does not fit in `Int32`. -/
+def kernel97 (n par : Nat) (v : Vector Int32 n) (ok : Bool) : Vector Int32 n × Bool :=
+  if hn : 2 ≤ n then
+    let s0 := scaleLine kQ64 invKQ64 par n v 0 ok
+    let s1 := liftLine mDeltaQ64 n hn s0.1 (par % 2) s0.2
+    let s2 := liftLine mGammaQ64 n hn s1.1 ((par + 1) % 2) s1.2
+    let s3 := liftLine mBetaQ64 n hn s2.1 (par % 2) s2.2
+    liftLine mAlphaQ64 n hn s3.1 ((par + 1) % 2) s3.2
+  else if h1 : n = 1 then
+    if par % 2 = 1 then (v.set 0 (v[0] >>> 1), ok) else (v, ok)
+  else (v, ok)
+
+/-- Fixed-point `1D_SR` in place on cells `[off, off + n)` of a buffer: load the line, run
+`kernel97`, store it back. Equal to `lift1d97Ref` (`lift1d97_agree`). This is the kernel of
+the reference loops; the production loops call `kernel97` directly. -/
+def lift1d97 {N : Nat} (off n par : Nat) (hN : off + n ≤ N) (b : Buf N) (ok : Bool) :
+    Buf N × Bool :=
+  let s := kernel97 n par (loadLine off n hN b (Vector.replicate n 0) 0) ok
+  (storeLine off n hN s.1 b 0, s.2)
+
+/-! ## Reference row and column passes, levels (the 5/3 loops of `JPEG2000.DWT53` with
+`lift1d97`, through a packed scratch buffer; the proofs in `Spec.DWTPlane` run on these) -/
 
 /-- `HOR_SR` on rows `y, …, H − 1` of the level `[u0, u1) × [v0, v1)`. -/
 def rowPass {N T : Nat} (pw : Nat) (hN : N = pw * (N / pw)) (u0 u1 H : Nat) (hW : u1 - u0 ≤ pw)
@@ -685,6 +758,83 @@ def levels {N T : Nat} (tc : Rect) (pw : Nat) (hN : N = pw * (N / pw))
       (Nat.le_trans (Nat.mul_le_mul_left _ hr.2) hT) P tmp ok 0
     levels tc pw hN hpw hph hT hT2 k P tmp ok
 
+/-! ## Production loops: lines loaded straight from the plane
+
+`HOR_SR` loads each row of the level, de-interleaving the Mallat halves, directly into an
+unboxed line, runs `kernel97` and stores it back; `VER_SR` does the same per column. No packed
+scratch buffer is involved. `Spec.DWTPlane.levelLines_sim` proves the result cell for cell
+(and the flag) equal to the reference loops above. -/
+
+/-- Load row `y` of the level `[u0, u1)` interleaved (Mallat cell `srcIdx i`) into a line, from `i`. -/
+def loadRowLine {N : Nat} (pw : Nat) (hN : N = pw * (N / pw)) (u0 u1 y : Nat) (hW : u1 - u0 ≤ pw)
+    (hy : y < N / pw) (P : Buf N) (v : Vector Int32 (u1 - u0)) (i : Nat) : Vector Int32 (u1 - u0) :=
+  if hi : i < u1 - u0 then
+    let s := DWT53.srcIdx u0 ((u1 + 1) / 2 - (u0 + 1) / 2) i
+    have hs : s < u1 - u0 := DWT53.srcIdx_lt hi
+    loadRowLine pw hN u0 u1 y hW hy P (v.set i (P.get (y * pw + s) (by rw [hN]; exact idx_lt (by omega) hy)) hi) (i + 1)
+  else v
+termination_by u1 - u0 - i
+
+/-- Store a line to row `y`, positions `[i, W)`. -/
+def storeRowLine {N : Nat} (pw : Nat) (hN : N = pw * (N / pw)) (W y : Nat) (hW : W ≤ pw)
+    (hy : y < N / pw) (v : Vector Int32 W) (P : Buf N) (i : Nat) : Buf N :=
+  if hi : i < W then
+    storeRowLine pw hN W y hW hy v (P.set (y * pw + i) v[i] (by rw [hN]; exact idx_lt (by omega) hy)) (i + 1)
+  else P
+termination_by W - i
+
+/-- `HOR_SR` (F.3.4) on rows `y, …, H − 1` of the level `[u0, u1)`, one unboxed line per row. -/
+def rowLines {N : Nat} (pw : Nat) (hN : N = pw * (N / pw)) (u0 u1 H : Nat) (hW : u1 - u0 ≤ pw)
+    (hH : H ≤ N / pw) (P : Buf N) (ok : Bool) (y : Nat) : Buf N × Bool :=
+  if hy : y < H then
+    let v := loadRowLine pw hN u0 u1 y hW (by omega) P (Vector.replicate (u1 - u0) 0) 0
+    let (v, ok) := kernel97 (u1 - u0) (u0 % 2) v ok
+    let P := storeRowLine pw hN (u1 - u0) y hW (by omega) v P 0
+    rowLines pw hN u0 u1 H hW hH P ok (y + 1)
+  else (P, ok)
+termination_by H - y
+
+/-- Load column `x` of the level `[v0, v1)` interleaved (Mallat row `srcIdx i`) into a line, from `i`. -/
+def loadColLine {N : Nat} (pw : Nat) (hN : N = pw * (N / pw)) (v0 v1 x : Nat) (hx : x < pw)
+    (hH : v1 - v0 ≤ N / pw) (P : Buf N) (v : Vector Int32 (v1 - v0)) (i : Nat) : Vector Int32 (v1 - v0) :=
+  if hi : i < v1 - v0 then
+    let s := DWT53.srcIdx v0 ((v1 + 1) / 2 - (v0 + 1) / 2) i
+    have hs : s < v1 - v0 := DWT53.srcIdx_lt hi
+    loadColLine pw hN v0 v1 x hx hH P (v.set i (P.get (s * pw + x) (by rw [hN]; exact idx_lt hx (by omega))) hi) (i + 1)
+  else v
+termination_by v1 - v0 - i
+
+/-- Store a line to column `x`, rows `[i, H)`. -/
+def storeColLine {N : Nat} (pw : Nat) (hN : N = pw * (N / pw)) (H x : Nat) (hx : x < pw)
+    (hH : H ≤ N / pw) (v : Vector Int32 H) (P : Buf N) (i : Nat) : Buf N :=
+  if hi : i < H then
+    storeColLine pw hN H x hx hH v (P.set (i * pw + x) v[i] (by rw [hN]; exact idx_lt hx (by omega))) (i + 1)
+  else P
+termination_by H - i
+
+/-- `VER_SR` (F.3.5) on columns `x, …, W − 1` of the level `[v0, v1)`, one unboxed line per column. -/
+def colLines {N : Nat} (pw : Nat) (hN : N = pw * (N / pw)) (W v0 v1 : Nat) (hW : W ≤ pw)
+    (hH : v1 - v0 ≤ N / pw) (P : Buf N) (ok : Bool) (x : Nat) : Buf N × Bool :=
+  if hx : x < W then
+    let v := loadColLine pw hN v0 v1 x (by omega) hH P (Vector.replicate (v1 - v0) 0) 0
+    let (v, ok) := kernel97 (v1 - v0) (v0 % 2) v ok
+    let P := storeColLine pw hN (v1 - v0) x (by omega) hH v P 0
+    colLines pw hN W v0 v1 hW hH P ok (x + 1)
+  else (P, ok)
+termination_by W - x
+
+/-- Runs levels `k, k − 1, …, 1` with the line loops (production form of `levels`). -/
+def levelLines {N : Nat} (tc : Rect) (pw : Nat) (hN : N = pw * (N / pw))
+    (hpw : tc.x1 - tc.x0 ≤ pw) (hph : tc.y1 - tc.y0 ≤ N / pw) :
+    Nat → Buf N → Bool → Buf N × Bool
+  | 0, P, ok => (P, ok)
+  | k + 1, P, ok =>
+    let r := halfN tc k
+    have hr : r.x1 - r.x0 ≤ tc.x1 - tc.x0 ∧ r.y1 - r.y0 ≤ tc.y1 - tc.y0 := halfN_le tc k
+    let (P, ok) := rowLines pw hN r.x0 r.x1 (r.y1 - r.y0) (by omega) (by omega) P ok 0
+    let (P, ok) := colLines pw hN (r.x1 - r.x0) r.y0 r.y1 (by omega) (by omega) P ok 0
+    levelLines tc pw hN hpw hph k P ok
+
 /-! ## Entry points -/
 
 /-- The fractional bits `F` used for a component of bit depth `depth` (≤ 26): `26 − depth`.
@@ -706,11 +856,7 @@ def idwt97Fast (p : Plane) (tc : Rect) (nl : Nat) : Option Plane :=
       have hpw : 0 < pw := by omega
       have hdiv : N / pw = p.height := by simp only [N]; rw [Nat.mul_div_cancel_left _ hpw]
       have hN : N = pw * (N / pw) := by rw [hdiv]
-      let T := max pw (batch * p.height)
-      let tmp : Buf T := ⟨Plane.zero T 1, Nat.mul_one T⟩
-      let (P, ok) := levels tc pw hN (by omega) (by rw [hdiv]; omega)
-        (by simp only [T]; rw [← hw.2]; exact Nat.le_max_right _ _)
-        (by simp only [T]; omega) nl ⟨p, rfl⟩ tmp true
+      let (P, ok) := levelLines tc pw hN (by omega) (by rw [hdiv]; omega) nl ⟨p, rfl⟩ true
       if ok then some P.1 else none
   else none
 
@@ -1068,17 +1214,17 @@ private theorem cells_bound {N : Nat} (off n : Nat) (hN : off + n ≤ N) (hn : 2
   apply abs_le_iff.mpr
   constructor <;> grind
 
-/-- **Fast = model, 1-D kernel.** If `lift1d97` keeps its flag, every cell holds exactly the
+/-- **Reference kernel = model.** If `lift1d97Ref` keeps its flag, every cell holds exactly the
 fixed-point model `qsr1d` of the input cells (every length, offset and start parity), and
-no intermediate value of the model exceeds `2^31` (`Ok1d`), so C8 (`qsr1d_err`) applies. -/
-theorem lift1d97_eq {N : Nat} (off n par : Nat) (hN : off + n ≤ N) (b : Buf N) (ok : Bool)
+no intermediate value of the model exceeds `2^31` (`Ok1d`). -/
+theorem lift1d97Ref_eq {N : Nat} (off n par : Nat) (hN : off + n ≤ N) (b : Buf N) (ok : Bool)
     (i0 : Int) (hpar : i0 % 2 = (par % 2 : Nat)) (y : Int → Int)
     (hy : ∀ k (hk : k < n), (b.get (off + k) (by omega)).toInt = y (i0 + k))
-    (hok : (lift1d97 off n par hN b ok).2 = true) :
-    (∀ k (hk : k < n), ((lift1d97 off n par hN b ok).1.get (off + k) (by omega)).toInt =
+    (hok : (lift1d97Ref off n par hN b ok).2 = true) :
+    (∀ k (hk : k < n), ((lift1d97Ref off n par hN b ok).1.get (off + k) (by omega)).toInt =
       qsr1d i0 (i0 + n) y (i0 + k)) ∧ Ok1d i0 (i0 + n) y := by
   by_cases hn : 2 ≤ n
-  · simp only [lift1d97, hn, ↓reduceDIte] at hok ⊢
+  · simp only [lift1d97Ref, hn, ↓reduceDIte] at hok ⊢
     have hl : i0 + 2 ≤ i0 + (n : Int) := by omega
     let f0 := qext i0 (i0 + n) y
     have hS0 : Sym i0 ((n : Int) - 1) f0 := by
@@ -1144,7 +1290,7 @@ theorem lift1d97_eq {N : Nat} (off n par : Nat) (hN : off + n ≤ N) (b : Buf N)
     subst hk0
     simp only [qsr1d,
       show i0 + ((1 : Nat) : Int) = i0 + 1 by omega, ↓reduceIte]
-    simp only [lift1d97, show ¬ 2 ≤ 1 by omega, ↓reduceDIte]
+    simp only [lift1d97Ref, show ¬ 2 ≤ 1 by omega, ↓reduceDIte]
     have hy0 := hy 0 (by omega)
     simp only [Nat.add_zero] at hy0
     simp only [Nat.add_zero]
@@ -1157,6 +1303,198 @@ theorem lift1d97_eq {N : Nat} (off n par : Nat) (hN : off + n ≤ N) (b : Buf N)
       simp only [hp, ↓reduceIte, this]
       rw [hy0]
       simp only [show ¬ i0 + 1 ≤ i0 by omega, ↓reduceIte]
+
+/-! ### The unboxed-line kernel equals the reference kernel -/
+
+/-- A pass of `liftPass97` leaves the cells outside its range unchanged. -/
+theorem liftPass97_get_frame {N : Nat} (cq : Int64) (off n : Nat) (hN : off + n ≤ N)
+    (hn : 2 ≤ n) (b : Buf N) (i : Nat) (ok : Bool) (j : Nat) (hj : j < N)
+    (hout : j < off ∨ off + n ≤ j) :
+    (liftPass97 cq off n hN hn b i ok).1.get j hj = b.get j hj := by
+  rw [liftPass97]
+  split
+  · rw [liftPass97_get_frame cq off n hN hn _ (i + 2) _ j hj hout, JPEG2000.DWT53.Buf.get_set]
+    simp only [show ¬ off + i = j by omega, ↓reduceIte]
+  · rfl
+termination_by n - i
+
+/-- A pass of `scalePass97` leaves the cells outside its range unchanged. -/
+theorem scalePass97_get_frame {N : Nat} (qe qo : Int64) (par off n : Nat) (hN : off + n ≤ N)
+    (b : Buf N) (i : Nat) (ok : Bool) (j : Nat) (hj : j < N) (hout : j < off ∨ off + n ≤ j) :
+    (scalePass97 qe qo par off n hN b i ok).1.get j hj = b.get j hj := by
+  rw [scalePass97]
+  split
+  · rw [scalePass97_get_frame qe qo par off n hN _ (i + 1) _ j hj hout, JPEG2000.DWT53.Buf.get_set]
+    simp only [show ¬ off + i = j by omega, ↓reduceIte]
+  · rfl
+termination_by n - i
+
+/-- `liftLine` simulates `liftPass97` on a line holding the buffer's range: same flag and the
+same cells. -/
+theorem liftLine_sim {N : Nat} (cq : Int64) (off n : Nat) (hN : off + n ≤ N) (hn : 2 ≤ n)
+    (b : Buf N) (v : Vector Int32 n) (hv : ∀ k (hk : k < n), v[k] = b.get (off + k) (by omega))
+    (i : Nat) (ok : Bool) :
+    (liftLine cq n hn v i ok).2 = (liftPass97 cq off n hN hn b i ok).2 ∧
+    ∀ k (hk : k < n), (liftLine cq n hn v i ok).1[k] =
+      (liftPass97 cq off n hN hn b i ok).1.get (off + k) (by omega) := by
+  rw [liftLine, liftPass97]
+  split
+  · rename_i hi
+    have hl : lnb i < n := by unfold lnb; split <;> omega
+    have hr : rnb n i < n := by unfold rnb; split <;> omega
+    simp only [hv i hi, hv (lnb i) hl, hv (rnb n i) hr]
+    apply liftLine_sim
+    intro k hk
+    rw [Vector.getElem_set, JPEG2000.DWT53.Buf.get_set]
+    by_cases h : i = k
+    · subst h; simp only [↓reduceIte]
+    · simp only [h, show ¬ off + i = off + k by omega, ↓reduceIte, hv k hk]
+  · exact ⟨rfl, hv⟩
+termination_by n - i
+
+/-- `scaleLine` simulates `scalePass97` on a line holding the buffer's range. -/
+theorem scaleLine_sim {N : Nat} (qe qo : Int64) (par off n : Nat) (hN : off + n ≤ N)
+    (b : Buf N) (v : Vector Int32 n) (hv : ∀ k (hk : k < n), v[k] = b.get (off + k) (by omega))
+    (i : Nat) (ok : Bool) :
+    (scaleLine qe qo par n v i ok).2 = (scalePass97 qe qo par off n hN b i ok).2 ∧
+    ∀ k (hk : k < n), (scaleLine qe qo par n v i ok).1[k] =
+      (scalePass97 qe qo par off n hN b i ok).1.get (off + k) (by omega) := by
+  rw [scaleLine, scalePass97]
+  split
+  · rename_i hi
+    simp only [hv i hi]
+    apply scaleLine_sim
+    intro k hk
+    rw [Vector.getElem_set, JPEG2000.DWT53.Buf.get_set]
+    by_cases h : i = k
+    · subst h; simp only [↓reduceIte]
+    · simp only [h, show ¬ off + i = off + k by omega, ↓reduceIte, hv k hk]
+  · exact ⟨rfl, hv⟩
+termination_by n - i
+
+/-- What `loadLine` leaves in each position of the line. -/
+theorem loadLine_get {N : Nat} (off n : Nat) (hN : off + n ≤ N) (b : Buf N) (v : Vector Int32 n)
+    (i : Nat) : ∀ k (hk : k < n), (loadLine off n hN b v i)[k] =
+      if k < i then v[k] else b.get (off + k) (by omega) := by
+  rw [loadLine]
+  split
+  · rename_i hi
+    intro k hk
+    rw [loadLine_get off n hN b _ (i + 1) k hk, Vector.getElem_set]
+    by_cases h1 : k < i
+    · simp only [show k < i + 1 by omega, show i ≠ k by omega, h1, ↓reduceIte]
+    · by_cases h2 : k = i
+      · subst h2; simp only [Nat.lt_add_one, ↓reduceIte, h1]
+      · simp only [show ¬ k < i + 1 by omega, h1, ↓reduceIte]
+  · intro k hk
+    simp only [show k < i by omega, ↓reduceIte]
+termination_by n - i
+
+/-- What `storeLine` leaves in each cell of the buffer. -/
+theorem storeLine_get {N : Nat} (off n : Nat) (hN : off + n ≤ N) (v : Vector Int32 n) (b : Buf N)
+    (i : Nat) : ∀ j (hj : j < N), (storeLine off n hN v b i).get j hj =
+      if h : off + i ≤ j ∧ j < off + n then v[j - off] else b.get j hj := by
+  rw [storeLine]
+  split
+  · rename_i hi
+    intro j hj
+    rw [storeLine_get off n hN v _ (i + 1) j hj, JPEG2000.DWT53.Buf.get_set]
+    by_cases h1 : j = off + i
+    · subst h1
+      rw [dite_eq_right_of_eq_false (eq_false (show ¬ (off + (i + 1) ≤ off + i ∧ off + i < off + n) by omega)),
+        dite_eq_left_of_eq_true (eq_true (show off + i ≤ off + i ∧ off + i < off + n by omega))]
+      simp only [↓reduceIte, Nat.add_sub_cancel_left]
+    · simp only [show off + i ≠ j by omega, ↓reduceIte]
+      by_cases h2 : off + i ≤ j ∧ j < off + n
+      · rw [dite_eq_left_of_eq_true (eq_true h2),
+          dite_eq_left_of_eq_true (eq_true (show off + (i + 1) ≤ j ∧ j < off + n by omega))]
+      · rw [dite_eq_right_of_eq_false (eq_false h2),
+          dite_eq_right_of_eq_false (eq_false (show ¬ (off + (i + 1) ≤ j ∧ j < off + n) by omega))]
+  · intro j hj
+    simp only [show ¬ (off + i ≤ j ∧ j < off + n) by omega, ↓reduceDIte]
+termination_by n - i
+
+/-- **The production kernel is the reference kernel.** `lift1d97` and `lift1d97Ref` return
+the same flag and the same value in every cell of the buffer. -/
+theorem lift1d97_agree {N : Nat} (off n par : Nat) (hN : off + n ≤ N) (b : Buf N) (ok : Bool) :
+    (lift1d97 off n par hN b ok).2 = (lift1d97Ref off n par hN b ok).2 ∧
+    ∀ j (hj : j < N), (lift1d97 off n par hN b ok).1.get j hj =
+      (lift1d97Ref off n par hN b ok).1.get j hj := by
+  by_cases hn : 2 ≤ n
+  · simp only [lift1d97, kernel97, lift1d97Ref, hn, ↓reduceDIte]
+    generalize hv : loadLine off n hN b (Vector.replicate n 0) 0 = v
+    have h0 : ∀ k (hk : k < n), v[k] = b.get (off + k) (by omega) := by
+      intro k hk; rw [← hv, loadLine_get]; simp
+    obtain ⟨f0, c0⟩ := scaleLine_sim kQ64 invKQ64 par off n hN b v h0 0 ok
+    generalize scaleLine kQ64 invKQ64 par n v 0 ok = t0 at f0 c0 ⊢
+    generalize hu0 : scalePass97 kQ64 invKQ64 par off n hN b 0 ok = u0 at f0 c0 ⊢
+    rw [f0]
+    obtain ⟨f1, c1⟩ := liftLine_sim mDeltaQ64 off n hN hn u0.1 t0.1 c0 (par % 2) u0.2
+    generalize liftLine mDeltaQ64 n hn t0.1 (par % 2) u0.2 = t1 at f1 c1 ⊢
+    generalize hu1 : liftPass97 mDeltaQ64 off n hN hn u0.1 (par % 2) u0.2 = u1 at f1 c1 ⊢
+    rw [f1]
+    obtain ⟨f2, c2⟩ := liftLine_sim mGammaQ64 off n hN hn u1.1 t1.1 c1 ((par + 1) % 2) u1.2
+    generalize liftLine mGammaQ64 n hn t1.1 ((par + 1) % 2) u1.2 = t2 at f2 c2 ⊢
+    generalize hu2 : liftPass97 mGammaQ64 off n hN hn u1.1 ((par + 1) % 2) u1.2 = u2 at f2 c2 ⊢
+    rw [f2]
+    obtain ⟨f3, c3⟩ := liftLine_sim mBetaQ64 off n hN hn u2.1 t2.1 c2 (par % 2) u2.2
+    generalize liftLine mBetaQ64 n hn t2.1 (par % 2) u2.2 = t3 at f3 c3 ⊢
+    generalize hu3 : liftPass97 mBetaQ64 off n hN hn u2.1 (par % 2) u2.2 = u3 at f3 c3 ⊢
+    rw [f3]
+    obtain ⟨f4, c4⟩ := liftLine_sim mAlphaQ64 off n hN hn u3.1 t3.1 c3 ((par + 1) % 2) u3.2
+    generalize liftLine mAlphaQ64 n hn t3.1 ((par + 1) % 2) u3.2 = t4 at f4 c4 ⊢
+    generalize hu4 : liftPass97 mAlphaQ64 off n hN hn u3.1 ((par + 1) % 2) u3.2 = u4 at f4 c4 ⊢
+    refine ⟨f4, fun j hj => ?_⟩
+    rw [storeLine_get]
+    split
+    · rename_i h
+      rw [c4 (j - off) (by omega)]
+      simp only [show off + (j - off) = j by omega]
+    · have hout : j < off ∨ off + n ≤ j := by omega
+      rw [← hu4, liftPass97_get_frame _ _ _ _ _ _ _ _ _ _ hout, ← hu3,
+        liftPass97_get_frame _ _ _ _ _ _ _ _ _ _ hout, ← hu2,
+        liftPass97_get_frame _ _ _ _ _ _ _ _ _ _ hout, ← hu1,
+        liftPass97_get_frame _ _ _ _ _ _ _ _ _ _ hout, ← hu0,
+        scalePass97_get_frame _ _ _ _ _ _ _ _ _ _ _ hout]
+  · have h0 : ∀ k (hk : k < n), (loadLine off n hN b (Vector.replicate n 0) 0)[k] =
+        b.get (off + k) (by omega) := by
+      intro k hk; rw [loadLine_get]; simp
+    by_cases h1 : n = 1
+    · subst h1
+      simp only [lift1d97, kernel97, lift1d97Ref, hn, ↓reduceDIte]
+      refine ⟨by split <;> rfl, fun j hj => ?_⟩
+      rw [storeLine_get]
+      by_cases hp : par % 2 = 1
+      · simp only [hp, ↓reduceIte, JPEG2000.DWT53.Buf.get_set]
+        by_cases hj' : off = j
+        · subst hj'
+          simp only [↓reduceIte, Nat.le_refl, Nat.lt_add_one, and_self, ↓reduceDIte, Nat.sub_self,
+            Vector.getElem_set, h0 0 (by omega), Nat.add_zero]
+        · rw [dite_eq_right_of_eq_false (eq_false (by omega))]
+          simp only [hj', ↓reduceIte]
+      · simp only [hp, ↓reduceIte]
+        split
+        · rename_i h; rw [h0 (j - off) (by omega)]; simp only [show off + (j - off) = j by omega]
+        · rfl
+    · have h0' : n = 0 := by omega
+      subst h0'
+      simp only [lift1d97, kernel97, lift1d97Ref, hn, h1, ↓reduceDIte]
+      refine ⟨trivial, fun j hj => ?_⟩
+      rw [storeLine_get, dite_eq_right_of_eq_false (eq_false (by omega))]
+
+/-- **Fast = model, 1-D kernel.** If `lift1d97` keeps its flag, every cell holds exactly the
+fixed-point model `qsr1d` of the input cells (every length, offset and start parity), and
+no intermediate value of the model exceeds `2^31` (`Ok1d`), so C8 (`qsr1d_err`) applies. -/
+theorem lift1d97_eq {N : Nat} (off n par : Nat) (hN : off + n ≤ N) (b : Buf N) (ok : Bool)
+    (i0 : Int) (hpar : i0 % 2 = (par % 2 : Nat)) (y : Int → Int)
+    (hy : ∀ k (hk : k < n), (b.get (off + k) (by omega)).toInt = y (i0 + k))
+    (hok : (lift1d97 off n par hN b ok).2 = true) :
+    (∀ k (hk : k < n), ((lift1d97 off n par hN b ok).1.get (off + k) (by omega)).toInt =
+      qsr1d i0 (i0 + n) y (i0 + k)) ∧ Ok1d i0 (i0 + n) y := by
+  obtain ⟨hf, hc⟩ := lift1d97_agree off n par hN b ok
+  rw [hf] at hok
+  obtain ⟨h1, h2⟩ := lift1d97Ref_eq off n par hN b ok i0 hpar y hy hok
+  exact ⟨fun k hk => by rw [hc]; exact h1 k hk, h2⟩
 
 end KernelProof
 

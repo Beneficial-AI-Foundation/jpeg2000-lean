@@ -5,8 +5,13 @@ import JPEG2000.DWT97
 
 The meter unfolds each production recursion and uses its next buffer, flag and index.
 A packed update charges twenty visits, covering the loop test and up to four byte
-accesses for each of three reads and one write. These are structural visits. The
-price of copying a non-unique buffer can be applied separately to every write.
+accesses for each of three reads and one write. The 9/7 kernel works on an unboxed line:
+an update there charges one visit per loop test and element access, and loading or storing
+a line cell charges the test, four byte accesses and one element access. These are
+structural visits. The price of copying a non-unique buffer can be applied separately to
+every write. The production 9/7 loops (`DWT97.levelLines`) load each row or column of a
+level straight from the plane into an unboxed line, which is allocated per line and freed
+before the next; they are metered separately (`compactRun97`).
 -/
 
 namespace JPEG2000.Spec.Resources.WaveletCost
@@ -41,21 +46,35 @@ private def pass53 {N : Nat} (upd : Bool) (off n : Nat) (hN : off+n ≤ N) (hn :
   · exact finish 1 (by omega)
 termination_by n-i
 
-private def pass97 {N : Nat} (cq : Int64) (off n : Nat) (hN : off+n ≤ N) (hn : 2 ≤ n)
-    (b : Buf N) (i : Nat) (ok : Bool) :
-    Run (DWT97.liftPass97 cq off n hN hn b i ok) (1 + 20*(n-i)) := by
-  rw [DWT97.liftPass97]
+private def liftL (cq : Int64) (n : Nat) (hn : 2 ≤ n) (v : Vector Int32 n) (i : Nat) (ok : Bool) :
+    Run (DWT97.liftLine cq n hn v i ok) (1 + 5*(n-i)) := by
+  rw [DWT97.liftLine]
   split
-  · exact pay 20 (pass97 _ _ _ _ _ _ _ _) (by omega)
+  · exact pay 5 (liftL _ _ _ _ _ _) (by omega)
   · exact finish 1 (by omega)
 termination_by n-i
 
-private def scale97 {N : Nat} (qe qo : Int64) (par off n : Nat) (hN : off+n ≤ N)
-    (b : Buf N) (i : Nat) (ok : Bool) :
-    Run (DWT97.scalePass97 qe qo par off n hN b i ok) (1 + 20*(n-i)) := by
-  rw [DWT97.scalePass97]
+private def scaleL (qe qo : Int64) (par n : Nat) (v : Vector Int32 n) (i : Nat) (ok : Bool) :
+    Run (DWT97.scaleLine qe qo par n v i ok) (1 + 3*(n-i)) := by
+  rw [DWT97.scaleLine]
   split
-  · exact pay 20 (scale97 _ _ _ _ _ _ _ _ _) (by omega)
+  · exact pay 3 (scaleL _ _ _ _ _ _ _) (by omega)
+  · exact finish 1 (by omega)
+termination_by n-i
+
+private def loadL {N : Nat} (off n : Nat) (hN : off+n ≤ N) (b : Buf N) (v : Vector Int32 n)
+    (i : Nat) : Run (DWT97.loadLine off n hN b v i) (1 + 6*(n-i)) := by
+  rw [DWT97.loadLine]
+  split
+  · exact pay 6 (loadL _ _ _ _ _ _) (by omega)
+  · exact finish 1 (by omega)
+termination_by n-i
+
+private def storeL {N : Nat} (off n : Nat) (hN : off+n ≤ N) (v : Vector Int32 n) (b : Buf N)
+    (i : Nat) : Run (DWT97.storeLine off n hN v b i) (1 + 6*(n-i)) := by
+  rw [DWT97.storeLine]
+  split
+  · exact pay 6 (storeL _ _ _ _ _ _) (by omega)
   · exact finish 1 (by omega)
 termination_by n-i
 
@@ -120,23 +139,39 @@ private def line53 {N : Nat} (off n par : Nat) (hN : off+n ≤ N) (b : Buf N) (o
     exact pay (1+a.visits) (pass53 _ _ _ _ _ _ _ _) (by have := a.bounded; omega)
   · exact finish 10 (by omega)
 
-private def line97 {N : Nat} (off n par : Nat) (hN : off+n ≤ N) (b : Buf N) (ok : Bool) :
-    Run (DWT97.lift1d97 off n par hN b ok) (10 + 100*n) := by
-  unfold DWT97.lift1d97
+private def kernelL (n par : Nat) (v : Vector Int32 n) (ok : Bool) :
+    Run (DWT97.kernel97 n par v ok) (6 + 23*n) := by
+  unfold DWT97.kernel97
   split
   · rename_i hn
     dsimp only
-    let a := scale97 DWT97.kQ64 DWT97.invKQ64 par off n hN b 0 ok
+    let a := scaleL DWT97.kQ64 DWT97.invKQ64 par n v 0 ok
     rw [← a.erase]
-    let d := pass97 DWT97.mDeltaQ64 off n hN hn a.value.1 (par%2) a.value.2
+    let d := liftL DWT97.mDeltaQ64 n hn a.value.1 (par%2) a.value.2
     rw [← d.erase]
-    let g := pass97 DWT97.mGammaQ64 off n hN hn d.value.1 ((par+1)%2) d.value.2
+    let g := liftL DWT97.mGammaQ64 n hn d.value.1 ((par+1)%2) d.value.2
     rw [← g.erase]
-    let e := pass97 DWT97.mBetaQ64 off n hN hn g.value.1 (par%2) g.value.2
+    let e := liftL DWT97.mBetaQ64 n hn g.value.1 (par%2) g.value.2
     rw [← e.erase]
-    exact pay (1+a.visits+d.visits+g.visits+e.visits) (pass97 _ _ _ _ _ _ _ _) (by
-      have := a.bounded; have := d.bounded; have := g.bounded; have := e.bounded; omega)
-  · exact finish 10 (by omega)
+    let f := liftL DWT97.mAlphaQ64 n hn e.value.1 ((par+1)%2) e.value.2
+    rw [← f.erase]
+    exact finish (1+a.visits+d.visits+g.visits+e.visits+f.visits) (by
+      have := a.bounded; have := d.bounded; have := g.bounded
+      have := e.bounded; have := f.bounded; omega)
+  · exact finish 6 (by omega)
+
+private def line97 {N : Nat} (off n par : Nat) (hN : off+n ≤ N) (b : Buf N) (ok : Bool) :
+    Run (DWT97.lift1d97 off n par hN b ok) (10 + 100*n) := by
+  unfold DWT97.lift1d97
+  dsimp only
+  let l := loadL off n hN b (Vector.replicate n 0) 0
+  rw [← l.erase]
+  let k := kernelL n par l.value ok
+  rw [← k.erase]
+  let w := storeL off n hN k.value.1 b 0
+  rw [← w.erase]
+  exact finish (1+l.visits+k.visits+w.visits) (by
+    have := l.bounded; have := k.bounded; have := w.bounded; omega)
 
 private abbrev kernel (irrev : Bool) {N : Nat} := if irrev then @DWT97.lift1d97 N else @DWT53.lift1d N
 private abbrev rows (irrev : Bool) {N T : Nat} := if irrev then @DWT97.rowPass N T else @DWT53.rowPass N T
@@ -312,9 +347,11 @@ private def measureLevels (irrev : Bool) {N T : Nat} (tc : Rect) (pw : Nat) (hN 
       rw [Nat.succ_mul (k)]; omega)
 termination_by nl
 
-/-- Exact length of the allocated packed scratch in Int32 cells. An invalid shape
-and either empty input axis return before allocation. A nonempty zero-level attempt
-still asks for the scratch in the source program. -/
+/-- Exact length of the packed scratch the 5/3 attempt allocates, in Int32 cells. An
+invalid shape and either empty input axis return before allocation. A nonempty zero-level
+attempt still asks for the scratch in the source program. The 9/7 attempt allocates no
+packed scratch; this length bounds each of its unboxed lines (at most `max width height`
+cells of two Int32 equivalents, one per charged line load). -/
 def scratchCells (p : Plane) (r : Rect) : Nat :=
   if p.width = r.width ∧ p.height = r.height then
     if p.width = 0 ∨ p.height = 0 then 0 else max p.width (batch*p.height)
@@ -327,20 +364,19 @@ def compactBudget (area nl : Nat) := 4 + 32*area + nl*(5*nl+4500*area+5)
 /-- Select the packed transform exactly as the component dispatcher does. -/
 abbrev fast (irrev : Bool) := if irrev then DWT97.idwt97Fast else DWT53.idwt53Fast
 
-/-- Meter both actual packed entry points, including early failure and checked narrowing. -/
-def compactRun (irrev : Bool) (p : Plane) (r : Rect) (nl : Nat) :
-    Run (fast irrev p r nl) (compactBudget (r.width*r.height) nl) := by
-  have entry : fast irrev p r nl =
+private def compactRun53 (p : Plane) (r : Rect) (nl : Nat) :
+    Run (fast false p r nl) (compactBudget (r.width*r.height) nl) := by
+  have entry : fast false p r nl =
       if hw : p.width = r.width ∧ p.height = r.height then
         if hz : p.width = 0 ∨ p.height = 0 then some p else
           let T := max p.width (batch*p.height)
           have hd : p.width*p.height/p.width = p.height := Nat.mul_div_cancel_left _ (by omega)
-          let s := levels irrev r p.width (by rw [hd]) (Nat.le_of_eq hw.1.symm)
+          let s := levels false r p.width (by rw [hd]) (Nat.le_of_eq hw.1.symm)
             (by rw [hd]; exact Nat.le_of_eq hw.2.symm) (by change batch*r.height ≤ T; rw [← hw.2]; exact Nat.le_max_right ..)
             (by change r.width ≤ T; rw [← hw.1]; exact Nat.le_max_left ..)
             nl ⟨p,rfl⟩ ⟨Plane.zero T 1, Nat.mul_one T⟩ true
           if s.2 then some s.1.val else none
-      else none := by cases irrev <;> rfl
+      else none := rfl
   rw [entry]; split
   · rename_i hw
     split
@@ -348,7 +384,7 @@ def compactRun (irrev : Bool) (p : Plane) (r : Rect) (nl : Nat) :
     · rename_i hz
       let T := max p.width (batch*p.height)
       have hd : p.width*p.height/p.width = p.height := Nat.mul_div_cancel_left _ (by omega)
-      let s := measureLevels irrev r p.width (by rw [hd]) (Nat.le_of_eq hw.1.symm)
+      let s := measureLevels false r p.width (by rw [hd]) (Nat.le_of_eq hw.1.symm)
         (by rw [hd]; exact Nat.le_of_eq hw.2.symm)
         (by change batch*r.height ≤ T; rw [← hw.2]; exact Nat.le_max_right ..)
         (by change r.width ≤ T; rw [← hw.1]; exact Nat.le_max_left ..)
@@ -362,6 +398,152 @@ def compactRun (irrev : Bool) (p : Plane) (r : Rect) (nl : Nat) :
         have := Nat.le_mul_of_pos_right p.width (show 0 < p.height by omega)
         unfold compactBudget; dsimp [T,batch]; simp only [areaEq] at bound ⊢; omega)
   · exact finish 1 (by unfold compactBudget; omega)
+
+private def loadRowL {N : Nat} (pw : Nat) (hN : N = pw * (N / pw)) (u0 u1 y : Nat)
+    (hW : u1-u0 ≤ pw) (hy : y < N / pw) (P : Buf N) (v : Vector Int32 (u1-u0)) (i : Nat) :
+    Run (DWT97.loadRowLine pw hN u0 u1 y hW hy P v i) (1 + 6*(u1-u0-i)) := by
+  rw [DWT97.loadRowLine]
+  split
+  · exact pay 6 (loadRowL _ _ _ _ _ _ _ _ _ _) (by omega)
+  · exact finish 1 (by omega)
+termination_by u1-u0-i
+
+private def storeRowL {N W : Nat} (pw : Nat) (hN : N = pw * (N / pw)) (y : Nat)
+    (hW : W ≤ pw) (hy : y < N / pw) (v : Vector Int32 W) (P : Buf N) (i : Nat) :
+    Run (DWT97.storeRowLine pw hN W y hW hy v P i) (1 + 6*(W-i)) := by
+  rw [DWT97.storeRowLine]
+  split
+  · exact pay 6 (storeRowL _ _ _ _ _ _ _ _) (by omega)
+  · exact finish 1 (by omega)
+termination_by W-i
+
+private def loadColL {N : Nat} (pw : Nat) (hN : N = pw * (N / pw)) (v0 v1 x : Nat)
+    (hx : x < pw) (hH : v1-v0 ≤ N / pw) (P : Buf N) (v : Vector Int32 (v1-v0)) (i : Nat) :
+    Run (DWT97.loadColLine pw hN v0 v1 x hx hH P v i) (1 + 6*(v1-v0-i)) := by
+  rw [DWT97.loadColLine]
+  split
+  · exact pay 6 (loadColL _ _ _ _ _ _ _ _ _ _) (by omega)
+  · exact finish 1 (by omega)
+termination_by v1-v0-i
+
+private def storeColL {N H : Nat} (pw : Nat) (hN : N = pw * (N / pw)) (x : Nat)
+    (hx : x < pw) (hH : H ≤ N / pw) (v : Vector Int32 H) (P : Buf N) (i : Nat) :
+    Run (DWT97.storeColLine pw hN H x hx hH v P i) (1 + 6*(H-i)) := by
+  rw [DWT97.storeColLine]
+  split
+  · exact pay 6 (storeColL _ _ _ _ _ _ _ _) (by omega)
+  · exact finish 1 (by omega)
+termination_by H-i
+
+private def rowsL {N : Nat} (pw : Nat) (hN : N = pw * (N / pw)) (u0 u1 H : Nat)
+    (hW : u1-u0 ≤ pw) (hH : H ≤ N / pw) (P : Buf N) (ok : Bool) (y : Nat) :
+    Run (DWT97.rowLines pw hN u0 u1 H hW hH P ok y) (1 + (H-y)*(14 + 140*(u1-u0))) := by
+  rw [DWT97.rowLines]
+  split
+  · rename_i hy
+    dsimp only
+    let a := loadRowL pw hN u0 u1 y hW (by omega) P (Vector.replicate _ 0) 0
+    rw [← a.erase]
+    rcases hk : kernelL (u1-u0) (u0%2) a.value ok with ⟨⟨w, o⟩, kv, ke, kb⟩
+    rw [← ke]
+    dsimp only
+    let c := storeRowL pw hN y hW (by omega) w P 0
+    rw [← c.erase]
+    exact pay (1+a.visits+kv+c.visits) (rowsL _ _ _ _ _ _ _ _ _ _) (by
+      have := peel hy (14+140*(u1-u0))
+      have := a.bounded; have := c.bounded; omega)
+  · exact finish 1 (by omega)
+termination_by H-y
+
+private def colsL {N : Nat} (pw : Nat) (hN : N = pw * (N / pw)) (W v0 v1 : Nat)
+    (hW : W ≤ pw) (hH : v1-v0 ≤ N / pw) (P : Buf N) (ok : Bool) (x : Nat) :
+    Run (DWT97.colLines pw hN W v0 v1 hW hH P ok x) (1 + (W-x)*(14 + 140*(v1-v0))) := by
+  rw [DWT97.colLines]
+  split
+  · rename_i hx
+    dsimp only
+    let a := loadColL pw hN v0 v1 x (by omega) hH P (Vector.replicate _ 0) 0
+    rw [← a.erase]
+    rcases hk : kernelL (v1-v0) (v0%2) a.value ok with ⟨⟨w, o⟩, kv, ke, kb⟩
+    rw [← ke]
+    dsimp only
+    let c := storeColL pw hN x (by omega) hH w P 0
+    rw [← c.erase]
+    exact pay (1+a.visits+kv+c.visits) (colsL _ _ _ _ _ _ _ _ _ _) (by
+      have := peel hx (14+140*(v1-v0))
+      have := a.bounded; have := c.bounded; omega)
+  · exact finish 1 (by omega)
+termination_by W-x
+
+private theorem axisPriceL {w h a : Nat} (hw : w ≤ a) (hh : h ≤ a) (ha : w*h ≤ a) :
+    (1+(h-0)*(14+140*w)) + (1+(w-0)*(14+140*h)) ≤ 4500*a + 2 := by
+  simp only [Nat.sub_zero, Nat.mul_add, ← Nat.mul_assoc]
+  have : h*140*w = w*h*140 := by ac_rfl
+  have : w*140*h = w*h*140 := by ac_rfl
+  omega
+
+private def levelsL {N : Nat} (tc : Rect) (pw : Nat) (hN : N = pw * (N / pw))
+    (hpw : tc.x1-tc.x0 ≤ pw) (hph : tc.y1-tc.y0 ≤ N / pw) (wpos : 0 < tc.width)
+    (hpos : 0 < tc.height) (nl : Nat) (P : Buf N) (ok : Bool) :
+    Run (DWT97.levelLines tc pw hN hpw hph nl P ok)
+      (1+nl*(5*nl+4500*(tc.width*tc.height)+5)) := by
+  cases nl with
+  | zero =>
+    exact finish 1 (by simp)
+  | succ k =>
+    obtain ⟨_,coordinateVisits,rfl,geometryBound⟩ := coarser tc k
+    let r := halfN tc k
+    have hr := halfN_le tc k
+    have wt : r.width ≤ tc.width := hr.1
+    have ht : r.height ≤ tc.height := hr.2
+    have step : DWT97.levelLines tc pw hN hpw hph (k+1) P ok =
+        let a := DWT97.rowLines pw hN r.x0 r.x1 r.height (Nat.le_trans wt hpw)
+          (Nat.le_trans ht hph) P ok 0
+        let b := DWT97.colLines pw hN r.width r.y0 r.y1 (Nat.le_trans wt hpw)
+          (Nat.le_trans ht hph) a.1 a.2 0
+        DWT97.levelLines tc pw hN hpw hph k b.1 b.2 := rfl
+    rw [step]
+    dsimp only
+    let a := rowsL pw hN r.x0 r.x1 r.height (Nat.le_trans wt hpw) (Nat.le_trans ht hph) P ok 0
+    rw [← a.erase]
+    let b := colsL pw hN r.width r.y0 r.y1 (Nat.le_trans wt hpw) (Nat.le_trans ht hph)
+      a.value.1 a.value.2 0
+    rw [← b.erase]
+    exact pay (1+coordinateVisits+a.visits+b.visits) (levelsL _ _ _ _ _ wpos hpos _ _ _) (by
+      have hac := axisPriceL (Nat.le_trans wt (Nat.le_mul_of_pos_right _ hpos))
+        (Nat.le_trans ht (Nat.le_mul_of_pos_left _ wpos)) (Nat.mul_le_mul wt ht)
+      have av : a.visits ≤ 1+(r.height-0)*(14+140*r.width) := a.bounded
+      have bv : b.visits ≤ 1+(r.width-0)*(14+140*r.height) := b.bounded
+      have m := Nat.mul_le_mul_left k (show 5*k+4500*(tc.width*tc.height)+5 ≤
+          5*(k+1)+4500*(tc.width*tc.height)+5 by omega)
+      rw [Nat.succ_mul (k)]; omega)
+termination_by nl
+
+private def compactRun97 (p : Plane) (r : Rect) (nl : Nat) :
+    Run (fast true p r nl) (compactBudget (r.width*r.height) nl) := by
+  show Run (DWT97.idwt97Fast p r nl) _
+  unfold DWT97.idwt97Fast
+  split
+  · rename_i hw
+    split
+    · exact finish 2 (by unfold compactBudget; omega)
+    · rename_i hz
+      have hd : p.width*p.height/p.width = p.height := Nat.mul_div_cancel_left _ (by omega)
+      dsimp only
+      let s := levelsL r p.width (by rw [hd]) (by omega) (by rw [hd]; omega)
+        (by change 0 < r.x1 - r.x0; omega) (by change 0 < r.y1 - r.y0; omega) nl ⟨p,rfl⟩ true
+      rw [← s.erase]
+      exact finish (3 + s.visits) (by
+        have bound := s.bounded
+        unfold compactBudget; omega)
+  · exact finish 1 (by unfold compactBudget; omega)
+
+/-- Meter both actual packed entry points, including early failure and checked narrowing. -/
+def compactRun (irrev : Bool) (p : Plane) (r : Rect) (nl : Nat) :
+    Run (fast irrev p r nl) (compactBudget (r.width*r.height) nl) :=
+  match irrev with
+  | false => compactRun53 p r nl
+  | true => compactRun97 p r nl
 
 /-- Erasure, visits and scratch of either packed attempt within an area/level budget.
 The scratch can exceed the full plane area by the column batch factor. -/
