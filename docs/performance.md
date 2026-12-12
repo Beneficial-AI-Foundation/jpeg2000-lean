@@ -125,6 +125,40 @@ across the fresh public processes and driver, including MQ step 57, MQ renormali
 DWT53 lift 22 and magRef column 20. Timing the checked stages separately removes the
 legacy narrow traversal from the public-process profile.
 
+### 2026-12-12 parallel tile and component reconstruction (8.3b)
+
+The compiled decoder now runs `Decode.withTilesPar` and `TileDispatch.tilePar` through
+`@[csimp]` replacements proved equal to the serial definitions. Tier-2 stays serial; up
+to four tiles are read ahead and reconstructed as pure tasks, and up to four
+tile-components of a tile are reconstructed at once. Placement is in tile order.
+`Limits.tier1BatchSize` below four keeps the whole decoder serial.
+
+Method: `Bench/Decode --one FILE R OUT` (public `JPEG2000.decode`, 8-bit interleave and
+file output) in fresh processes under `/usr/bin/time`, pinned with `taskset -c 4-7`.
+Other agents benchmarked on cores 0–3 at the same time (load average 4–8). `base` is the
+decoder at `35b49de` (8.3a's batched Tier-1 included); `new` is this task. `t` is
+`LEAN_NUM_THREADS`. Each cell is the median of three runs (issue19517-8: base one run per
+cell at t=1; new t=4 is the median of four). All outputs were byte-identical across both
+binaries and thread counts.
+
+| Input (tiles × comps, reduce) | base t=1 | base t=4 | new t=1 | new t=4 | new t=4 vs base t=1 | Peak KiB base t=1 → new t=4 |
+|---|---:|---:|---:|---:|---:|---:|
+| issue19517-8.jpx (1 × 4, r1) | 21.49 s | — | 21.37 s | 12.1 s | 1.78× | 1,919,440 → 1,910,224 |
+| zoo1.jp2 (1 × 3, r0) | 3.29 s | 2.74 s | 3.35 s | 2.26 s | 1.46× | 215,856 → 226,720 |
+| Bretagne2.j2k (25 × 3, r0) | 3.05 s | 2.64 s | 2.73 s | 1.27 s | 2.40× | 89,104 → 136,960 |
+| p0_07.j2k (256 × 3, r0) | 3.11 s | 3.17 s | 3.30 s | 1.49 s | 2.09× | 68,800 → 86,432 |
+
+Read-ahead raises peak memory on multi-tile streams by the retained Tier-2 stores and
+centred tiles of the window (Bretagne2 +54%, p0_07 +26%); single-tile peaks stay within
+1–5%. The big case's user time was 20.9–22.4 s at t=4 against 19.4–21.5 s serial.
+
+Some runs reported wall times of 462–1959 s with 19–25 s of user time (base t=4 on the
+big case twice, zoo1 and p0_07 once each, new t=1 on the big case once). During one of
+them `uptime` advanced 5 minutes while the wall clock advanced 77: the VM was paused.
+These runs are excluded. Before trusting a large wall time, compare it with user time and
+with `uptime`. A repeated check found no stall in 15 runs each of base and new at t=4 on
+p0_08 and zoo1 with a 30 s limit.
+
 ### 2026-11-26 reversible decoder optimizations
 
 Each change below was measured independently against `ab81f99` before integration.
