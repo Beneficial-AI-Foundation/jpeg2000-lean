@@ -2045,3 +2045,8 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.Tier1.clearVis_eq_clearBorder
 #print axioms JPEG2000.Tier1.cleanupPass_eq_fused
 #print axioms JPEG2000.Tier1.cleanupPassM_eq_fused
+
+-- Phase 8, 8.2c. Tier-2 body reads and tile placement without quadratic/per-cell copies.
+#print axioms JPEG2000.Tier2.Packet.updateBlock_eq
+#print axioms JPEG2000.Tier2.Packet.readBody_eq_fast
+#print axioms JPEG2000.Assemble.blitRow_eq_fast

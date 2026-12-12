@@ -806,3 +806,53 @@ Only 6 small bands of `zoo1` change decision. Its stage replay predicts no chang
 difference is attributed to contention. Repeated stage runs of `issue19517-8` were discarded:
 realtime advanced 990–1374 s against 2–25 s of `/proc/uptime` (VM pauses). The in-process
 monotonic clocks above did not show those pauses.
+
+### 2026-12-12 Tier-2 body reads and tile placement (8.2c, based on `aa597ec`)
+
+Profile. `issue19517-8.jpx` is one 12608 × 16806 tile, four components, six resolutions,
+one layer, LRCP, 64 × 64 code-blocks and the maximal precinct (2^15): each resolution is a
+single precinct, so one packet carries every code-block of a band (up to ~13,000; 207k in
+all). Tier-2 must parse all 24 packets at any reduction. Callgrind on `bench --native-pass`
+at reduction 2 (`aa597ec`, 149 G instructions): inverse 5/3 lifting and its load/store loops
+~55 %; `Plane.zero` (`pushZeros` + `lean_byte_array_push`) ~10 %; Tier-2 array copies
+(`lean_copy_expand_array`, `lean_del_core`, `dec_ref`) ~12 %; dequantisation's per-cell
+`Plane.get?` ~6 %; Tier-1 the rest. A second run restricted to
+`NativeOutput.writeComponent` split placement into `Assemble.blitRow` 64 % and the G.1
+`MCT.dcShiftClampRev` 36 %.
+
+Causes and changes (both are `@[csimp]` swaps; every statement the proofs use is unchanged):
+
+* `Tier2.Packet.readBody` updated a code-block with `{ bs with blocks := bs.blocks.set … }`
+  while `bs` was still stored in the band array, so every contribution copied the band's whole
+  code-block array — quadratic in the code-blocks of a precinct-band (≈ 2·10^9 element copies
+  on this file). `readBodyFast` takes the band out of the array first (`updateBlock`,
+  `updateBlock_eq`), so the update is in place; `readBody_eq_fast` proves the functions equal.
+* `Assemble.blitRow` placed each cell with four checked byte stores and `Nat` index
+  arithmetic. `blitRowFast` performs one `ByteArray.copySlice` per row when the run lies inside
+  both planes (always, after `blit`'s fit check), in place on the uniquely held output;
+  `blitRow_eq_fast` proves it equal byte for byte (otherwise it falls back to `blitRow`).
+
+Stage replica (`bench --stage-pass FILE 2 serial`, single runs, CPUs 2–3): parse+Tier-2
+1277 → 193 ms; G.1+place 516 → 231 ms.
+
+Public decode, A/B/B/A × 3 (`taskset -c 2,3`, `LEAN_NUM_THREADS=1`, `bench --native-pass FILE
+R serial`, i.e. `decodeCodestream`; runs with wall ≫ CPU time (VM pauses) discarded; medians
+of the remaining runs). Output rasters (`bench --one`) byte-identical at reductions 1 and 2
+(52,978,868 and 211,890,100 bytes).
+
+| Input | base `aa597ec` | 8.2c | change | OpenJPEG 1 thread (CPU s, same pinning) |
+|---|---:|---:|---:|---:|
+| issue19517-8 r2 | 5.55 s (n=6) | 4.20 s (n=5) | −24 % | 0.61 s |
+| issue19517-8 r1 | 17.71 s (n=6) | 15.86 s (n=3) | −10 % | 3.25 s |
+| p0_07 r0 (256 tiles) | 2.82 s | 2.81 s | −0.4 % | |
+| Bretagne2 r0 | 2.60 s | 2.52 s | −3 % | |
+| kodak_2layers_lrcp r0 | 3.04 s | 2.98 s | −2 % | |
+
+Remaining gap on this file (outside 8.2c's files): the inverse 5/3 (now ~60 % of r2);
+`Plane.zero`'s byte-by-byte `pushZeros` fill for every output and tile-component plane
+(~13 % of r2 instructions after this change, `Bytes.lean`); dequantisation reading code-block
+cells through `Plane.get?` (`Quant.lean`); the G.1 map in `MCT.dcShiftClampRev`. Tier-2 is now
+~4 % of r2 (tag-tree walks with `Nat` arithmetic dominate it). Tier-2 still parses the packets
+of discarded resolutions at a reduction; skipping them (LRCP/RLCP with no later packets of
+kept resolutions) would change which malformed streams are rejected and needs a Decisions
+entry.
