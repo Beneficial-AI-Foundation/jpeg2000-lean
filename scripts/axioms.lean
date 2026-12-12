@@ -2027,3 +2027,21 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.Spec.Parallel.compiled_eq_serial
 #print axioms JPEG2000.Spec.Parallel.tile_components_bounded
 #print axioms JPEG2000.Spec.Parallel.tiles_bounded
+
+-- Phase 8, task 8.2d3. VIS bits cleared inside the cleanup pass (JPEG2000/Tier1/Decode.lean, Modes.lean).
+#print axioms JPEG2000.Tier1.visClr_of
+#print axioms JPEG2000.Tier1.and_vis_of_mask
+#print axioms JPEG2000.Tier1.fget_oob
+#print axioms JPEG2000.Tier1.fget_fset_eq
+#print axioms JPEG2000.Tier1.VisOffA.fset
+#print axioms JPEG2000.Tier1.VisOffA.fadd
+#print axioms JPEG2000.Tier1.VisOffA.ext
+#print axioms JPEG2000.Tier1.VisOffA.clr
+#print axioms JPEG2000.Tier1.fadd_vis
+#print axioms JPEG2000.Tier1.own_vis
+#print axioms JPEG2000.Tier1.mask_vis
+#print axioms JPEG2000.Tier1.cleanupPrefix_visOff
+#print axioms JPEG2000.Tier1.scanBlock_visOff
+#print axioms JPEG2000.Tier1.clearVis_eq_clearBorder
+#print axioms JPEG2000.Tier1.cleanupPass_eq_fused
+#print axioms JPEG2000.Tier1.cleanupPassM_eq_fused
