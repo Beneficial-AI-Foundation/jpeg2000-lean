@@ -18,7 +18,11 @@ Design document: Plan.md
 
 ## Current wave
 
-(empty)
+Wave 41 is parked by request. All four workers settled. The 8.3a merge is
+still uncommitted here. M8 and M9 are deferred. Continue M10 in the separate
+`phase-10-safe-pdf` checkout based on `phase-7-equivalence`, with the consumer
+work on safe-pdf branch `integrate-jpx`. The active task breakdown is in that
+integration checkout's ledger.
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -31,7 +35,7 @@ Design document: Plan.md
 | 5 | `phase-5-reconstruction` | `phase-3-tier1` | [#4](https://github.com/Beneficial-AI-Foundation/jpeg2000-lean/pull/4) | ready (2026-11-25) |
 | 6 | `phase-6-jp2-output` | `phase-5-reconstruction` | [#5](https://github.com/Beneficial-AI-Foundation/jpeg2000-lean/pull/5) | ready (2026-11-26) |
 | 7 | `phase-7-equivalence` | `phase-6-jp2-output` | [#6](https://github.com/Beneficial-AI-Foundation/jpeg2000-lean/pull/6) | ready (2026-11-26) |
-| 8 | `phase-8-speed` | `phase-7-equivalence` | — | none |
+| 8 | `phase-8-speed` | `phase-7-equivalence` | [#7](https://github.com/Beneficial-AI-Foundation/jpeg2000-lean/pull/7) | draft |
 | 9 | `phase-9-hardening` | `phase-8-speed` | — | none |
 | 10 | `phase-10-safe-pdf` | `phase-9-hardening` | — | none |
 States: none · draft · awaiting-ci · ready (<date>) · changes-requested · merged · closed.
@@ -289,14 +293,32 @@ Plan.md §7 row 8, §6. Exit: **M8**: the §6 targets met on the benchmark set, 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
 | 8.1 | (landed on `phase-6-jp2-output`) Benchmark harness: `lake exe bench` decoding the benchmark set (manifest role `benchmark`) with `JPEG2000.decode` (and `decodeCodestream`), median of N runs, 1 thread, per-stage timing (Tier-2, Tier-1, dequant, DWT, MCT) vs the 0.6 OpenJPEG baselines; `scripts/bench.sh` writes a Markdown table; results appended to `docs/performance.md` History | 6.2, 0.6 | `Bench/Decode.lean`, `scripts/bench.sh`, `lakefile.lean` (exe), `docs/performance.md` | wt | done (2026-11-25) |
-| 8.1b | Extend the fixed benchmark list with the existing hash-pinned PDF stream issue19517-8 at reduce 1 (53 Mpx of output). Run both decoders at that same reduction and align the stage timings and OpenJPEG baseline with the timed workload. Record single-thread, parallelism and peak-memory measurements for the large case as required by Plan §8.4. | 6.5, 8.1 | `Bench/Decode.lean`, benchmark scripts, `corpus/manifest.json`, `docs/performance.md` | wt | todo |
+| 8.1b | Extend the fixed benchmark list with the existing hash-pinned PDF stream issue19517-8 at reduce 1 (53 Mpx of output). Run both decoders at that same reduction and align the stage timings and OpenJPEG baseline with the timed workload. Record single-thread, parallelism and peak-memory measurements for the large case as required by Plan §8.4. | 6.5, 8.1 | `Bench/Decode.lean`, benchmark scripts, `corpus/manifest.json`, `docs/performance.md` | wt | split (into 8.1b1–8.1b2) |
+| 8.1b1 | Add the hash-pinned issue19517-8 stream at reduction 1, measure the actual native stages and expose matching public/OpenJPEG workloads, output extent, thread counts and peak RSS. Demonstrate matched sizes and reductions on the ordinary and large cases. | 8.1, 6.5 | Bench/Decode.lean, benchmark scripts, manifest, docs/performance.md | wt | done (2026-11-26) |
+| 8.1b2 | Record uncontended serial and parallel timings and peak memory for the fixed 53 Mpx case with both codecs and the same reduction. Include source pixels, output geometry and peak bytes. | 8.1b1, 8.3a, 8.3b | docs/performance.md and ledger | solo | todo |
+| 8.1c | Recover separate Tier-1, dequantisation, inverse DWT and MCT measurements inside the new checked centred-tile stage, including compact/wide retries. Reconcile the stage sum with public native time on a matched workload. | 8.1b1 | Bench/Decode.lean, scripts/bench-decode.py, docs/performance.md | wt | todo |
 | 8.2 | Profile and optimise | — | — | — | split (into 8.2a–8.2c) |
 | 8.2a | (landed on `phase-6-jp2-output`) Tier-1 + MQ allocation-free hot loops: `MQ.Dec.decode` allocates a fresh `Dec` on 4 of 5 paths + a result tuple per decision; Tier-1 pass loops box state — restructure (unboxed loop arguments, in-place updates) keeping C2 (`Spec.MQEquiv.*`), C3 (`c3_plain`, `c3_all*`), Tier1Wire and C9 building; measure with `lake exe bench` before/after | 8.1 | `JPEG2000/MQ.lean`, `JPEG2000/Tier1/*`, `Spec/MQEquiv.lean`, `Spec/Tier1Equiv*`, `Spec/Tier1Wire.lean`, `docs/performance.md` | wt | done (2026-11-25) |
-| 8.2d | Tier-1 buffers: `ByteArray`-backed `UInt32` flags/magnitudes with `USize` indices (boundary: `fget`/`fset` lemmas in `Spec/Tier1Equiv/Basic.lean`), one fused stripe loop without the per-column state record, clear VIS inside the cleanup pass instead of a sweep per bit-plane; keep C3 proofs | 8.2a | `JPEG2000/Tier1/*`, `Spec/Tier1Equiv*` | wt | todo |
-| 8.2b | Inverse DWT: column layout / cache-friendly batches, fewer copies; keep `Spec/DWTPlane*` proofs | 8.1 | `JPEG2000/DWT53.lean`, `JPEG2000/DWT97.lean`, `Spec/DWTPlane*` | wt | todo |
+| 8.2d | Tier-1 buffers: `ByteArray`-backed `UInt32` flags/magnitudes with `USize` indices (boundary: `fget`/`fset` lemmas in `Spec/Tier1Equiv/Basic.lean`), one fused stripe loop without the per-column state record, clear VIS inside the cleanup pass instead of a sweep per bit-plane; keep C3 proofs | 8.2a | `JPEG2000/Tier1/*`, `Spec/Tier1Equiv*` | wt | split (into 8.2d1–8.2d3) |
+| 8.2d1 | Remove the per-column state return in the profiled compact Tier-1 stripe loop. Prove serial scan equivalence on the production path and measure compiled before/after behavior for partial and full stripes. | 8.2a | JPEG2000/Tier1/Decode.lean and Modes.lean, matching Tier1Equiv proofs | wt | doing (2026-11-26) |
+| 8.2d2 | Use byte-backed UInt32 flags and magnitudes with bounded USize indexing on the hot passes. Prove reads and updates preserve C3 and C9 and measure the actual decoder. | 8.2d1 | JPEG2000/Tier1, matching Spec/Tier1Equiv and Spec/Resources | wt | todo |
+| 8.2d3 | Fuse VIS clearing into cleanup with the same pass states, including abbreviated mode and partial stripes, and quantify sweep and allocation savings. | 8.2d2 | JPEG2000/Tier1, matching Spec/Tier1Equiv and Spec/Resources | wt | todo |
+| 8.2b | Inverse DWT: column layout / cache-friendly batches, fewer copies; keep `Spec/DWTPlane*` proofs | 8.1 | `JPEG2000/DWT53.lean`, `JPEG2000/DWT97.lean`, `Spec/DWTPlane*` | wt | split (into 8.2b1–8.2b2) |
+| 8.2b1 | Profile and optimize the checked inverse 5/3 row and batched column layout and copying in native reconstruction, preserving exact overflow, parity, fallback and sample relations. | 8.1 | JPEG2000/DWT53.lean and matching Spec/DWTPlane and Spec/Resources/WaveletCost proofs | wt | done (2026-11-26) |
+| 8.2b2 | Profile and optimize the checked inverse 9/7 row and batched column layout and copying, including native fallback, preserving the C8 and C9 claims. | 8.1 | JPEG2000/DWT97.lean and matching Spec/DWTPlane and Spec/Resources/WaveletCost proofs | wt | todo |
 | 8.2c | Tier-2 and assembly fixed costs (large single-tile images: 10–20× OpenJPEG on issue19517-8 even at reduce 2) | 8.1 | `JPEG2000/Tier2/*`, `JPEG2000/Assemble.lean`, matching `Spec/*` | wt | todo |
-| 8.3 | Parallel code-block / tile decoding with pure `Task`s | 8.1 | `JPEG2000/Parallel.lean` | new | todo |
-| 8.4 | M8 check | 8.1, 8.1b, 8.2a–8.2d, 8.3 | — | solo | todo |
+| 8.3 | Parallel code-block / tile decoding with pure `Task`s | 8.1 | `JPEG2000/Parallel.lean` | new | split (into 8.3a–8.3b) |
+| 8.3a | Batch independent Tier-1 code-block decoding with bounded pure Task.spawn on the public path. Prove order, error and serial result preservation and bound speculative work and temporary allocation. Measure single-tile multicore behavior. | 8.1 | JPEG2000/Parallel.lean, actual block dispatch and matching proofs and tests | wt | doing (2026-11-26) |
+| 8.3b | Add bounded parallel tile/component inverse transforms on the public path, preserving tile order, cumulative packet limits, deterministic first failure and work/storage bounds. Verify enabled and serial results and performance. | 8.3a | JPEG2000/Parallel.lean, production reconstruction and matching proof modules | wt | todo |
+| 8.4 | M8 check | 8.1b2, 8.1c, 8.2a, 8.2d3, 8.2b1, 8.2b2, 8.2c, 8.3b | — | solo | todo |
+The phase 8 base commit `ab81f99` passed both hosted CI runs (45823440639 and 45823448402), including both Linux, macOS and corpus jobs.
+
+Pre-optimization profile (2026-11-26, M7 decoder at `83f96ba`, aarch64, eight available cores). All 15 original benchmark files decoded with `bench --runs 1`. Relative to the stored OpenJPEG single-thread times, decode plus interleaving ranged from 2.92× to 22.70×. The separate stage timer captured only 37% of native decoding on `_00042.j2k`, 41% on `issue208.jp2` and 47% on `kodak_2layers_lrcp.j2c`. Task 8.1b1 now uses aligned public workloads and a separate native stage process. In a separate five-run median on the same checkout, `pacs.ge.j2k` took 74.6 ms and `cthead1.j2k` took 13.5 ms. The compiled profile on these two files sampled MQ decisions and renormalisation, Tier-1 stripe scanning and VIS clearing, and inverse 5/3 lifting. Final target verification uses paired measurements of both codecs on the expanded fixed set.
+
+Wave 41, 8.2b1. The public reversible decoder now threads the packed buffer and overflow flag directly through both inverse 5/3 lifting passes. On three CPU-pinned, interleaved A/B/B/A trials (one warm-up and nine measurements per binary and input), mean-of-median DWT time dropped 20.2% on test_lossless, 21.6% on pacs.ge and 11.5% on cthead1. Decode plus interleave dropped 3.9%, 6.2% and 3.1% respectively. The cthead1 codestream-only result rose from 15.0 to 15.7 ms. All three output buffers matched byte for byte. Separate three-run fixed-set measurements reduced all eight reversible DWT stage times, but public totals varied in both directions under concurrent load. The full M8 target still needs an uncontended measurement.
+
+Wave 41, 8.1b1. The set now includes 16 streams. On the M7 decoder at `ab81f99`, both processes wrote 211,890,048 bytes for 6304 × 8403 × 4 samples at reduction 1. In one timed run after warm-up, Lean took 21,829.48 ms at 1,915,232 KiB peak RSS and OpenJPEG took 3,429.40 ms at 920,736 KiB (6.37×). An earlier timed child was killed under host memory pressure. The successful pair and the error are retained in the benchmark report. The native stage timer currently groups block decoding, dequantisation, checked transforms and MCT in centred-tile time. 8.1c restores their individual timings on the actual checked path.
+
 Exit criterion checked: [ ]
 
 ## Phase 9 — Hardening
