@@ -37,6 +37,7 @@ import Tests.Conformance
 import Tests.JP2
 import Tests.LargeImage
 import Tests.ParallelDecode
+import Tests.Adversarial
 
 /-!
 # Test runner
@@ -93,7 +94,8 @@ def suites : List Suite :=
     { name := "conformance", run := JPEG2000.Tests.Conformance.run },
     { name := "jp2", run := JPEG2000.Tests.JP2.run },
     { name := "large-image", run := JPEG2000.Tests.LargeImage.run },
-    { name := "parallel-decode", run := JPEG2000.Tests.ParallelDecode.run } ]
+    { name := "parallel-decode", run := JPEG2000.Tests.ParallelDecode.run },
+    { name := "adversarial", run := JPEG2000.Tests.Adversarial.run } ]
 
 end JPEG2000.Tests
 
