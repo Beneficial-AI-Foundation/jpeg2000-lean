@@ -1,0 +1,384 @@
+# Adversarial streams (task 9.2)
+
+`Tests/Adversarial.lean` (suite `adversarial` of `lake exe tests`) holds one or more crafted
+inputs for every class of malformed input that has a CVE history in OpenJPEG or JasPer
+(Plan.md §8.7). It is a regression suite for **this** decoder. It checks the second half of
+milestone M9: every CVE-class stream is rejected or bounded.
+
+* **214 streams**, each decoded by `JPEG2000.decode` and rendered by `interleaved8` under
+  `Limits.strict` and under the default limits. The suite asserts the exact outcome: the `Error`
+  constructor, its stage and the check that fired (or the `LimitKind` and its bound), or success
+  with the exact size and channel count. Where a lie must be harmless, the pixels are also
+  compared with those of the honest stream.
+* **Truncation**: every proper prefix of a codestream with 11 kinds of marker segment and two
+  tile-parts, and of a palette JP2 file, is rejected. At each marker or box boundary the
+  constructor is asserted.
+* **Time**: each decode must end within 10 s, a generous bound that catches unbounded work.
+* **Origin**: all streams are built in Lean from the reference encoder and the marker
+  serialisers in `Encode/`. No bytes come from third-party files or published reproducers.
+
+`JPEG2000_ADVERSARIAL_VERBOSE=1 lake exe tests` prints every outcome with its size and time.
+
+## Findings
+
+These inputs are accepted or rejected correctly, but too slowly. The decoder is unchanged by this
+task. Times are single runs on a shared 8-core arm64 machine; CPU times subtract process start-up.
+
+| Id | Input | Measured | Cause |
+|---|---|---|---|
+| A1 | `POC` entries × many components, default limits | CPU: 1.5 s for 2048 components × 32 entries (8.6 KB), 3.0 s for 2048 × 64, 2.9 s for 4096 × 16. Linear in entries, quadratic in `Csiz`: about 3 CPU hours extrapolated for 16384 × 4096 (about 100 KB), and more with several tiles | `Progression.iterationWork` calls `Volume.re`, hence `Layout.maxLevels` (a pass over all components), for every component of every volume. It runs before the `maxPackets` check it feeds, so that limit does not help. Without `POC` one volume remains: 16384 components take about 6 s (wall time, loaded machine) |
+| A2 | Code-blocks with 37 bit-planes and no data | 0.5 s for 256 × 256 (146 bytes), 2.1 s for 512 × 512 (338 bytes). Linear in the area: about 35 minutes extrapolated at `maxImageArea` | More than 31 bit-planes select the wide tier-1 path, about 30 times slower here than 31 planes (16 ms for 256 × 256). `maxCodingPasses` counts passes without weighting them by code-block area |
+| A3 | `cmap` with 16384 palette channels over 1024 × 1024 | 3.7 s and up to 1 GiB before `limitExceeded workSamples` | `Color.mapSource` checks the running total, so 256 channels are built before the 257th fails. The total is known beforehand |
+
+A1 is the one to fix: `maxPocEntries` and `maxComponents` bound it only at hours of work. Computing `maxLevels` once
+per tile removes the quadratic term. Reproducers: the case `POC: 32 volumes over 1024 components`
+with the two counts raised; `passes: 16 full blocks …` with a larger image; the `palette: 16384
+mapped channels …` case as it stands. `Limits.strict` excludes A1 and A3 (4 components) and bounds
+A2 to about 9 s (2²⁰ samples).
+
+## Classes and public CVE examples
+
+Each CVE number below was looked up in the CVE Program's own records
+(`github.com/CVEProject/cvelistV5`) on 2026-12-22, and what is said about it comes from that
+record. Records usually name a function, not the malformed field, so assigning a CVE to a class is
+our reading. The streams represent the class; they were not derived from, or tested against, the
+affected programs. CVEs in encoders, format converters and command-line tools are left out. Where
+no record could be tied to a class, the table says so instead of guessing.
+
+| Class | Public CVE examples | Streams |
+|---|---|---|
+| Huge tile grids, tile index out of range | CVE-2014-8157, CVE-2018-9154 (`jpc_dec_process_sot`); CVE-2019-6988 (excess allocation in `opj_tcd_init_tile`), CVE-2023-39328 (described as similar) | 8 |
+| Zero-sized, tiny and very many precincts | none verified that names precincts; the nearest are the position-iterator faults under *Sub-sampling* and *POC* | 6 |
+| Overflowing code-block sizes, `COC` for a missing component | CVE-2014-9029 (`jpc_dec_cp_setfromcox`); CVE-2020-6851, CVE-2020-8112 (`opj_t1_clbl_decode_processor`) | 9 |
+| Malformed tag trees and packet headers | CVE-2016-1924 (`opj_tgt_reset`); CVE-2017-6852 (`jpc_dec_decodepkt`); CVE-2016-9391 (`jpc_bitstream_getbits`) | 10 |
+| Excess coding passes, tier-1 work | CVE-2023-39329 (resource exhaustion in `opj_t1_decode_cblks`); CVE-2017-5503 (`dec_clnpass`) | 6 |
+| Truncated tile-parts, `Psot`/`TPsot`/`TNsot` lies | CVE-2014-7945 (out-of-bounds read, `j2k.c`, `jp2.c`, `t2.c`; the record does not name the field) | 18 |
+| Progression-order-change loops | CVE-2016-1626 (`opj_pi_update_decode_poc`); CVE-2016-7163 (`opj_pi_create_decode`); CVE-2016-1867, CVE-2016-10251 (`jpc_pi_nextcprl`); CVE-2016-9583 (`jpc_pi_nextpcrl`) | 15 |
+| Image, tile and depth overflow in `SIZ` | CVE-2016-5139, CVE-2016-5158 (`opj_tcd_init_tile`); CVE-2016-5152 (`opj_tcd_get_decoded_tile_size`); CVE-2016-5157 (crafted coordinates); CVE-2016-9387 (`jpc_dec_process_siz`); CVE-2016-10249 (`jpc_dec_tiledecode`) | 17 |
+| Zero, huge and unequal sub-sampling | CVE-2016-8691 (`XRsiz`), CVE-2016-8692 (`YRsiz`); CVE-2016-10506, CVE-2016-9112 (division by zero in `opj_pi_next_*`); CVE-2016-3183, CVE-2021-3575 (sYCC conversion) | 9 |
+| `SIZ` against `ihdr`/`bpcc`/`colr` | CVE-2021-3272 (channels against components, `jp2_decode`); CVE-2014-8137, CVE-2016-1577, CVE-2016-2116 (ICC profile) | 12 |
+| `pclr`, `cmap`, `cdef` indices | CVE-2021-3443 (component references); CVE-2021-3467 (`cdef`); CVE-2018-19541 (`jas_image_depalettize`); CVE-2017-6850 (`jp2_cdef_destroy`) | 21 |
+| Box length overflow, order, count, nesting | CVE-2016-8887, CVE-2016-10250 (clean-up of box data on error); none verified that names a box length | 18 |
+| Packed packet header inconsistencies | CVE-2015-1239 (`j2k_read_ppm_v3`); CVE-2017-13745 (`jpc_ppmstabtostreams`) | 16 |
+| `TLM`/`PLT`/`CRG` and segment-length lies | CVE-2011-4517 (`CRG`); none verified for `TLM` or `PLT` | 16 |
+| Excess levels and layers, step-size count | CVE-2011-4516 (resolution levels in `COD`); CVE-2016-9560 (`jpc_tsfb_getbands2`); CVE-2016-9392, CVE-2016-9399 (`calcstepsizes`) | 16 |
+| Region-of-interest shift extremes | CVE-2017-5504 (`jpc_undo_roi`); CVE-2014-9029 (`jpc_dec_cp_setfromrgn`) | 8 |
+| Input that stops at once | CVE-2025-54874 (`opj_jp2_read_header`, stream too short) | 5 |
+
+## Streams and outcomes
+
+The stage is in parentheses. "Same" means the same outcome as under `Limits.strict`.
+
+### Controls
+
+| Stream | Bytes | `Limits.strict` | Default limits |
+|---|---|---|---|
+| control: grey | 247 | decodes, 16 × 16, 1 ch. | same |
+| control: colour | 695 | decodes, 16 × 16, 3 ch. | same |
+| control: empty packets | 90 | decodes, 16 × 16, 1 ch. | same |
+| control: one block | 84 | decodes, 16 × 16, 1 ch. | same |
+
+### Huge tile grids, tile index out of range
+
+| Stream | Bytes | `Limits.strict` | Default limits |
+|---|---|---|---|
+| tiles: 1024x1024 image, 1x1 tiles | 82 | limit `tiles` (marker) | same |
+| tiles: 2^32-1 square, 1x1 tiles | 82 | limit `imageSide` (marker) | same |
+| tiles: 4096 declared, one present | 82 | limit `tiles` (marker) | decodes, 256 × 256, 1 ch. |
+| tiles: 65025 tiles x 100 components | 379 | limit `components` (marker) | limit `codeBlocks` (marker) |
+| tiles: Isot = number of tiles | 247 | malformed (marker) | same |
+| tiles: Isot = 65535 | 247 | malformed (marker) | same |
+| tiles: 17 tile-parts of one tile | 471 | limit `tilePartsPerTile` (marker) | decodes, 16 × 16, 1 ch. |
+| tiles: first tile outside the image | 247 | malformed (marker) | same |
+
+### Zero-sized, tiny and very many precincts
+
+| Stream | Bytes | `Limits.strict` | Default limits |
+|---|---|---|---|
+| precincts: exponent 0 above resolution 0 | 154 | malformed (marker) | same |
+| precincts: exponent 0 at resolution 0 only | 108 | decodes, 16 × 16, 1 ch. | same |
+| precincts: exponent 0, no decomposition | 338 | decodes, 16 × 16, 1 ch. | same |
+| precincts: 2^20 one-sample precincts | 90 | limit `codeBlocks` (marker) | truncated (tier2) |
+| precincts: 2^24 precincts | 90 | limit `imageArea` (marker) | limit `codeBlocks` (marker) |
+| precincts: array shorter than the levels | 91 | truncated (marker) | same |
+
+### Overflowing code-block sizes, `COC` for a missing component
+
+| Stream | Bytes | `Limits.strict` | Default limits |
+|---|---|---|---|
+| code-blocks: width exponent 11 | 247 | malformed (marker) | same |
+| code-blocks: 1024x1024 | 247 | malformed (marker) | same |
+| code-blocks: exponent bytes 255 | 247 | malformed (marker) | same |
+| code-blocks: 1024x4 (largest width allowed) | 82 | decodes, 2048 × 16, 1 ch. | same |
+| code-blocks: 65536 of 4x4 | 82 | limit `codeBlocks` (marker) | decodes, 1024 × 1024, 1 ch. |
+| code-blocks: COC with an invalid size | 258 | malformed (marker) | same |
+| code-blocks: COC for component Csiz | 258 | malformed (marker) | same |
+| code-blocks: high-throughput style bit | 247 | unsupported (marker) | same |
+| code-blocks: reserved style bit | 247 | malformed (marker) | same |
+
+### Malformed tag trees and packet headers
+
+| Stream | Bytes | `Limits.strict` | Default limits |
+|---|---|---|---|
+| tag tree: zero bit-planes run past Mb | 107 | malformed (tier2) | same |
+| tag tree: ends inside the zero bit-planes | 82 | truncated (tier2) | same |
+| tag tree: three-level tree, runaway root | 107 | malformed (tier2) | same |
+| tag tree: header of 0xFF bytes | 145 | malformed (tier2) | same |
+| tag tree: header ends in a stuffing position | 82 | truncated (tier2) | same |
+| packet: empty tile data | 81 | truncated (tier2) | same |
+| packet: Lblock increment 40 | 87 | malformed (tier2) | same |
+| packet: 35-bit length field | 91 | malformed (tier2) | same |
+| packet: segment length 2^32-1 | 90 | truncated (tier2) | same |
+| packet: segment one byte past the data | 84 | truncated (tier2) | same |
+
+### Excess coding passes, tier-1 work
+
+| Stream | Bytes | `Limits.strict` | Default limits |
+|---|---|---|---|
+| passes: 164 in one block (Mb = 9) | 86 | limit `passesPerCodeBlock` (tier2) | decodes, 16 × 16, 1 ch. |
+| passes: one more than 3K-2 | 84 | decodes, 16 × 16, 1 ch. | same |
+| passes: no coded bit-plane left | 84 | decodes, 16 × 16, 1 ch. | same |
+| passes: 25 passes over a body of 0xFF | 184 | decodes, 16 × 16, 1 ch. | same |
+| passes: 16 full blocks of 109 passes, no data | 146 | decodes, 256 × 256, 1 ch. | same |
+| passes: 4096 blocks of 109 passes | 16466 | limit `codingPasses` (tier2) | decodes, 256 × 256, 1 ch. |
+
+### Truncated tile-parts, `Psot`/`TPsot`/`TNsot` lies
+
+| Stream | Bytes | `Limits.strict` | Default limits |
+|---|---|---|---|
+| Psot: 2^32-1 | 247 | truncated (marker) | same |
+| Psot: 3 bytes past the end | 247 | truncated (marker) | same |
+| Psot: swallows EOC | 247 | truncated (marker) | same |
+| Psot: 4 bytes short | 247 | malformed (marker) | same |
+| Psot: 13 | 247 | malformed (marker) | same |
+| Psot: 12 | 247 | malformed (marker) | same |
+| Psot: 1 | 247 | malformed (marker) | same |
+| Psot: 0 without EOC | 245 | truncated (marker) | same |
+| Psot: 0 with EOC | 247 | decodes, 16 × 16, 1 ch. | same |
+| tile-part: data cut in half, Psot adjusted | 167 | truncated (tier2) | same |
+| tile-part: SOD missing | 85 | truncated (marker) | same |
+| tile-part: Lsot = 11 | 88 | malformed (marker) | same |
+| tile-part: TPsot starts at 1 | 247 | malformed (marker) | same |
+| tile-part: TPsot > TNsot | 247 | malformed (marker) | same |
+| tile-part: TNsot = 3, one present | 247 | malformed (marker) | same |
+| tile-part: repeated TPsot 0 | 421 | malformed (marker) | same |
+| tile-part: COD in the second tile-part | 275 | malformed (marker) | same |
+| tile-part: tile COD with more levels than QCD steps | 261 | malformed (marker) | same |
+
+### Progression-order-change loops
+
+| Stream | Bytes | `Limits.strict` | Default limits |
+|---|---|---|---|
+| POC: resolution end = start | 258 | malformed (marker) | same |
+| POC: resolution end 255 | 258 | malformed (marker) | same |
+| POC: layer end 0 | 258 | malformed (marker) | same |
+| POC: component start past the end | 258 | malformed (marker) | same |
+| POC: component start = Csiz | 258 | malformed (marker) | same |
+| POC: ends far past the stream's | 258 | decodes, 16 × 16, 1 ch. | same |
+| POC: progression order 5 | 258 | malformed (marker) | same |
+| POC: body of 8 bytes | 259 | malformed (marker) | same |
+| POC: empty body | 251 | malformed (marker) | same |
+| POC: the same volume 32 times | 475 | decodes, 16 × 16, 1 ch. | same |
+| POC: the same volume 4096 times | 28923 | limit `pocEntries` (marker) | limit `packets` (tier2) |
+| POC: 4097 entries | 28930 | limit `pocEntries` (marker) | same |
+| POC: 4097 entries over two segments | 28934 | limit `pocEntries` (marker) | same |
+| POC: 32 volumes over 1024 components | 4466 | limit `components` (marker) | decodes, 16 × 16, 1024 ch. |
+| POC: never reaches the last resolution | 258 | decodes, 16 × 16, 1 ch. | same |
+
+### Image, tile and depth overflow in `SIZ`
+
+| Stream | Bytes | `Limits.strict` | Default limits |
+|---|---|---|---|
+| SIZ: zero size | 247 | malformed (marker) | same |
+| SIZ: offset = size | 247 | malformed (marker) | same |
+| SIZ: tile width 0 | 247 | malformed (marker) | same |
+| SIZ: tile height 0 | 247 | malformed (marker) | same |
+| SIZ: tile offset past the image offset | 247 | malformed (marker) | same |
+| SIZ: 65536x65536 (area 2^32) | 82 | limit `imageSide` (marker) | limit `imageArea` (marker) |
+| SIZ: five 8192x8192 components | 98 | limit `components` (marker) | limit `workSamples` (decode) |
+| SIZ: 4096x4096 image from one byte | 82 | limit `imageArea` (marker) | decodes, 4096 × 4096, 1 ch. |
+| SIZ: tile size 2^32-1 | 247 | decodes, 16 × 16, 1 ch. | same |
+| SIZ: coordinates next to 2^32 | 82 | decodes, 16 × 16, 1 ch. | same |
+| SIZ: no component | 244 | malformed (marker) | same |
+| SIZ: Csiz 16385 | 247 | malformed (marker) | same |
+| SIZ: Csiz larger than the segment | 247 | malformed (marker) | same |
+| SIZ: 4096 components | 16462 | limit `components` (marker) | decodes, 16 × 16, 4096 ch. |
+| SIZ: depth 39 | 247 | malformed (marker) | same |
+| SIZ: depth 128, signed | 247 | malformed (marker) | same |
+| SIZ: twice | 290 | malformed (marker) | same |
+
+### Zero, huge and unequal sub-sampling
+
+| Stream | Bytes | `Limits.strict` | Default limits |
+|---|---|---|---|
+| sub-sampling: XRsiz = 0 | 695 | malformed (marker) | same |
+| sub-sampling: YRsiz = 0 | 695 | malformed (marker) | same |
+| sub-sampling: MCT over unequal grids | 695 | malformed (marker) | same |
+| sub-sampling: 255 on every component | 82 | decodes, 16 × 16, 1 ch. | same |
+| sub-sampling: 1 and 255 mixed, position progression | 102 | decodes, 300 × 300, 3 ch. | same |
+| sub-sampling: a component without samples | 82 | unsupported (color) | same |
+| sub-sampling: sYCC 4:2:0, odd size | 175 | decodes, 15 × 13, 3 ch. | same |
+| sub-sampling: sYCC 4:2:0, odd offset | 175 | decodes, 15 × 13, 3 ch. | same |
+| sub-sampling: sYCC 4:2:0, one luma column | 175 | decodes, 1 × 1, 3 ch. | same |
+
+### `SIZ` against `ihdr`/`bpcc`/`colr`
+
+| Stream | Bytes | `Limits.strict` | Default limits |
+|---|---|---|---|
+| JP2: ihdr NC = 1, Csiz = 3 | 780 | decodes, 16 × 16, 3 ch. | same |
+| JP2: ihdr NC = 4, Csiz = 1 | 332 | decodes, 16 × 16, 1 ch. | same |
+| JP2: ihdr NC = 0 | 332 | malformed (box) | same |
+| JP2: ihdr NC = 16385 | 332 | limit `components` (box) | same |
+| JP2: ihdr size 2^32-1 | 332 | decodes, 16 × 16, 1 ch. | same |
+| JP2: ihdr depth 128 | 332 | malformed (box) | same |
+| JP2: bpcc with 2 entries for NC = 3 | 790 | malformed (box) | same |
+| JP2: sRGB with one component | 332 | decodes, 16 × 16, 1 ch. | same |
+| JP2: sYCC with one component | 332 | decodes, 16 × 16, 1 ch. | same |
+| JP2: ICC profile of 4 bytes | 332 | decodes, 16 × 16, 1 ch. | same |
+| JP2: colr of 2 bytes | 327 | malformed (box) | same |
+| JP2: colr without EnumCS | 329 | malformed (box) | same |
+
+### `pclr`, `cmap`, `cdef` indices
+
+| Stream | Bytes | `Limits.strict` | Default limits |
+|---|---|---|---|
+| palette: indices past the last entry | 372 | decodes, 16 × 16, 3 ch. | same |
+| palette: NE = 0 | 366 | malformed (box) | same |
+| palette: NE = 1025 | 1389 | malformed (box) | same |
+| palette: NE = 1024 | 3438 | limit `paletteEntries` (box) | decodes, 16 × 16, 3 ch. |
+| palette: NPC = 0 | 363 | malformed (box) | same |
+| palette: entries missing | 1133 | truncated (box) | same |
+| palette: cmap without pclr | 352 | malformed (box) | same |
+| palette: cmap component 65535 | 364 | malformed (color) | same |
+| palette: cmap column = NPC | 364 | malformed (color) | same |
+| palette: cmap columns repaired | 372 | decodes, 16 × 16, 3 ch. | same |
+| palette: cmap MTYP 2 | 364 | malformed (color) | same |
+| palette: cmap of 5 bytes | 365 | malformed (box) | same |
+| palette: empty cmap | 360 | malformed (color) | same |
+| palette: 16384 mapped channels of 1024x1024 | 65731 | limit `components` (color) | limit `workSamples` (color) |
+| cdef: N = 0 | 790 | malformed (box) | same |
+| cdef: N = 65535, one entry | 796 | truncated (box) | same |
+| cdef: channel 3 of 3 | 808 | malformed (color) | same |
+| cdef: association 4 of 3 | 808 | malformed (color) | same |
+| cdef: a channel defined twice | 808 | malformed (color) | same |
+| cdef: two channels for one colour | 808 | malformed (color) | same |
+| cdef: a colour without a channel | 808 | malformed (color) | same |
+
+### Box length overflow, order, count, nesting
+
+| Stream | Bytes | `Limits.strict` | Default limits |
+|---|---|---|---|
+| boxes: LBox = 7 | 340 | malformed (box) | same |
+| boxes: LBox = 2^32-1 | 340 | truncated (box) | same |
+| boxes: XLBox = 15 | 348 | malformed (box) | same |
+| boxes: XLBox = 2^64-1 | 348 | truncated (box) | same |
+| boxes: ihdr longer than jp2h | 317 | truncated (box) | same |
+| boxes: ihdr of 13 bytes | 316 | malformed (box) | same |
+| boxes: jp2h without ihdr | 310 | malformed (box) | same |
+| boxes: jp2c before jp2h | 332 | malformed (box) | same |
+| boxes: no jp2c | 77 | malformed (box) | same |
+| boxes: jp2h with LBox = 0 swallows jp2c | 332 | malformed (box) | same |
+| boxes: jp2c with LBox = 0 | 332 | decodes, 16 × 16, 1 ch. | same |
+| boxes: jp2c cuts the codestream | 330 | truncated (marker) | same |
+| boxes: jp2c of 0 bytes | 85 | truncated (marker) | same |
+| boxes: 100 free boxes | 1132 | limit `boxes` (box) | decodes, 16 × 16, 1 ch. |
+| boxes: 5000 boxes inside jp2h | 40317 | limit `boxes` (box) | same |
+| boxes: 1000 nested jp2h | 8317 | decodes, 16 × 16, 1 ch. | same |
+| boxes: ftyp missing | 312 | malformed (box) | same |
+| boxes: ftyp of 9 bytes | 329 | malformed (box) | same |
+
+### Packed packet header inconsistencies
+
+| Stream | Bytes | `Limits.strict` | Default limits |
+|---|---|---|---|
+| PPM: control | 99 | decodes, 16 × 16, 1 ch. | same |
+| PPT: control | 95 | decodes, 16 × 16, 1 ch. | same |
+| PPM: Nppm = 2^32-1 | 99 | malformed (marker) | same |
+| PPM: Nppm cut | 94 | malformed (marker) | same |
+| PPM: no data | 92 | malformed (marker) | same |
+| PPM: repeated Zppm | 111 | malformed (marker) | same |
+| PPM: two chunks for one tile-part | 111 | malformed (tier2) | same |
+| PPM: 5000 empty chunks | 20092 | limit `tileParts` (marker) | malformed (tier2) |
+| PPM: headers cut | 98 | truncated (tier2) | same |
+| PPM: headers left over | 100 | malformed (tier2) | same |
+| PPM and PPT together | 107 | malformed (marker) | same |
+| PPT: no data | 92 | malformed (marker) | same |
+| PPT: repeated Zppt | 100 | malformed (marker) | same |
+| PPT: headers cut | 94 | truncated (tier2) | same |
+| PPT: headers left over | 101 | malformed (tier2) | same |
+| PPT: in the main header | 95 | malformed (marker) | same |
+
+### `TLM`/`PLT`/`CRG` and segment-length lies
+
+| Stream | Bytes | `Limits.strict` | Default limits |
+|---|---|---|---|
+| TLM: tile 65535, length 2^32-1 | 259 | decodes, 16 × 16, 1 ch. | same |
+| TLM: length 0 for every tile-part | 453 | decodes, 16 × 16, 1 ch. | same |
+| TLM: ST = 3 | 255 | malformed (marker) | same |
+| TLM: reserved bits | 255 | malformed (marker) | same |
+| TLM: a partial entry | 256 | malformed (marker) | same |
+| TLM: repeated Ztlm | 263 | malformed (marker) | same |
+| PLT: lengths of 2^32-1 | 267 | decodes, 16 × 16, 1 ch. | same |
+| PLT: length 2^32 | 257 | malformed (marker) | same |
+| PLT: unfinished length | 253 | malformed (marker) | same |
+| PLT: more lengths than packets | 60252 | decodes, 16 × 16, 1 ch. | same |
+| CRG: shorter than Csiz pairs | 253 | malformed (marker) | same |
+| segment: length 0 | 251 | malformed (marker) | same |
+| segment: length 1 | 251 | malformed (marker) | same |
+| segment: length 65535 past the end | 251 | truncated (marker) | same |
+| segment: COM without Rcom | 251 | truncated (marker) | same |
+| segment: Part 2 MCT, MCC and MCO | 271 | decodes, 16 × 16, 1 ch. | same |
+
+### Excess levels and layers, step-size count
+
+| Stream | Bytes | `Limits.strict` | Default limits |
+|---|---|---|---|
+| levels: 33 | 214 | malformed (marker) | same |
+| levels: 255 | 247 | malformed (marker) | same |
+| levels: 32 on 16x16 | 210 | limit `decompLevels` (marker) | decodes, 16 × 16, 1 ch. |
+| levels: 32 on 1x1, 9/7 | 210 | limit `decompLevels` (marker) | decodes, 1 × 1, 1 ch. |
+| levels: more than the QCD step sizes | 247 | malformed (marker) | same |
+| levels: derived exponent too small | 88 | malformed (marker) | same |
+| levels: QCD without step sizes | 240 | malformed (marker) | same |
+| levels: quantisation style 31 | 241 | malformed (marker) | same |
+| layers: 0 | 247 | malformed (marker) | same |
+| layers: 65535, all empty | 196692 | limit `layers` (marker) | decodes, 16 × 16, 1 ch. |
+| layers: 65535, data for one | 247 | limit `layers` (marker) | truncated (tier2) |
+| layers: 65535 x 1024 precincts | 90 | limit `layers` (marker) | limit `packets` (marker) |
+| layers: 16 x 16384 precincts | 90 | limit `packets` (marker) | truncated (tier2) |
+| header: no COD | 233 | malformed (marker) | same |
+| header: no QCD | 235 | malformed (marker) | same |
+| header: two CODs | 261 | malformed (marker) | same |
+
+### Region-of-interest shift extremes
+
+| Stream | Bytes | `Limits.strict` | Default limits |
+|---|---|---|---|
+| ROI: shift 0 | 254 | decodes, 16 × 16, 1 ch. | same |
+| ROI: shift 37 on ordinary data | 254 | decodes, 16 × 16, 1 ch. | same |
+| ROI: shift 255 on ordinary data | 254 | decodes, 16 × 16, 1 ch. | same |
+| ROI: shift 255, nothing coded | 97 | decodes, 16 × 16, 1 ch. | same |
+| ROI: shift 255, 255 zero bit-planes | 121 | decodes, 16 × 16, 1 ch. | same |
+| ROI: component Csiz | 254 | malformed (marker) | same |
+| ROI: style 1 | 254 | unsupported (marker) | same |
+| ROI: twice for one component | 261 | malformed (marker) | same |
+
+### Input that stops at once
+
+| Stream | Bytes | `Limits.strict` | Default limits |
+|---|---|---|---|
+| input: empty | 0 | malformed (box) | same |
+| input: SOC only | 2 | malformed (box) | same |
+| input: SOC and SIZ markers only | 4 | truncated (marker) | same |
+| input: 12 zero bytes | 12 | malformed (box) | same |
+| input: larger than strict allows | 4194551 | limit `inputBytes` (box) | decodes, 16 × 16, 1 ch. |
+
+## Behaviour worth knowing
+
+* `ihdr` and `bpcc` are not compared with `SIZ`; `SIZ` governs, as in OpenJPEG. A `bpcc` that
+  disagrees with `ihdr` is malformed.
+* `TLM` and `PLT` contents are never used to locate data, so wrong lengths are harmless.
+* Coding passes beyond `3K − 2` are dropped, not rejected (ledger decision 5.8).
+* Nested superboxes are skipped as opaque bytes, so nesting depth costs nothing and
+  `maxBoxDepth` is not reached by any stream here. No stream reaches `maxPrecincts` or
+  `maxDecodedBytes` either: `maxCodeBlocks` and `maxWorkSamples` stop these inputs first.
