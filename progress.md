@@ -18,7 +18,7 @@ Design document: Plan.md
 
 ## Current wave
 
-Wave 45 (started 2026-12-22, all in worktrees; integration checkout `/home/agent/orca/workspaces/jpeg2000-lean/sablefish`): 8.2f (wt), 8.2g (wt), 9.2 (worktree), 9.7 (worktree).
+Wave 45 (started 2026-12-22, all in worktrees; integration checkout `/home/agent/orca/workspaces/jpeg2000-lean/sablefish`): 8.2f (wt), 8.2g (wt), 9.2 (integrated), 9.7 (worktree).
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -328,10 +328,13 @@ Plan.md §7 row 9, §8.6–8.7. Exit: **M9**: no crash or limit escape in N CPU-
 | 9.1 | (landed on `phase-6-jp2-output`) Fuzz harness: `lake exe fuzz` mutating corpus/T.803/PDF-JPX streams (bit flips, byte insert/delete, length-field mutations, marker splicing) through `JPEG2000.decode` with tight and default `Limits`; records crashes (impossible by construction), timeouts / slow inputs (> N× the unmutated time), limit escapes (allocation beyond Limits via a checked wrapper), and disagreements with `opj_decompress` on inputs both accept; `scripts/fuzz.sh` + a CI smoke run | 6.2 | `Fuzz/`, `scripts/fuzz.sh`, `lakefile.lean` (exe), `.github/workflows/ci.yml` (smoke step) | wt | done (2026-11-25) |
 | 9.6 | BUG (found by 9.1, violates Plan §3 rule 3 "never slows down unboundedly"): ~1/1000 mutated `p0_06.j2k` streams decode `ok` but take 20–121 s (seed 28 ms); one ran > 20 min. Samples land in `Spec.DWT97.memo` / `Int.toNat` / `lean_apply_*` — the exact-Rat 9/7 overflow fallback (`idwt97Spec`) on whole tile-components. Reproducers: `/tmp/claude-1000/t91/{slow1,slow2,slow3,hang0}.bin` (not committable: derived from T.803 files) and regenerable as fuzz seed 100 case 1438 (`setbyte@91=0`), seed 102 case 1872 (`setbyte@85=0`), seed 101 case 1041, seed 101 case 1705, seed 700 case 1135 (`scripts/fuzz.sh`/`lake exe fuzz -- --replay`). Fix: bound the fallback's cost (e.g. Int64/Int128-style fixed point or a fast exact integer path, or refuse with `limitExceeded` beyond a work bound derived from Limits), keep C8/C9 statements | 9.1 | `JPEG2000/DWT97.lean`, `Spec/DWT97.lean`, `Spec/DWTPlane*`, `Spec/Equiv.lean`/`Spec/Decode.lean` if needed | wt | done (2026-12-12: no longer reproduces — the Phase 7 native/wide reconstruction replaced the exact-Rat 9/7 fallback; slow1–3 and hang0 decode in 0.11–0.28 s, and `scripts/fuzz.sh --iters 5000 --seed 100 --limits tight --jobs 4` (20 000 cases incl. the old slow seeds) found 0 slow cases and 0 limit escapes; slowest 843 ms) |
 | 9.7 | Triage the fuzz `--opj` disagreements on reversible components with unchanged dimensions (e.g. seed 700 case 155 `p0_15.j2k setbyte@411=255`, case 256 `jpx_subsampling-12.jpx setbyte@15=198`; minimised copies in the 9.1 worktree findings — regenerate with `scripts/fuzz.sh --seed 700 --opj`): decide per case whether ours or OpenJPEG deviates from T.800 | 9.1 | `docs/fuzz-findings.md` | new | doing (2026-12-22) |
-| 9.2 | Adversarial stream per OpenJPEG/JasPer CVE class | 6.2 | `Tests/adversarial/`, `Tests/Adversarial.lean` | new | doing (2026-12-22) |
+| 9.2 | Adversarial stream per OpenJPEG/JasPer CVE class | 6.2 | `Tests/adversarial/`, `Tests/Adversarial.lean` | new | done (2026-12-22) |
 | 9.3 | Lenient mode + conservativity theorem (lenient = strict on valid streams) | 7.1e | `JPEG2000/Lenient.lean`, `Spec/Lenient.lean` | new | todo |
 | 9.4 | Independent kernel re-check (lean4lean, as safe-pdf) | 7.5 | `scripts/lean4lean-check.sh` | new | todo |
-| 9.5 | M9 check (fuzz campaign) | 9.1–9.4 | — | solo | todo |
+| 9.8 | BUG A1 (found by 9.2, `docs/adversarial.md`; violates Plan §3 rule 3): `Progression.iterationWork` → `Volume.re` recomputes `Layout.maxLevels` (a pass over all components) for every component of every POC volume, before the `maxPackets` check it feeds. 3.0 CPU s for a 9 KB file, about 3 CPU hours extrapolated for a 100 KB file under default limits. Compute `maxLevels` once per tile (also wherever the traversal itself uses it), prove equality with the reference, keep C5/C9/resource statements; raise the scaled `POC: 32 volumes over 1024 components` case | 9.2 | `JPEG2000/Progression.lean`, `JPEG2000/Tier2/Packet.lean`, matching `Spec/*`, `Tests/Adversarial.lean`, `docs/adversarial.md` | wt | todo |
+| 9.9 | BUG A2 (found by 9.2): code-blocks with 37 bit-planes and no data select the wide Tier-1 path (about 30 times slower) and `maxCodingPasses` ignores block area: 2.1 s for a 338-byte 512×512 stream, about 35 min extrapolated at `maxImageArea`. Bound area-weighted work or skip blocks with no codeword bytes cheaply; keep C3/C9 and resource statements | 9.2 | wide Tier-1 modules, `JPEG2000/Limits.lean` if needed, matching `Spec/*`, `Tests/Adversarial.lean`, `docs/adversarial.md` | wt | todo |
+| 9.10 | A3 (found by 9.2, minor): `Color.mapSource` checks a running total, so 256 palette channels are built (3.7 s, about 1 GiB calculated) before `limitExceeded workSamples`; check the known final total first | 9.2 | `JPEG2000/Color.lean`, matching `Spec/*`, `Tests/Adversarial.lean`, `docs/adversarial.md` | wt | todo |
+| 9.5 | M9 check (fuzz campaign) | 9.1–9.4, 9.7–9.10 | — | solo | todo |
 Exit criterion checked: [ ]
 
 ## Phase 10 — safe-pdf integration
@@ -617,6 +620,8 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 * `rw [Array.getElem?_eq_none (by omega)]` fails (omega runs before the array/index are known) — pass `(xs := d) (i := j)`. v4.36 deprecates `if_pos`/`if_neg` and has no `split_ifs` without Mathlib: `repeat' split` then `first | rfl | omega`.
 * callgrind: `callgrind_control -d` mid-run leaves the final part unusable; `--toggle-collect='*Fn*'` attributes one stage cleanly.
 
+* Adversarial tests (9.2): `s.splitOn ""` never matches, so an empty "contains" fragment always fails. `ulimit -v` breaks Lean executables ("failed to create thread") — use `timeout`. Test executables spend about 4 s CPU on start-up; subtract it when timing. `perf` is broken in the sandbox; `gdb -p PID -batch -ex bt` sampling works.
+
 ## Decisions and deviations from the design document
 * 2026-12-12 — Recovered the parked wave 41 (local only, never pushed): commits for 8.1b1, 8.2b1, 8.2d1 and the uncommitted 8.3a merge, plus its ledger. Completed the merge, registered `Spec.Parallel` and 8 unlisted theorems, merged `origin/main` (Phases 0–7, 10 and docs, all merged). Gate green. PR #7 had merged empty, so Phase 8 gets a new PR.
 
@@ -798,3 +803,4 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 * 2026-12-12 — wave 43 (phase 8, PR #11, cont.): 8.3c (adaptive Tier-1 window) integrated; gate: 37 suites (parallel-decode 53 comparisons), hygiene OK, class 1 52/52, jp2 9/9, PDF images 42/42; 8.2d3, 8.2c pending
 * 2026-12-12 — wave 43 (phase 8, PR #11, cont.): 8.2d3 (VIS clear fused into cleanup, −6.9 % Tier-1 instructions) integrated; gate: 37 suites, hygiene OK, class 1 52/52, jp2 9/9, segments/coefficients 32/32; 8.2c pending
 * 2026-12-12 — wave 43 (phase 8, PR #11, end): 8.2c (in-place Tier-2 body reads, slice-copy placement; issue19517-8 −24 % r2) integrated; wave complete (8.2e, 8.3c, 8.2d3, 8.2c done); new tasks 8.2f, 8.2g; gate: 37 suites, hygiene OK, class 1 52/52, jp2 9/9, segments/coefficients 32/32, PDF images 42/42; loop deadline 16:00 UTC had passed — loop ended after this wave
+* 2026-12-22 — wave 45 (phases 8 and 9, PR #11, partial): 9.2 integrated (suite `adversarial`: 214 streams under strict and default limits, every one rejected or bounded); it found 9.8 (POC × components quadratic work), 9.9 (wide Tier-1 on empty blocks) and 9.10 (palette running total). Gate: 38 suites, hygiene OK. 8.2f, 8.2g, 9.7 still running
