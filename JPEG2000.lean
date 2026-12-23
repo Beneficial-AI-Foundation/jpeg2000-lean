@@ -12,11 +12,13 @@ import JPEG2000.Box
 import JPEG2000.Marker
 import JPEG2000.TilePart
 import JPEG2000.MQ
+import JPEG2000.MQKernel
 import JPEG2000.Header
 import JPEG2000.TagTree
 import JPEG2000.Tier2.Geometry
 import JPEG2000.Tier1.Tables
 import JPEG2000.Tier1.Decode
+import JPEG2000.Tier1.Kernel
 import JPEG2000.Tier1.Modes
 import JPEG2000.Tier1.WidePlain
 import JPEG2000.Tier1.WideModes
