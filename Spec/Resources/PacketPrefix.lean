@@ -1,4 +1,5 @@
 import Spec.Resources.PacketSchedule
+import Spec.Resources.HeaderFacts
 import Spec.Equiv
 import Spec.Tier2Equiv.Tile
 
@@ -45,7 +46,8 @@ def attempts (xs : PacketLog) : Nat := xs.countP (fun x => x.2.attempted)
 /-- A computation that retains the log even when its result is an error. -/
 abbrev Measured (log α : Type) := List log × Except Error α
 
-private def prepend {log α : Type} (x : log) (r : Measured log α) : Measured log α :=
+/-- Add one entry in front of the log. -/
+def prepend {log α : Type} (x : log) (r : Measured log α) : Measured log α :=
   (x :: r.1, r.2)
 
 /-- The production callback from the streaming packet loop. -/
@@ -293,9 +295,9 @@ def measureStream (L : Limits) (h : Header) (data : ByteArray) (tp : TileParams)
     afterRun (walk (packetStep L coding base same pb) (schedule g [] (volumes g coding.progression coding.poc))
       (firstState precs buf hs)) fun s => checkStream tp hs (outputTile tp same buf parts spans s)
 
-/-- Erasing packet instrumentation returns the identical tile store or the identical error. -/
-theorem measureStream_erase {L : Limits} {h : Header} {data : ByteArray}
-    (parsed : Header.parse L data = .ok h) (tp : TileParams) (hs : Option HeaderStream) (pb : Nat) :
+/-- `measureStream_erase` for any header with `HeaderFacts`. -/
+theorem measureStream_erase_of {L : Limits} {h : Header} {data : ByteArray}
+    (facts : HeaderFacts L data h) (tp : TileParams) (hs : Option HeaderStream) (pb : Nat) :
     (measureStream L h data tp hs pb).2 = JPEG2000.Tier2.Headers.decodeWithStream L h data tp hs pb := by
   unfold measureStream firstState JPEG2000.Tier2.Headers.decodeWithStream decodeTilePacketsWith
   simp only [before_erase, bind_assoc, pure_bind, afterRun, walk_erase]
@@ -303,15 +305,19 @@ theorem measureStream_erase {L : Limits} {h : Header} {data : ByteArray}
   | error => rfl
   | ok gc =>
     obtain ⟨g, c⟩ := gc
-    have wf := Tier2Equiv.ofHeader_wf (Equiv.parse_dxdy parsed) layout
+    have wf := facts.wf layout
     simp only [bind, Except.bind, forPackets_schedule g wf]
     rfl
 
-/-- Packet bounds include prefixes ending inside a tile and a fully read tile
-rejected for leftover packed-header bytes. The final equality counts new passes
-and packet callbacks from the actual successful reads. -/
-theorem measureStream_bounds {L : Limits} {h : Header} {data : ByteArray}
-    (parsed : Header.parse L data = .ok h) (tp : TileParams) (hs : Option HeaderStream)
+/-- Erasing packet instrumentation returns the identical tile store or the identical error. -/
+theorem measureStream_erase {L : Limits} {h : Header} {data : ByteArray}
+    (parsed : Header.parse L data = .ok h) (tp : TileParams) (hs : Option HeaderStream) (pb : Nat) :
+    (measureStream L h data tp hs pb).2 = JPEG2000.Tier2.Headers.decodeWithStream L h data tp hs pb :=
+  measureStream_erase_of (.of_parse parsed) tp hs pb
+
+/-- `measureStream_bounds` for any header with `HeaderFacts`. -/
+theorem measureStream_bounds_of {L : Limits} {h : Header} {data : ByteArray}
+    (facts : HeaderFacts L data h) (tp : TileParams) (hs : Option HeaderStream)
     (pb : Nat) (budget : pb ≤ L.maxCodingPasses) :
     let r := measureStream L h data tp hs pb
     attempts r.1 ≤ r.1.length ∧ r.1.length ≤ charge (r.1.map Prod.fst) ∧
@@ -339,7 +345,7 @@ theorem measureStream_bounds {L : Limits} {h : Header} {data : ByteArray}
         | ok bufparts =>
           obtain ⟨buf, parts⟩ := bufparts
           dsimp only [afterRun, firstState]
-          have wf := Tier2Equiv.ofHeader_wf (Equiv.parse_dxdy parsed) layout
+          have wf := facts.wf layout
           refine ⟨Nat.le_trans (prefix_charge (walk_prefix ..)) (by rwa [schedule_charge g wf]), ?_⟩
           obtain ⟨bound, eqs⟩ := walk_passes L c base ((hs.map (·.bytes)).isNone) pb
             (schedule g [] (volumes g c.progression c.poc)) (s := { precs, hdr := _, body := _ }) budget
@@ -350,6 +356,18 @@ theorem measureStream_bounds {L : Limits} {h : Header} {data : ByteArray}
           unfold checkStream at ht
           repeat' split at ht
           all_goals cases ht <;> simp only [outputTile] <;> exact ⟨by simpa only [Nat.zero_add] using hp, by simpa only [Nat.zero_add] using hn⟩
+
+/-- Packet bounds include prefixes ending inside a tile and a fully read tile
+rejected for leftover packed-header bytes. The final equality counts new passes
+and packet callbacks from the actual successful reads. -/
+theorem measureStream_bounds {L : Limits} {h : Header} {data : ByteArray}
+    (parsed : Header.parse L data = .ok h) (tp : TileParams) (hs : Option HeaderStream)
+    (pb : Nat) (budget : pb ≤ L.maxCodingPasses) :
+    let r := measureStream L h data tp hs pb
+    attempts r.1 ≤ r.1.length ∧ r.1.length ≤ charge (r.1.map Prod.fst) ∧
+      charge (r.1.map Prod.fst) ≤ L.maxPackets ∧ pb + passSum r.1 ≤ L.maxCodingPasses ∧
+      ∀ t, r.2 = .ok t → t.passes = passSum r.1 ∧ t.packets = attempts r.1 :=
+  measureStream_bounds_of (.of_parse parsed) tp hs pb budget
 
 /-- Each recorded pass contribution comes from a first-occurrence packet in the
 actual layout, after the exact preceding callbacks on the real initial readers
@@ -388,5 +406,84 @@ theorem measureStream_read {L : Limits} {h : Header} {data : ByteArray} {tp : Ti
           obtain ⟨pre, tail, a, b, ids, run, fresh, step, count⟩ := walk_read _ _ _ p n hit
           exact ⟨g, c, precs, base, spans, buf, parts, pre, tail, a, b,
             rfl, init, rfl, ids, run, fresh, step, count⟩
+
+/-! ## Stores of stopped packet loops -/
+
+/-- The packet loop of a tile has reached the state `s`: all checks before the loop passed, and `s`
+follows from the first state by the callbacks of a prefix of the physical schedule. The strict
+decoder uses only the state after the whole schedule. The lenient decoder also keeps the state before
+the first bad packet. -/
+structure Reached (L : Limits) (h : Header) (data : ByteArray) (tp : TileParams)
+    (hs : Option HeaderStream) (pb : Nat) (g : Layout) (c : Coding) (precs : Array PrecState)
+    (base : Array (Array Nat)) (spans : Array (Array (Nat × Nat))) (buf : ByteArray)
+    (parts : List (Nat × Nat × Nat)) (s : LoopState) : Prop where
+  /-- The tile's layout. -/
+  layout : Layout.ofHeader h tp.index = .ok (g, c)
+  /-- The packet budget check. -/
+  quota : L.check JPEG2000.Tier2.Packet.loc .packets (iterationWork g c.progression c.poc) = .ok ()
+  /-- The initial precincts. -/
+  init : initPrecincts L g = .ok (precs, base, spans)
+  /-- The gathered tile data. -/
+  input : tileData data tp.tile = .ok (buf, parts)
+  /-- The packets read. -/
+  run : ∃ pre, pre <+: schedule g [] (volumes g c.progression c.poc) ∧
+    pre.foldlM (dispatch (packetStep L c base (hs.map (·.bytes)).isNone pb)) (firstState precs buf hs) = .ok s
+
+/-- An invariant of the packet step holds in every reached state. -/
+theorem Reached.invariant {L h data tp hs pb g c precs base spans buf parts s}
+    (r : Reached L h data tp hs pb g c precs base spans buf parts s) (P : LoopState → Prop)
+    (step : ∀ a p b, P a → packetStep L c base (hs.map (·.bytes)).isNone pb a p = .ok b → P b)
+    (first : P (firstState precs buf hs)) : P s := by
+  obtain ⟨pre, sub, run⟩ := r.run
+  clear sub
+  generalize firstState precs buf hs = a at first run
+  induction pre generalizing a with
+  | nil => cases run; exact first
+  | cons x xs ih =>
+    rw [List.foldlM_cons] at run
+    obtain ⟨b, hb, run⟩ := bind_ok.1 run
+    refine ih b ?_ run
+    unfold dispatch at hb
+    split at hb
+    · cases hb; exact first
+    · exact step _ _ _ first hb
+
+/-- `out` is the store of a tile whose packet loop finished or stopped: the translated precincts of a
+reached state, with the packets and passes read so far. -/
+def PartialStore (L : Limits) (h : Header) (data : ByteArray) (tp : TileParams)
+    (hs : Option HeaderStream) (pb : Nat) (out : TileCodeBlocks) : Prop :=
+  ∃ g c precs base spans buf parts s, Reached L h data tp hs pb g c precs base spans buf parts s ∧
+    out.packets = s.seq ∧ out.passes = s.passes ∧
+    out.comps = spans.map (fun si => si.map fun (start, n) =>
+      (Array.range n).map fun k => (s.precs.getD (start + k) default).out parts k)
+
+/-- The strict store is the case of a finished loop, also when the packed-header check would still
+reject it. -/
+theorem PartialStore.of_raw {L : Limits} {h : Header} {data : ByteArray} {tp : TileParams}
+    {hs : Option HeaderStream} {pb : Nat} {out : TileCodeBlocks} (facts : HeaderFacts L data h)
+    (ok : decodeTilePacketsWith L h data tp (hs.map (·.bytes)) pb = .ok out) :
+    PartialStore L h data tp hs pb out := by
+  unfold decodeTilePacketsWith at ok
+  obtain ⟨⟨g, c⟩, layout, ok⟩ := bind_ok.1 ok
+  obtain ⟨_, quota, ok⟩ := bind_ok.1 ok
+  obtain ⟨⟨ps, base, spans⟩, init, ok⟩ := bind_ok.1 ok
+  obtain ⟨⟨buf, parts⟩, input, ok⟩ := bind_ok.1 ok
+  obtain ⟨s, run, ok⟩ := bind_ok.1 ok
+  cases ok
+  refine ⟨g, c, ps, base, spans, buf, parts, s, ⟨layout, quota, init, input, _, List.prefix_refl _, ?_⟩,
+    rfl, rfl, rfl⟩
+  rw [← forPackets_schedule g (facts.wf layout)]
+  exact run
+
+/-- `PartialStore.of_raw` after the packed-header check. -/
+theorem PartialStore.of_decoded {L : Limits} {h : Header} {data : ByteArray} {tp : TileParams}
+    {hs : Option HeaderStream} {pb : Nat} {out : TileCodeBlocks} (facts : HeaderFacts L data h)
+    (ok : decodeWithStream L h data tp hs pb = .ok out) : PartialStore L h data tp hs pb out := by
+  refine .of_raw facts ?_
+  unfold decodeWithStream at ok
+  obtain ⟨_, rd, ok⟩ := bind_ok.1 ok
+  cases hs with
+  | none => cases ok; exact rd
+  | some b => dsimp only at ok; split at ok <;> cases ok; exact rd
 
 end JPEG2000.Spec.Resources.PacketTraversal

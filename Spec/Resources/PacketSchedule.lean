@@ -66,20 +66,24 @@ theorem visits_tests_le_charge (ps : List Position) : ps.length + membershipTest
 def dispatch {α : Type} (f : α → PacketId → Except Error α) (a : α) (p : Position) :
     Except Error α := if p.previous.any (·.contains p.packet) then pure a else f a p.packet
 
-private theorem volumes_fold {α : Type} (g : Layout) (wf : g.WF)
-    (f : α → PacketId → Except Error α) (vs prev : List Volume) (a : α) :
-    forVolumes g prev vs f a = (schedule g prev vs).foldlM (dispatch f) a := by
-  induction vs generalizing prev a with
-  | nil => rfl
-  | cons v vs ih =>
-    simp only [forVolumes, schedule, List.foldlM_append, List.foldlM_map,
-      forVolume_eq_spec wf, ih, dispatch]
+/-- A callback in any monad runs over the physical schedule and skips repeated packets. -/
+theorem forPackets_fold {α : Type} {m : Type → Type} [Monad m] [LawfulMonad m] (g : Layout) (wf : g.WF)
+    (o : Marker.Progression) (poc : Array Marker.PocEntry) (f : α → PacketId → m α) (a : α) :
+    forPackets g o poc f a = (schedule g [] (volumes g o poc)).foldlM
+      (fun a p => if p.previous.any (·.contains p.packet) then pure a else f a p.packet) a := by
+  have go (vs prev : List Volume) (a : α) : forVolumes g prev vs f a = (schedule g prev vs).foldlM
+      (fun a p => if p.previous.any (·.contains p.packet) then pure a else f a p.packet) a := by
+    induction vs generalizing prev a with
+    | nil => rfl
+    | cons v vs ih =>
+      simp only [forVolumes, schedule, List.foldlM_append, List.foldlM_map, forVolume_eq_spec wf, ih]
+  exact go _ [] a
 
 /-- Erasure of the physical schedule gives the production packet iterator on both outcomes. -/
 theorem forPackets_schedule {α : Type} (g : Layout) (wf : g.WF) (o : Marker.Progression)
     (poc : Array Marker.PocEntry) (f : α → PacketId → Except Error α) (a : α) :
     forPackets g o poc f a = (schedule g [] (volumes g o poc)).foldlM (dispatch f) a :=
-  volumes_fold g wf f _ [] a
+  forPackets_fold g wf o poc f a
 
 private theorem fold_count {α : Type} (xs : List α) (f : α → Nat) (a : Nat) :
     xs.foldl (fun n x => n + f x) a = a + (xs.map f).sum := by

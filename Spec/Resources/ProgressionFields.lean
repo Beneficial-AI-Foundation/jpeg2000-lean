@@ -273,7 +273,80 @@ private theorem cod_layers {L : Limits} {d : COD} (hd : HeaderWF.SegmentRead L (
   obtain ⟨_,_,h⟩ := bind_ok h
   cases h; exact (Limits.check_eq_ok_iff ..).1 check
 
-private def Bounded (L : Limits) (c : Coding) := c.layers ≤ L.maxLayers ∧ c.poc.size ≤ L.maxPocEntries
+/-- POC entries of a tile-part header. -/
+def partEntryCount (p : TilePartHeader) : Nat := partEntries p
+
+/-- POC entries of a list of tile-parts. -/
+def entryCount (ps : Array TilePartHeader) : Nat := total partEntries ps
+
+/-- One more tile-part adds its entries. -/
+theorem entryCount_push (ps : Array TilePartHeader) (p : TilePartHeader) :
+    entryCount (ps.push p) = entryCount ps + partEntryCount p := by
+  simp [entryCount,partEntryCount,total]
+
+/-- A tile-part header read with the count `start` of earlier entries returns the new count, which
+passed the check. -/
+theorem header_entries {L : Limits} {a z : TPAcc} {c first ppm f r t} (fresh : a.segments = #[])
+    (cap : a.pocEntries ≤ L.maxPocEntries) (ok : headerLoop L c first ppm f a r = .ok (z,t))
+    (p : TilePartHeader) (same : p.segments = z.segments) :
+    a.pocEntries + partEntryCount p = z.pocEntries ∧ z.pocEntries ≤ L.maxPocEntries := by
+  unfold partEntryCount partEntries
+  rw [same]
+  exact tp_loop (start := a.pocEntries) ⟨by rw [fresh]; rfl,cap⟩ ok
+
+/-- The loop state that starts the tile-parts counts the entries of the main header. -/
+theorem main_entries {L : Limits} {r t : Reader} {mh : MainHeader}
+    (hm : parseMainHeader L r = .ok (mh,t)) :
+    mh.poc.foldl (fun a p => a + p.entries.size) 0 ≤ L.maxPocEntries := by
+  simpa [← Array.foldl_toList,fold_count,total] using main_count hm
+
+/-- A coding within the layer limit and the POC limit. -/
+def Bounded (L : Limits) (c : Coding) : Prop := c.layers ≤ L.maxLayers ∧ c.poc.size ≤ L.maxPocEntries
+
+/-- The coding of the main header is `Bounded`. -/
+theorem main_bounded {L : Limits} {r t : Reader} {mh : MainHeader} {d : Coding}
+    (hm : parseMainHeader L r = .ok (mh,t)) (md : mainCoding mh = .ok d) : Bounded L d := by
+  have main := main_count hm
+  have mainLayers := cod_layers ((HeaderWF.parseMainHeader_fields hm).2.cod _ rfl)
+  unfold mainCoding at md
+  repeat' obtain ⟨_,_,md⟩ := bind_ok md
+  cases md
+  exact ⟨mainLayers, by simpa [← Array.foldl_toList,fold_size,total] using main⟩
+
+/-- The merged coding of a tile is `Bounded`, given where its segments come from and the number of
+its POC entries. -/
+theorem tile_bounded {L : Limits} {r t : Reader} {mh : MainHeader} {ov : Overrides} {d c : Coding}
+    {tl : Tile} (hm : parseMainHeader L r = .ok (mh,t)) (hd : Bounded L d)
+    (source : ∀ p ∈ tl.parts, ∀ s ∈ p.segments, HeaderWF.SegmentRead L s)
+    (count : entryCount tl.parts ≤ L.maxPocEntries) (hc : tileCoding mh ov d tl = .ok c) :
+    Bounded L c := by
+  have mainLayers := cod_layers ((HeaderWF.parseMainHeader_fields hm).2.cod _ rfl)
+  have pc : (tileSegs tl).poc.size ≤ L.maxPocEntries := tile_count tl ▸ count
+  have layers : ((tileSegs tl).cod.getD mh.cod).layers.toNat ≤ L.maxLayers := by
+    unfold tileSegs
+    rw [← Array.foldl_toList]
+    let P := fun (s : TileSegs) => (s.cod.getD mh.cod).layers.toNat ≤ L.maxLayers
+    refine HeaderWF.list_foldl_inv P _ _ ?_ _ mainLayers
+    intro p hp acc ha
+    rw [← Array.foldl_toList]
+    refine HeaderWF.list_foldl_inv P _ _ ?_ _ ha
+    intro s hs acc ha
+    have read := source p (Array.mem_def.2 hp) s (Array.mem_def.2 hs)
+    cases s <;> first | exact ha | exact cod_layers read
+  have selected : (if (tileSegs tl).poc.isEmpty then d.poc else (tileSegs tl).poc).size ≤ L.maxPocEntries := by
+    split <;> first | exact hd.2 | exact pc
+  unfold tileCoding at hc
+  dsimp only at hc
+  obtain ⟨_,_,hc⟩ := bind_ok hc
+  split at hc
+  · obtain ⟨_,r, hc⟩ := bind_ok hc
+    obtain ⟨_,_,hc⟩ := bind_ok hc
+    cases hc; cases r; exact ⟨layers,selected⟩
+  · obtain ⟨_,_,hc⟩ := bind_ok hc
+    obtain ⟨_,_,hc⟩ := bind_ok hc
+    obtain ⟨_,r,hc⟩ := bind_ok hc
+    obtain ⟨_,_,hc⟩ := bind_ok hc
+    cases hc; cases r; exact ⟨layers,selected⟩
 
 private theorem codings {L : Limits} {data : ByteArray} {h : Header} (ok : Header.parse L data = .ok h) :
     Bounded L h.defaults ∧ ∀ tp ∈ h.tiles, Bounded L tp.coding := by
@@ -291,52 +364,18 @@ private theorem codings {L : Limits} {data : ByteArray} {h : Header} (ok : Heade
   obtain ⟨tps,hmap,ok⟩ := bind_ok ok
   obtain ⟨_,_,ok⟩ := bind_ok ok
   cases ok
-  have main := main_count hm
-  have mainLayers := cod_layers ((HeaderWF.parseMainHeader_fields hm).2.cod _ rfl)
-  have hd : Bounded L d := by
-    unfold mainCoding at md
-    repeat' obtain ⟨_,_,md⟩ := bind_ok md
-    cases md
-    exact ⟨mainLayers, by simpa [← Array.foldl_toList,fold_size,total] using main⟩
+  have hd := main_bounded hm md
   refine ⟨hd, Tier2WF.arrayMapM_mem _ _ _ ?_ _ hmap⟩
   intro t mem tp ht
   obtain ⟨c,hc,ht⟩ := bind_ok ht
   cases ht
-  have tile := parts_count main tileReads t mem
-  have pc : (tileSegs t).poc.size ≤ L.maxPocEntries := tile_count t ▸ tile
-  have source := HeaderWF.parseTileParts_fields tileReads t mem
-  have layers : ((tileSegs t).cod.getD mh.cod).layers.toNat ≤ L.maxLayers := by
-    unfold tileSegs
-    rw [← Array.foldl_toList]
-    let P := fun (s : TileSegs) => (s.cod.getD mh.cod).layers.toNat ≤ L.maxLayers
-    refine HeaderWF.list_foldl_inv P _ _ ?_ _ mainLayers
-    intro p hp acc ha
-    rw [← Array.foldl_toList]
-    refine HeaderWF.list_foldl_inv P _ _ ?_ _ ha
-    intro s hs acc ha
-    have read := source p (Array.mem_def.2 hp) s (Array.mem_def.2 hs)
-    cases s <;> first | exact ha | exact cod_layers read
-  have selected : (if (tileSegs t).poc.isEmpty then d.poc else (tileSegs t).poc).size ≤ L.maxPocEntries := by
-    split <;> first | exact hd.2 | exact pc
-  unfold tileCoding at hc
-  dsimp only at hc
-  obtain ⟨_,_,hc⟩ := bind_ok hc
-  split at hc
-  · obtain ⟨_,r, hc⟩ := bind_ok hc
-    obtain ⟨_,_,hc⟩ := bind_ok hc
-    cases hc; cases r; exact ⟨layers,selected⟩
-  · obtain ⟨_,_,hc⟩ := bind_ok hc
-    obtain ⟨_,_,hc⟩ := bind_ok hc
-    obtain ⟨_,r,hc⟩ := bind_ok hc
-    obtain ⟨_,_,hc⟩ := bind_ok hc
-    cases hc; cases r; exact ⟨layers,selected⟩
+  exact tile_bounded hm hd (HeaderWF.parseTileParts_fields tileReads t mem)
+    (parts_count (main_count hm) tileReads t mem) hc
 
-/-- Effective layout layers and POC table size at the actual parsed tile, including
-the default coding selected for an uncovered tile index. -/
-theorem parsed_limits {L : Limits} {data : ByteArray} {h : Header} {t g c}
-    (parsed : Header.parse L data = .ok h) (layout : Layout.ofHeader h t = .ok (g,c)) :
+/-- The coding selected for a tile bounds its layout, for any header. -/
+theorem layout_limits {L : Limits} {h : Header} {t g c} (defaults : Bounded L h.defaults)
+    (tiles : ∀ tp ∈ h.tiles, Bounded L tp.coding) (layout : Layout.ofHeader h t = .ok (g,c)) :
     g.layers ≤ L.maxLayers ∧ c.poc.size ≤ L.maxPocEntries := by
-  have ⟨defaults,tiles⟩ := codings parsed
   unfold Layout.ofHeader at layout
   dsimp only at layout
   split at layout <;> try contradiction
@@ -345,5 +384,12 @@ theorem parsed_limits {L : Limits} {data : ByteArray} {h : Header} {t g c}
   split
   · exact tiles _ (Array.mem_of_find?_eq_some (by assumption))
   · exact defaults
+
+/-- Effective layout layers and POC table size at the actual parsed tile, including
+the default coding selected for an uncovered tile index. -/
+theorem parsed_limits {L : Limits} {data : ByteArray} {h : Header} {t g c}
+    (parsed : Header.parse L data = .ok h) (layout : Layout.ofHeader h t = .ok (g,c)) :
+    g.layers ≤ L.maxLayers ∧ c.poc.size ≤ L.maxPocEntries := by
+  exact layout_limits (codings parsed).1 (codings parsed).2 layout
 
 end JPEG2000.Spec.Resources.ProgressionFields

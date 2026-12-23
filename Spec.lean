@@ -19,6 +19,10 @@ import Spec.Lenient
 import Spec.LenientLocal
 import Spec.LenientWork
 import Spec.LenientImage
+import Spec.LenientHeader
+import Spec.LenientTileWork
+import Spec.LenientReads
+import Spec.LenientStages
 import Spec.Equiv
 import Spec.Tier2
 import Spec.Tier2Equiv.Bits
@@ -136,6 +140,8 @@ import Spec.Resources.WaveletCost.Wide
 import Spec.Resources.WaveletCost
 import Spec.Resources.HeaderSort
 import Spec.Resources.HeaderWork
+import Spec.Resources.CodingBounds
+import Spec.Resources.HeaderFacts
 import Spec.Resources.HeaderPayload
 import Spec.Resources.NativeCost
 import Spec.Resources.DiagnosticCost

@@ -144,15 +144,23 @@ def bodyCharge (rows : List SegmentHistory.BodyEvent) :=
 def bodyLimit (L : Limits) := L.maxPackets*(3*L.maxCodeBlocks) +
   L.maxPackets*(3*L.maxCodeBlocks*L.maxPassesPerCodeBlock)
 
+/-- Body updates and piece skips of one tile fit `bodyLimit`, for any header with
+`HeaderFacts`. -/
+theorem body_le_of {L : Limits} {h : Header} {data : ByteArray}
+    (facts : HeaderFacts L data h) (tp : TileParams) (hs : Option HeaderStream)
+    (pb : Nat) (prior : pb ≤ L.maxCodingPasses) :
+    bodyCharge (SegmentHistory.bodyHistory L h data tp hs pb) ≤ bodyLimit L := by
+  have ⟨calls,updates,pieces⟩ := (SegmentHistory.packet_prefix_counts_of facts tp hs pb prior).2.2
+    (SegmentHistory.bodyHistory L h data tp hs pb) ⟨[],by simp⟩
+  exact Nat.add_le_add (Nat.le_trans updates (Nat.mul_le_mul_right _ calls))
+    (Nat.le_trans pieces (Nat.mul_le_mul_right _ calls))
+
 /-- Body updates and piece skips of one tile fit `bodyLimit`. -/
 theorem body_le {L : Limits} {h : Header} {data : ByteArray}
     (hp : Header.parse L data = .ok h) (tp : TileParams) (hs : Option HeaderStream)
     (pb : Nat) (prior : pb ≤ L.maxCodingPasses) :
-    bodyCharge (SegmentHistory.bodyHistory L h data tp hs pb) ≤ bodyLimit L := by
-  have ⟨calls,updates,pieces⟩ := (SegmentHistory.packet_prefix_counts hp tp hs pb prior).2.2
-    (SegmentHistory.bodyHistory L h data tp hs pb) ⟨[],by simp⟩
-  exact Nat.add_le_add (Nat.le_trans updates (Nat.mul_le_mul_right _ calls))
-    (Nat.le_trans pieces (Nat.mul_le_mul_right _ calls))
+    bodyCharge (SegmentHistory.bodyHistory L h data tp hs pb) ≤ bodyLimit L :=
+  body_le_of (.of_parse hp) tp hs pb prior
 
 private def preflightLimit (L : Limits) := 1+2*L.maxPocEntries+3*L.maxComponents +
   (L.maxPocEntries+1)*(4+L.maxComponents*(3+3*L.maxComponents+2*(L.maxDecompLevels+1)))

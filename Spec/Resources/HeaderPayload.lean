@@ -1578,13 +1578,13 @@ def selectionBudget (L : Limits) (bytes : Nat) :=
   let k := L.maxTilePartsPerTile*(L.maxTileParts*bytes) + L.maxTilePartsPerTile*(bytes+1)
   L.maxTilePartsPerTile*(2+k) + gatherBudget k bytes
 
-/-- Cost of headerStreamAt on any parsed tile, including missing ranks, missing
+/-- Cost of headerStreamAt on any tile of a header with `HeaderFacts`, including missing ranks, missing
 chunks, a bad range in the middle of the gather and inline headers. -/
-def selectPayload {L : Limits} {h : Header} {d : ByteArray} {tp : TileParams}
-    (parsed : Header.parse L d = .ok h) (member : tp ∈ h.tiles) (ranks : Array Nat) :
+def selectPayloadOf {L : Limits} {h : Header} {d : ByteArray} {tp : TileParams}
+    (facts : HeaderFacts L d h) (member : tp ∈ h.tiles) (ranks : Array Nat) :
     Account (headerStreamAt h d tp ranks) (selectionBudget L d.size) := by
-  obtain ⟨parts,ppt,_⟩ := HeaderWork.parse_tile_storage parsed tp member
-  have widths := (HeaderWork.parse_ppm parsed).2.2
+  obtain ⟨parts,ppt,_⟩ := facts.storage tp member
+  have widths := facts.ppm.2.2
   let w := L.maxTileParts*d.size
   let k := L.maxTilePartsPerTile*w+L.maxTilePartsPerTile*(d.size+1)
   have cw : ∀ x ∈ h.ppm.chunks, x.size ≤ w := fun x hx =>
@@ -1634,6 +1634,12 @@ def selectPayload {L : Limits} {h : Header} {d : ByteArray} {tp : TileParams}
     · apply before; apply widen (gatherPayload _ _ _ k (by dsimp [k]; omega))
       exact Nat.le_add_left ..
     · exact free _ _
+
+/-- `selectPayloadOf` at a header of the strict parser. -/
+def selectPayload {L : Limits} {h : Header} {d : ByteArray} {tp : TileParams}
+    (parsed : Header.parse L d = .ok h) (member : tp ∈ h.tiles) (ranks : Array Nat) :
+    Account (headerStreamAt h d tp ranks) (selectionBudget L d.size) :=
+  selectPayloadOf (.of_parse parsed) member ranks
 
 private theorem row_shape (a : Array (Array Nat)) (j k v : Nat) :
     (a.modify j (·.setIfInBounds k v)).map Array.size = a.map Array.size := by

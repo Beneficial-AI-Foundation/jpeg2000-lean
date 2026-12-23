@@ -934,7 +934,7 @@ private theorem for_mem {α β : Type} (P : β → Prop) (f : α → β → Exce
     | yield => exact ih (fun a ha => each a (by simp [ha])) _ _ h ok
 
 private theorem initial_valid {L : Limits} {h : Header} {data : ByteArray} {t g c ps base spans}
-    (parsed : Header.parse L data = .ok h) (layout : Layout.ofHeader h t = .ok (g,c))
+    (facts : HeaderFacts L data h) (layout : Layout.ofHeader h t = .ok (g,c))
     (init : initPrecincts L g = .ok (ps,base,spans)) : ∀ st ∈ ps, valid L st := by
   unfold initPrecincts at init
   simp only [Std.Legacy.Range.forIn_eq_forIn_range'] at init
@@ -944,7 +944,7 @@ private theorem initial_valid {L : Limits} {h : Header} {data : ByteArray} {t g 
     ∀ st ∈ s.1, valid L st) _ _ ?_ _ _ (by simp) loop
   intro i mem b r hb hr
   have hi : i < g.numComps := by simpa [Std.Legacy.Range.size] using mem
-  have bounds := (WideHeaderBounds.parsed_component_bounds parsed layout ⟨i,hi⟩ 0).1
+  have bounds := (facts.params layout ⟨i,hi⟩ 0).1
   obtain ⟨s2,loop2,hr⟩ := ok_bind.mp hr
   cases hr
   refine Tier2Equiv.forIn_inv (fun (s : Array PrecState × Nat × Array Nat × Array (Nat × Nat)) =>
@@ -1272,10 +1272,10 @@ theorem stream_attempt {L : Limits} {h : Header} {data : ByteArray} {tp : TilePa
           have charged := visits_tests_le_charge sched
           rw [show charge sched = iterationWork g c.progression c.poc from schedule_charge g wf ..] at charged
           have hl : p.packet.layer ≤ L.maxPackets := by change p.packet.layer ≤ sched.length at ly; omega
-          have hv := prefix_valid L _ _ _ _ pre _ (initial_valid parsed layout init) run
+          have hv := prefix_valid L _ _ _ _ pre _ (initial_valid (.of_parse parsed) layout init) run
           have initial : tileRecords (firstState ps buf hs) ≤ (firstState ps buf hs).seq * recordGrowth L := by
             rw [initial_records init]; exact Nat.zero_le _
-          obtain ⟨records,count⟩ := prefix_records L _ _ _ _ pre _ (initial_valid parsed layout init) initial run
+          obtain ⟨records,count⟩ := prefix_records L _ _ _ _ pre _ (initial_valid (.of_parse parsed) layout init) initial run
           have beforeCap : t.seq < L.maxPackets := by
             change t.seq ≤ 0+pre.length at count
             change sched.length + _ ≤ _ at charged
@@ -1740,6 +1740,34 @@ theorem partial_body_store {L : Limits} {s : LoopState} {j st}
   · cases header; exact Nat.zero_le _
   · exact Nat.le_trans (headers_post geom header).2 blockCap
 
+/-- Shape, retained records and packet count of any reached state of a tile's packet loop. -/
+theorem reached_iteration {L : Limits} {h : Header} {data : ByteArray} {tp : TileParams}
+    {hs : Option HeaderStream} {pb g c ps base spans buf parts s} (facts : HeaderFacts L data h)
+    (r : Reached L h data tp hs pb g c ps base spans buf parts s) :
+    StatesValid L s ∧ tileRecords s ≤ s.seq * recordGrowth L ∧ s.seq ≤ L.maxPackets := by
+  obtain ⟨pre,sub,run⟩ := r.run
+  have init := r.init
+  have initial : tileRecords (firstState ps buf hs) ≤ (firstState ps buf hs).seq * recordGrowth L := by
+    rw [initial_records init]; exact Nat.zero_le _
+  have valid : StatesValid L (firstState ps buf hs) := initial_valid facts r.layout init
+  obtain ⟨records,count⟩ := prefix_records L _ _ _ _ _ _ valid initial run
+  have charged := visits_tests_le_charge (schedule g [] (volumes g c.progression c.poc))
+  rw [schedule_charge g (facts.wf r.layout)] at charged
+  have allowed := (Limits.check_eq_ok_iff ..).1 r.quota
+  change iterationWork g c.progression c.poc ≤ L.maxPackets at allowed
+  change s.seq ≤ 0+pre.length at count
+  have := sub.length_le
+  exact ⟨prefix_valid L _ _ _ _ _ _ valid run, records, by omega⟩
+
+/-- The retained history of a stopped packet loop. -/
+theorem reached_store {L : Limits} {h : Header} {data : ByteArray} {tp : TileParams}
+    {hs : Option HeaderStream} {pb : Nat} {out : TileCodeBlocks} (facts : HeaderFacts L data h)
+    (kept : PartialStore L h data tp hs pb out) : CompletedStore L tp out := by
+  obtain ⟨g,c,ps,base,spans,buf,parts,s,r,seq,_,comps⟩ := kept
+  obtain ⟨_,records,count⟩ := reached_iteration facts r
+  exact ⟨s,parts,spans,((HeaderWork.tileData_copy_charge data tp.tile).2.2 buf parts r.input).2,
+    seq.symm,count,records,comps⟩
+
 /-- The final iterator state before range translation, including a tile whose
 packed-header consumption check subsequently fails. -/
 theorem completed_iteration {L : Limits} {h : Header} {data : ByteArray} {t g c ps base spans}
@@ -1754,13 +1782,13 @@ theorem completed_iteration {L : Limits} {h : Header} {data : ByteArray} {t g c 
   rw [forPackets_schedule g wf] at run
   have initial : tileRecords (firstState ps buf hs) ≤ (firstState ps buf hs).seq * recordGrowth L := by
     rw [initial_records init]; exact Nat.zero_le _
-  obtain ⟨records,count⟩ := prefix_records L _ _ _ _ _ _ (initial_valid parsed layout init) initial run
+  obtain ⟨records,count⟩ := prefix_records L _ _ _ _ _ _ (initial_valid (.of_parse parsed) layout init) initial run
   have charged := visits_tests_le_charge (schedule g [] (volumes g c.progression c.poc))
   rw [schedule_charge g wf] at charged
   have allowed := (Limits.check_eq_ok_iff ..).1 quota
   change iterationWork g c.progression c.poc ≤ L.maxPackets at allowed
   change s.seq ≤ 0+(schedule g [] (volumes g c.progression c.poc)).length at count
-  exact ⟨prefix_valid L _ _ _ _ _ _ (initial_valid parsed layout init) run, records, by omega⟩
+  exact ⟨prefix_valid L _ _ _ _ _ _ (initial_valid (.of_parse parsed) layout init) run, records, by omega⟩
 
 private theorem raw_completed {L : Limits} {h : Header} {data : ByteArray} {tp : TileParams}
     {hs : Option HeaderStream} {pb : Nat} {out : TileCodeBlocks}

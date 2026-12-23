@@ -229,7 +229,7 @@ private theorem init_within (M : Nat) {L : Limits} {p : Header.CompParams} {r : 
   exact Nat.zero_le _
 
 /-- All fresh precincts of a tile have no passes. -/
-private theorem initPrecincts_within (M : Nat) {L : Limits} {g : Progression.Layout} {x}
+theorem initPrecincts_within (M : Nat) {L : Limits} {g : Progression.Layout} {x}
     (h : initPrecincts L g = .ok x) : ∀ st ∈ x.1, PrecWithin M st := by
   unfold initPrecincts at h
   simp only [Std.Legacy.Range.forIn_eq_forIn_range', bind_ok'] at h
@@ -288,6 +288,27 @@ private theorem out_within {M : Nat} {st : PrecState} (hs : PrecWithin M st) (pa
   obtain ⟨c, hc, rfl⟩ := hcb
   exact hs bs hbs c hc
 
+/-- The store of precincts within the bound is within it. -/
+theorem store_within {M : Nat} {precs : Array PrecState} {t : TileCodeBlocks}
+    {spans : Array (Array (Nat × Nat))} {parts : List (Nat × Nat × Nat)}
+    (hinv : ∀ st ∈ precs, PrecWithin M st)
+    (comps : t.comps = spans.map (fun si => si.map fun (start, n) =>
+      (Array.range n).map fun k => (precs.getD (start + k) default).out parts k)) :
+    ∀ b ∈ t.blocks, b.block.numPasses ≤ M := by
+  intro b hb
+  simp only [TileCodeBlocks.blocks, comps, List.mem_flatMap, List.mem_map, Array.mem_toList_iff] at hb
+  obtain ⟨⟨rs, i⟩, hi, ⟨ps, r⟩, hr, p, hp, ⟨bo, bi⟩, hbo, cb, hcb, rfl⟩ := hb
+  have hi := zi_mem hi
+  have hr := zi_mem hr
+  have hbo := zi_mem hbo
+  simp only [Array.mem_toList_iff, Array.mem_map] at hi hr hbo hp hcb
+  obtain ⟨si, -, rfl⟩ := hi
+  simp only [Array.mem_map] at hr
+  obtain ⟨⟨start, n⟩, -, rfl⟩ := hr
+  simp only [Array.mem_map] at hp
+  obtain ⟨k, -, rfl⟩ := hp
+  exact out_within (getD_within hinv _) parts k bo hbo cb hcb
+
 /-- **S3, passes per code-block (task 4.8)**: every code-block of a tile Tier-2 returns holds
 at most `Limits.maxPassesPerCodeBlock` coding passes. -/
 theorem decodeTilePacketsWith_blockPasses {L : Limits} {h : Header.Header} {data : ByteArray}
@@ -302,19 +323,7 @@ theorem decodeTilePacketsWith_blockPasses {L : Limits} {h : Header.Header} {data
   have hinv := Resources.forPackets_inv (P := fun s : LoopState =>
     ∀ st ∈ s.precs, PrecWithin L.maxPassesPerCodeBlock st) ?_ _ _ _ _ _
     (initPrecincts_within _ hinit) hst
-  · intro b hb
-    simp only [TileCodeBlocks.blocks, List.mem_flatMap, List.mem_map, Array.mem_toList_iff] at hb
-    obtain ⟨⟨rs, i⟩, hi, ⟨ps, r⟩, hr, p, hp, ⟨bo, bi⟩, hbo, cb, hcb, rfl⟩ := hb
-    have hi := zi_mem hi
-    have hr := zi_mem hr
-    have hbo := zi_mem hbo
-    simp only [Array.mem_toList_iff, Array.mem_map] at hi hr hbo hp hcb
-    obtain ⟨si, -, rfl⟩ := hi
-    simp only [Array.mem_map] at hr
-    obtain ⟨⟨start, n⟩, -, rfl⟩ := hr
-    simp only [Array.mem_map] at hp
-    obtain ⟨k, -, rfl⟩ := hp
-    exact out_within (getD_within hinv _) parts k bo hbo cb hcb
+  · exact store_within hinv rfl
   · intro b p b' hb hp
     simp only at hp
     split at hp

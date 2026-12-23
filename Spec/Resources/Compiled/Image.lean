@@ -214,7 +214,8 @@ def passShare (L : Limits) (n : Nat) : Component.Stage → Nat
   | .tier1 => 264028
   | _ => 0
 
-private theorem limit_split (L : Limits) (n nc A N : Nat) (hn : nc ≤ L.maxComponents)
+/-- `tileLimit` at the counts of a tile, split into a part per tile and a part per coding pass. -/
+theorem limit_split (L : Limits) (n nc A N : Nat) (hn : nc ≤ L.maxComponents)
     (ha : A ≤ L.maxWorkSamples) (s : Component.Stage) :
     Component.tileLimit L n nc A ⟨L.maxPrecincts, L.maxCodeBlocks, N, N * L.maxTilePartsPerTile⟩ s ≤
       tileShare L n s + passShare L n s * N := by
@@ -298,14 +299,15 @@ def storeTile (L : Limits) (h : Header) (data : ByteArray) (tp : TileParams)
           | .error _ => 0
           | .ok s => SegmentHistory.translationCharge s parts spans
 
-private theorem progressionTile_le {L : Limits} {h : Header} {data : ByteArray}
-    (parsed : Header.parse L data = .ok h) (tp : TileParams) (hs : Option HeaderStream) (pb : Nat) :
+/-- Packet iteration of one tile, for any header with `HeaderFacts`. -/
+theorem progressionTile_le_of {L : Limits} {h : Header} {data : ByteArray}
+    (facts : HeaderFacts L data h) (tp : TileParams) (hs : Option HeaderStream) (pb : Nat) :
     progressionTile L h data tp hs pb ≤ PacketIndex.indexLimit L + PacketIndex.traversalLimit L := by
   unfold progressionTile
   split
   · exact Nat.zero_le _
   rename_i g c layout
-  obtain ⟨⟨_, index⟩, _, run⟩ := PacketIndex.packet_stage parsed layout
+  obtain ⟨⟨_, index⟩, _, run⟩ := PacketIndex.packet_stage_of facts layout
   refine Nat.add_le_add index ?_
   split
   · exact Nat.zero_le _
@@ -351,7 +353,8 @@ def present (h : Header) (data : ByteArray) (idx : Array (Array Nat)) (v : TileV
     | .error _ => 0
     | .ok hs => f tp hs
 
-private theorem present_le {h : Header} {data : ByteArray} {idx : Array (Array Nat)} {v : TileVisit}
+/-- `present` keeps a bound of its price. -/
+theorem present_le {h : Header} {data : ByteArray} {idx : Array (Array Nat)} {v : TileVisit}
     {f : TileParams → Option HeaderStream → Nat} {cap : Nat} (le : ∀ tp ∈ h.tiles, ∀ hs, f tp hs ≤ cap) :
     present h data idx v f ≤ cap := by
   unfold present
@@ -457,7 +460,7 @@ theorem stage_work (L : Limits) (data : ByteArray) (red : Nat) (s : Stage) :
   case progression =>
     dsimp only [spend, limit]
     exact onVisits_flat _ _ fun h parsed idx v _ =>
-      present_le fun tp _ hs => progressionTile_le parsed tp hs _
+      present_le fun tp _ hs => progressionTile_le_of (.of_parse parsed) tp hs _
   case packets =>
     dsimp only [spend, limit]
     exact onVisits_flat _ _ fun h parsed idx v within => packetVisit_le parsed within

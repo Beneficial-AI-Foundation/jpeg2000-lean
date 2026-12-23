@@ -13,9 +13,10 @@ The strict budgets hold for the data that lenient decoding keeps:
 * `lenient_work`: the tiles of an image are at most `maxTiles`, each within the packet quota,
   and their coding passes together are at most `maxCodingPasses`.
 
-These are statements about decodes that give an image. The step meters of `Spec/Resources`
-(packet traversal, Tier-1 calls, native reconstruction) assume a header from the strict
-`Header.parse`, so they do not apply to a header from which damage was removed.
+These are statements about decodes that give an image. For the bounds on every input, errors
+included, see `Spec/LenientHeader.lean` (the header facts that the step meters of `Spec/Resources`
+use), `Spec/LenientReads.lean` (tiles, packets and passes) and `Spec/LenientStages.lean` (work of
+the stages up to the inverse wavelet transform).
 -/
 
 namespace JPEG2000.Spec.Lenient

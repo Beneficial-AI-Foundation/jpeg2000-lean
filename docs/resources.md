@@ -901,6 +901,33 @@ construction work and cumulative temporary storage by
 in the `DiagnosticNative` namespace. The final retained record and the caller’s
 oversized reduction have their own bounds.
 
+### What is proved for the lenient decoder
+
+`decodeCodestreamLenient` and `decodeLenient` run on a repaired header, which
+`Header.parse` may refuse. The meters above therefore take their header facts from
+`Resources.HeaderFacts`, which holds for both parsers (`HeaderFacts.of_parse`,
+`Lenient.parseHeader_facts`). On every input, whether the lenient decoder returns an
+image or an error, and with the tiles that the parallel window reads ahead
+(names in `Spec.Lenient`):
+
+- `codestream_reads`: at most `maxTiles` tiles are read, with at most `maxPackets`
+  packets each and `maxCodingPasses` coding passes together. A code-block that is kept has at
+  most `maxPassesPerCodeBlock` passes. `decodeLenient_reads` states the image totals for
+  `decodeLenient`.
+- `codestream_tier1`: the same pass and block bounds for the code-blocks that
+  Tier-1 receives, after the damaged ones are removed.
+- `stage_work` and `stages_total`: a bound for each stage from the packed packet
+  headers to the inverse wavelet transform, and for their sum. From packet
+  iteration on, the bounds are those of the strict decoder (`Compiled.Image.limit`).
+
+This is not a total for the lenient decoder. These parts have no meter: the lenient
+header parser with its search for the next tile-part, the scan for damaged
+code-blocks and their removal, the output planes with colour and placement, the
+display stages, the damage report and the text of its errors. The bound of the tile-component-resolutions
+of a whole image by `maxCodeBlocks` (`parse_resolutions`) is not proved for a lenient
+header either. The check runs before tiles with invalid parameters are dropped, and
+a dropped tile then uses the main header's coding parameters.
+
 ### Public bounds on every input
 
 `PublicAPI.codestream_resources`, `decode_resources` and `interleaved_resources`

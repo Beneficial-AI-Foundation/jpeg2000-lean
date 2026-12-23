@@ -560,7 +560,8 @@ theorem tileHeaderLoop_storage {L : Limits} {c f : Nat} {first ppm : Bool} {a z 
 
 open JPEG2000.Tier2.Geometry
 
-private theorem map_size {α β : Type} {xs : Array α} {ys : Array β}
+/-- A successful `mapM` keeps the size. -/
+theorem map_size {α β : Type} {xs : Array α} {ys : Array β}
     {f : α → Except Error β} (ok : xs.mapM f = .ok ys) : ys.size = xs.size := by
   have len (l : List α) (out : List β) (ok : l.mapM f = .ok out) : out.length = l.length := by
     induction l generalizing out with
@@ -1065,6 +1066,34 @@ theorem parse_ppm {L : Limits} {data : ByteArray} {h : Header} (ok : Header.pars
   simp only [Array.length_toList] at bound
   exact Nat.le_trans bound (Nat.mul_le_mul_right _ hc)
 
+/-- What the main header alone fixes: its component count, the buffer that the tile-parts are read
+from, and the descriptor tables of the packed packet headers. No tile-part is involved, so this holds
+for the strict and for the lenient header parser. -/
+theorem main_storage {L : Limits} {data : ByteArray} {rg : ByteRange} {r t : Reader} {mh : MainHeader}
+    {tlm : Array TLM} {ppm : PPMData} (hr : rangeReader data rg = .ok r)
+    (hm : parseMainHeader L r = .ok (mh,t)) (hp : parsePointers L mh data = .ok (tlm,ppm)) :
+    mh.siz.csiz ≤ L.maxComponents ∧ t.data = data ∧
+    ppm.chunks.size ≤ L.maxTileParts ∧ ppm.segments.size ≤ data.size ∧
+    (ppm.chunks.toList.map Array.size).sum ≤ L.maxTileParts * data.size := by
+  obtain ⟨work,same⟩ := main_reader hm
+  unfold rangeReader at hr
+  obtain ⟨mid,hs,hr⟩ := bind_ok hr
+  obtain ⟨⟨sub,_⟩,ht,hr⟩ := bind_ok hr
+  cases hr
+  have from' : t.data = data := same.trans ((Reader.take_spec ht).2.2.1.trans (Reader.skip_pos hs).2.2.1)
+  have whole := t.stop_le
+  have read : r.remaining ≤ data.size := by
+    have := r.stop_le
+    have e : r.data = data := (Reader.take_spec ht).2.2.1.trans (Reader.skip_pos hs).2.2.1
+    rw [e] at this
+    dsimp only [Reader.remaining]; omega
+  have ptr : mh.pointers.size ≤ data.size := by omega
+  obtain ⟨hc,hs,hw⟩ := pointers_count hp
+  refine ⟨siz_count (Spec.HeaderWF.parseMainHeader_fields hm).1.choose_spec,from',hc,Nat.le_trans hs ptr,?_⟩
+  have bound := sum_bound ppm.chunks.toList Array.size data.size
+    (fun x hx => Nat.le_trans (hw x (by simpa using hx)) ptr)
+  simp only [Array.length_toList] at bound
+  exact Nat.le_trans bound (Nat.mul_le_mul_right _ hc)
 
 private def partTable (L : Limits) (n : Nat) (ps : Array TilePartHeader) : Prop :=
   ps.size ≤ L.maxTilePartsPerTile ∧ ∀ p ∈ ps, p.data.stop ≤ n ∧
@@ -1144,8 +1173,13 @@ private theorem tile_loop_table {c : Ctx} {r : Reader} {a z : State} {f : Nat}
 private def tileTable (L : Limits) (n : Nat) (t : Tile) : Prop :=
   partTable L n t.parts ∧ t.ppt.size ≤ t.parts.size * (n+1)
 
-private theorem assemble_table {L : Limits} {n i : Nat} {corr : Bool} {ps : Array TilePartHeader}
-    {t : Tile} (ht : partTable L n ps) (ok : assembleTile corr i ps = .ok t) : tileTable L n t := by
+/-- Sorting the `PPT` segments of a tile keeps their number, at most the segments of its
+tile-parts. -/
+theorem packed_count {n : Nat} {ps : Array TilePartHeader} {ppts : Array PPT} {loc w}
+    (hl : ∀ p ∈ ps, p.segments.size ≤ n + 1)
+    (ok : sortUnique PPT.zppt loc w (ps.foldl (fun acc p =>
+      acc ++ p.segments.filterMap (fun | .ppt x => some x | _ => none)) #[]) = .ok ppts) :
+    ppts.size ≤ ps.size * (n + 1) := by
   have step (l : List TilePartHeader) (a : Array PPT)
       (hl : ∀ p ∈ l, p.segments.size ≤ n + 1) :
       (l.foldl (fun acc p => acc ++ p.segments.filterMap (fun | .ppt x => some x | _ => none)) a).size ≤
@@ -1161,6 +1195,11 @@ private theorem assemble_table {L : Limits} {n i : Nat} {corr : Bool} {ps : Arra
       simp only [Array.size_append] at h
       rw [List.length_cons,Nat.succ_mul]
       omega
+  rw [(unique_perm ok).size_eq, ← Array.foldl_toList]
+  exact Nat.le_trans (step ps.toList #[] fun p hp => hl p (by simpa using hp)) (by simp)
+
+private theorem assemble_table {L : Limits} {n i : Nat} {corr : Bool} {ps : Array TilePartHeader}
+    {t : Tile} (ht : partTable L n ps) (ok : assembleTile corr i ps = .ok t) : tileTable L n t := by
   unfold assembleTile at ok
   dsimp only at ok
   split at ok <;> split at ok <;> try (obtain ⟨_,hbad,_⟩ := bind_ok ok; cases hbad)
@@ -1170,11 +1209,8 @@ private theorem assemble_table {L : Limits} {n i : Nat} {corr : Bool} {ps : Arra
     cases ok
     refine ⟨ht,?_⟩
     dsimp only
-    rw [Array.size_map,(unique_perm hp).size_eq, ← Array.foldl_toList]
-    apply Nat.le_trans (step ps.toList #[] ?_) (by simp)
-    intro p hp
-    have := (ht.2 p (by simpa using hp)).2
-    omega
+    rw [Array.size_map]
+    exact packed_count (fun p hp => by have := (ht.2 p hp).2; omega) hp
 
 private theorem assembled_tables {L : Limits} {n f i packets : Nat} {corr : Bool}
     {parts : Array (Array TilePartHeader)} {a z : Array Tile}

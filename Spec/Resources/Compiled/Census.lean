@@ -556,45 +556,31 @@ private theorem store_from_states {L : Limits} {g ps base spans} (V : PrecState 
   rw [Array.toList_range]
   exact Nat.le_refl _
 
-/-- **What one tile leaves for reconstruction.** Summed over the whole store: the precincts are
+/-- **What one tile leaves for reconstruction**, when its packet loop finished or stopped. Summed over the whole store: the precincts are
 at most `maxPrecincts`; the
 records are at most `maxCodeBlocks`; their passes and their segments are at most the passes of
 the tile's packets; and each range is split into at most one part per tile-part. -/
-theorem tile_census {L : Limits} {h : Header} {data : ByteArray} {tp : TileParams}
+theorem tile_census_of {L : Limits} {h : Header} {data : ByteArray} {tp : TileParams}
     {hs : Option HeaderStream} {pb : Nat} {out : TileCodeBlocks}
-    (parsed : Header.parse L data = .ok h) (member : tp ∈ h.tiles)
-    (ok : decodeWithStream L h data tp hs pb = .ok out) :
+    (cap : tp.tile.parts.size ≤ L.maxTilePartsPerTile) (kept : PartialStore L h data tp hs pb out) :
     precinctSum (fun _ => 1) out.comps ≤ L.maxPrecincts ∧
     storeSum (fun _ => 1) out.comps ≤ L.maxCodeBlocks ∧
     storeSum passCount out.comps ≤ out.passes ∧
     storeSum (·.segments.size) out.comps ≤ out.passes ∧
     storeSum rangeCount out.comps ≤ out.passes * L.maxTilePartsPerTile := by
-  have ok : decodeTilePacketsWith L h data tp (hs.map (·.bytes)) pb = .ok out := by
-    unfold decodeWithStream at ok
-    obtain ⟨_, rd, ok⟩ := bind_ok ok
-    cases hs with
-    | none => cases ok; exact rd
-    | some b => dsimp only at ok; split at ok <;> cases ok; exact rd
-  have cap := (HeaderWork.parse_tile_storage parsed tp member).1
-  unfold decodeTilePacketsWith at ok
-  obtain ⟨⟨g, c⟩, _, ok⟩ := bind_ok ok
-  obtain ⟨_, _, ok⟩ := bind_ok ok
-  obtain ⟨⟨ps, base, spans⟩, init, ok⟩ := bind_ok ok
-  obtain ⟨⟨buf, parts⟩, input, ok⟩ := bind_ok ok
-  obtain ⟨s, run, ok⟩ := bind_ok ok
-  cases ok
-  have len := ((HeaderWork.tileData_copy_charge data tp.tile).2.2 buf parts input).2
-  have inv := Tier2WF.forPackets_pres (fun s : LoopState =>
+  obtain ⟨g, c, ps, base, spans, buf, parts, s, reached, _, eq, comps⟩ := kept
+  have init := reached.init
+  have len := ((HeaderWork.tileData_copy_charge data tp.tile).2.2 buf parts reached.input).2
+  have inv := reached.invariant (fun s : LoopState =>
       s.precs.map Tier2WF.pshape = ps.map Tier2WF.pshape ∧
       statesSum (·.passes) s.precs ≤ s.passes ∧ statesSum (fun _ => 1) s.precs ≤ s.passes ∧
-      statesSum (·.ranges.size) s.precs ≤ s.passes) g c.progression c.poc _ (by
+      statesSum (·.ranges.size) s.precs ≤ s.passes) (by
     intro a p b hyp step
-    have step : packetStep L c base hs.isNone pb a p = .ok b := by
-      cases hs <;> exact step
     exact ⟨(Tier2WF.fastStep_pres (L := L) (sop := c.sop) (eph := c.eph) (base := base) (pb := pb) step).trans hyp.1,
       step_weight weighs_passes step hyp.2.1, step_weight weighs_one step hyp.2.2.1,
-      step_weight weighs_ranges step hyp.2.2.2⟩) _ s
-    ⟨rfl, Nat.le_of_eq (fresh_sum _ init), Nat.le_of_eq (fresh_sum _ init), Nat.le_of_eq (fresh_sum _ init)⟩ run
+      step_weight weighs_ranges step hyp.2.2.2⟩)
+    ⟨rfl, Nat.le_of_eq (fresh_sum _ init), Nat.le_of_eq (fresh_sum _ init), Nat.le_of_eq (fresh_sum _ init)⟩
+  rw [eq]
   obtain ⟨shape, passes, segs, ranges⟩ := inv
   have sz : s.precs.size = ps.size := by simpa using congrArg Array.size shape
   have blocks : total s.precs (stateSum fun _ => 1) ≤ L.maxCodeBlocks := by
@@ -608,14 +594,14 @@ theorem tile_census {L : Limits} {h : Header} {data : ByteArray} {tp : TileParam
   have lift (V W : CodeBlock → Nat)
       (each : ∀ cb : CodeBlock, W { cb with segments := cb.segments.map fun s =>
         { s with ranges := s.ranges.foldl (fun acc r => translate r parts acc) #[] } } ≤ V cb) :=
-    store_from_states (stateSum V) (fun p => total p.bands fun b => total b.blocks W) parts s init sz (by
+    comps ▸ store_from_states (stateSum V) (fun p => total p.bands fun b => total b.blocks W) parts s init sz (by
       intro st k
       unfold PrecState.out stateSum
       simp only [total_map, Function.comp_def]
       exact total_le _ _ _ fun _ _ => total_le _ _ _ fun cb _ => each cb)
   have precincts : total s.precs (fun _ => 1) ≤ L.maxPrecincts := by
     simpa [total, List.map_const', List.sum_replicate_nat, sz] using (HeaderWork.initPrecincts_storage init).1
-  refine ⟨Nat.le_trans (store_from_states (fun _ => 1) (fun _ => 1) parts s init sz
+  refine ⟨Nat.le_trans (comps ▸ store_from_states (fun _ => 1) (fun _ => 1) parts s init sz
       fun _ _ => Nat.le_refl _) precincts,
     Nat.le_trans (lift (fun _ => 1) (fun _ => 1) fun _ => Nat.le_refl _) blocks,
     Nat.le_trans (lift passCount passCount fun cb => ?_) passes,
@@ -647,5 +633,21 @@ theorem tile_census {L : Limits} {h : Header} {data : ByteArray} {tp : TileParam
       rfl
     rw [e, Nat.mul_comm s.passes]
     exact Nat.mul_le_mul cap ranges
+
+/-- **What one tile leaves for reconstruction.** Summed over the whole store: the precincts are
+at most `maxPrecincts`; the
+records are at most `maxCodeBlocks`; their passes and their segments are at most the passes of
+the tile's packets; and each range is split into at most one part per tile-part. -/
+theorem tile_census {L : Limits} {h : Header} {data : ByteArray} {tp : TileParams}
+    {hs : Option HeaderStream} {pb : Nat} {out : TileCodeBlocks}
+    (parsed : Header.parse L data = .ok h) (member : tp ∈ h.tiles)
+    (ok : decodeWithStream L h data tp hs pb = .ok out) :
+    precinctSum (fun _ => 1) out.comps ≤ L.maxPrecincts ∧
+    storeSum (fun _ => 1) out.comps ≤ L.maxCodeBlocks ∧
+    storeSum passCount out.comps ≤ out.passes ∧
+    storeSum (·.segments.size) out.comps ≤ out.passes ∧
+    storeSum rangeCount out.comps ≤ out.passes * L.maxTilePartsPerTile :=
+  have facts : HeaderFacts L data h := .of_parse parsed
+  tile_census_of (facts.storage tp member).1 (.of_decoded facts ok)
 
 end JPEG2000.Spec.Resources.Compiled.Census

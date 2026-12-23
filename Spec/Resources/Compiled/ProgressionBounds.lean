@@ -54,6 +54,35 @@ private theorem volume_sum {L : Limits} {g : Layout} {o : Marker.Progression}
     exact Nat.add_le_add_left (Nat.mul_le_mul_left n (by omega)) a
   · rw [sum_const]; exact Nat.mul_le_mul_right _ size
 
+/-- `packet_stage` for any header with `HeaderFacts`. -/
+theorem packet_stage_of {L : Limits} {data : ByteArray} {h : Header} {t g c}
+    (facts : HeaderFacts L data h) (layout : Layout.ofHeader h t = .ok (g, c)) :
+    ((budgetMeter g c.progression c.poc).1 = iterationWork g c.progression c.poc ∧
+      (budgetMeter g c.progression c.poc).2 ≤ indexLimit L) ∧
+    indexSlots (Index.build g) ≤ slotLimit L ∧
+    (iterationWork g c.progression c.poc ≤ L.maxPackets →
+      ∀ {β : Type} (f : β → PacketId → Except Error β) (b : β),
+        let q := volumesMeter (Index.build g) g #[] (volumes g c.progression c.poc) f b
+        q.1 = forPackets g c.progression c.poc f b ∧ q.2 ≤ traversalLimit L) := by
+  have comps := (facts.layout_budget layout).1
+  have levels := facts.levels layout
+  have entries := (facts.progression layout).2
+  refine ⟨⟨(budgetMeter_work ..).1, ?_⟩, ?_, ?_⟩
+  · have work := (budgetMeter_work g c.progression c.poc).2
+    have vols := volume_sum (o := c.progression) levels entries 4 2
+    have index := Nat.mul_le_mul (Nat.add_le_add_right levels 1)
+      (show 5 + 5 * g.numComps ≤ 5 + 5 * L.maxComponents by omega)
+    unfold indexLimit
+    dsimp only
+    omega
+  · exact Nat.le_trans (index_storage g).2.2
+      (Nat.mul_le_mul (Nat.add_le_add_right levels 1) (by omega))
+  · intro quota β f b
+    obtain ⟨same, work⟩ := traversal_work g c.progression c.poc (facts.layers layout)
+      (k := L.maxPackets.log2 + 1) (Nat.le_trans quota (Nat.le_of_lt Nat.lt_log2_self)) f b
+    refine ⟨same, Nat.le_trans work (Nat.add_le_add (volume_sum levels entries 2 4) ?_)⟩
+    exact Nat.mul_le_mul_left _ quota
+
 /-- **The packet progression of the compiled decoder** on a tile of a parsed codestream.
 
 1. `budgetMeter` returns the checked quantity `iterationWork` within `indexLimit L` units, also
@@ -69,25 +98,8 @@ theorem packet_stage {L : Limits} {data : ByteArray} {h : Header} {t g c}
     (iterationWork g c.progression c.poc ≤ L.maxPackets →
       ∀ {β : Type} (f : β → PacketId → Except Error β) (b : β),
         let q := volumesMeter (Index.build g) g #[] (volumes g c.progression c.poc) f b
-        q.1 = forPackets g c.progression c.poc f b ∧ q.2 ≤ traversalLimit L) := by
-  have comps := (HeaderWork.layout_budget parsed layout).1
-  have levels := parsed_levels parsed layout
-  have entries := (ProgressionFields.parsed_limits parsed layout).2
-  refine ⟨⟨(budgetMeter_work ..).1, ?_⟩, ?_, ?_⟩
-  · have work := (budgetMeter_work g c.progression c.poc).2
-    have vols := volume_sum (o := c.progression) levels entries 4 2
-    have index := Nat.mul_le_mul (Nat.add_le_add_right levels 1)
-      (show 5 + 5 * g.numComps ≤ 5 + 5 * L.maxComponents by omega)
-    unfold indexLimit
-    dsimp only
-    omega
-  · exact Nat.le_trans (index_storage g).2.2
-      (Nat.mul_le_mul (Nat.add_le_add_right levels 1) (by omega))
-  · intro quota β f b
-    obtain ⟨same, work⟩ := traversal_work g c.progression c.poc (parsed_layers parsed layout)
-      (k := L.maxPackets.log2 + 1) (Nat.le_trans quota (Nat.le_of_lt Nat.lt_log2_self)) f b
-    refine ⟨same, Nat.le_trans work (Nat.add_le_add (volume_sum levels entries 2 4) ?_)⟩
-    exact Nat.mul_le_mul_left _ quota
+        q.1 = forPackets g c.progression c.poc f b ∧ q.2 ≤ traversalLimit L) :=
+  packet_stage_of (.of_parse parsed) layout
 
 /-! ## The whole tile grid -/
 

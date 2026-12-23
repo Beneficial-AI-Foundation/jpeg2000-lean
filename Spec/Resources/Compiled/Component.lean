@@ -465,30 +465,39 @@ private theorem span (a b d : Nat) : cdiv b d - cdiv a d ≤ b - a := by
     rw [Nat.add_mul_div_right _ _ (Nat.succ_pos d)] at bound
     exact Nat.sub_le_of_le_add (by simpa [cdiv, Nat.add_comm] using bound)
 
-/-- The sides of a reduced tile-component are within the image side limit. -/
-theorem sides {L : Limits} {data : ByteArray} {h : Header} {t : Nat} {g : Progression.Layout} {c : Coding}
-    (parsed : Header.parse L data = .ok h) (layout : Progression.Layout.ofHeader h t = .ok (g, c))
+/-- The sides of a reduced tile-component are within the image side limit, for any
+header with `HeaderFacts`. -/
+theorem sides_of {L : Limits} {data : ByteArray} {h : Header} {t : Nat} {g : Progression.Layout} {c : Coding}
+    (facts : HeaderFacts L data h) (layout : Progression.Layout.ofHeader h t = .ok (g, c))
     (red i : Nat) (hi : i < g.numComps) :
     (Assemble.reduceRect (g.comp i).rect red).width ≤ L.maxImageSide ∧
       (Assemble.reduceRect (g.comp i).rect red).height ≤ L.maxImageSide := by
-  obtain ⟨count, all⟩ := NativePlacement.tile_grid (red := red) parsed layout
+  obtain ⟨count, all⟩ := facts.tile_grid (red := red) layout
   obtain ⟨left, _, right, lower, _, upper⟩ := all i hi
-  have caps := (Resources.parse_within parsed).2.2.1
+  have caps := facts.within.2.2.1
   refine ⟨?_, ?_⟩
   · refine Nat.le_trans (Nat.le_trans (Nat.sub_le_sub_right right _) (Nat.sub_le_sub_left left _)) ?_
     exact Nat.le_trans (span ..) (Nat.le_trans (span ..) caps.1)
   · refine Nat.le_trans (Nat.le_trans (Nat.sub_le_sub_right upper _) (Nat.sub_le_sub_left lower _)) ?_
     exact Nat.le_trans (span ..) (Nat.le_trans (span ..) caps.2.1)
 
+/-- The sides of a reduced tile-component are within the image side limit. -/
+theorem sides {L : Limits} {data : ByteArray} {h : Header} {t : Nat} {g : Progression.Layout} {c : Coding}
+    (parsed : Header.parse L data = .ok h) (layout : Progression.Layout.ofHeader h t = .ok (g, c))
+    (red i : Nat) (hi : i < g.numComps) :
+    (Assemble.reduceRect (g.comp i).rect red).width ≤ L.maxImageSide ∧
+      (Assemble.reduceRect (g.comp i).rect red).height ≤ L.maxImageSide :=
+  sides_of (.of_parse parsed) layout red i hi
+
 /-- **One tile, stage by stage.** For every stage, the sum over all components of an admitted tile
-of a parsed codestream is within `tileLimit`. -/
-theorem tile_work {L : Limits} {data : ByteArray} {h : Header} {t red : Nat} {g : Progression.Layout}
-    {c : Coding} {a : Option TileCodeBlocks} {n : Counts} (parsed : Header.parse L data = .ok h)
+of a header with `HeaderFacts` is within `tileLimit`. -/
+theorem tile_work_of {L : Limits} {data : ByteArray} {h : Header} {t red : Nat} {g : Progression.Layout}
+    {c : Coding} {a : Option TileCodeBlocks} {n : Counts} (facts : HeaderFacts L data h)
     (layout : Progression.Layout.ofHeader h t = .ok (g, c)) (holds : n.Holds a)
     (admitted : Resources.tileCells g red ≤ L.maxWorkSamples) (s : Stage) :
     tileSpend L h data g c a red s ≤ tileLimit L data.size g.numComps (Resources.tileCells g red) n s := by
   have levels (i : Fin g.numComps) : (g.comp i).params.levels - red ≤ L.maxDecompLevels :=
-    Nat.le_trans (Nat.sub_le ..) (WideHeaderBounds.parsed_component_bounds parsed layout i red).1.levels
+    Nat.le_trans (Nat.sub_le ..) (facts.params layout i red).1.levels
   have cells : ((List.finRange g.numComps).map fun (i : Fin g.numComps) => planeArea (g.comp i) red).sum =
       Resources.tileCells g red := by simpa using areas g red 0 1
   have area (i : Fin g.numComps) : planeArea (g.comp i) red ≤ Resources.tileCells g red := by
@@ -560,7 +569,7 @@ theorem tile_work {L : Limits} {data : ByteArray} {h : Header} {t red : Nat} {g 
     split
     · exact Nat.zero_le _
     · exact wave_le _ _ _ (levels i) (Nat.le_trans (area i) admitted)
-        (sides parsed layout red i i.isLt).1 (sides parsed layout red i i.isLt).2
+        (sides_of facts layout red i i.isLt).1 (sides_of facts layout red i i.isLt).2
   case wideDequant =>
     refine Nat.le_trans (sum_mono _ _ _ fun i => once (Nat.le_refl _)) ?_
     rw [sum_mul, sum_add, cells]
@@ -575,5 +584,14 @@ theorem tile_work {L : Limits} {data : ByteArray} {h : Header} {t red : Nat} {g 
   case wideWavelet =>
     rw [tileLimit, ← areas]
     exact sum_mono _ _ _ fun i => once (wide_le _ _ _ _ fun q ok => exact_rect ok)
+
+/-- **One tile, stage by stage.** For every stage, the sum over all components of an admitted tile
+of a parsed codestream is within `tileLimit`. -/
+theorem tile_work {L : Limits} {data : ByteArray} {h : Header} {t red : Nat} {g : Progression.Layout}
+    {c : Coding} {a : Option TileCodeBlocks} {n : Counts} (parsed : Header.parse L data = .ok h)
+    (layout : Progression.Layout.ofHeader h t = .ok (g, c)) (holds : n.Holds a)
+    (admitted : Resources.tileCells g red ≤ L.maxWorkSamples) (s : Stage) :
+    tileSpend L h data g c a red s ≤ tileLimit L data.size g.numComps (Resources.tileCells g red) n s :=
+  tile_work_of (.of_parse parsed) layout holds admitted s
 
 end JPEG2000.Spec.Resources.Compiled.Component

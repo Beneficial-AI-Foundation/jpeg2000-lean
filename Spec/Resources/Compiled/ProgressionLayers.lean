@@ -285,7 +285,69 @@ private theorem segs_layers {t : Tile} (ht : ∀ p ∈ t.parts, Part p) : Entrie
 
 /-! ## Merged codings -/
 
-private def Layered (c : Coding) : Prop := 1 ≤ c.layers ∧ Entries c.poc
+/-- Every POC entry that a tile-part header reads has a layer. -/
+def PartLayers (p : TilePartHeader) : Prop := Part p
+
+/-- The header loop of a tile-part gives `PartLayers`. -/
+theorem header_layers {L : Limits} {a z : TPAcc} {c first ppm f r t} (fresh : a.segments = #[])
+    (ok : headerLoop L c first ppm f a r = .ok (z, t)) (p : TilePartHeader)
+    (same : p.segments = z.segments) : PartLayers p := by
+  unfold PartLayers Part
+  rw [same]
+  exact tp_loop (by rw [fresh]; intro s h; simp at h) ok
+
+/-- A coding with at least one layer in its default and in every POC entry. -/
+def Layered (c : Coding) : Prop := 1 ≤ c.layers ∧ ∀ e ∈ c.poc, e.layerEnd ≠ 0
+
+/-- The coding of the main header is `Layered`. -/
+theorem main_layered {L : Limits} {r t : Reader} {mh : MainHeader} {d : Coding}
+    (hm : parseMainHeader L r = .ok (mh, t)) (md : mainCoding mh = .ok d) : Layered d := by
+  have main := main_layers hm
+  have mainLayers := cod_layers ((HeaderWF.parseMainHeader_fields hm).2.cod _ rfl)
+  unfold mainCoding at md
+  repeat' obtain ⟨_, _, md⟩ := bind_ok md
+  cases md
+  refine ⟨mainLayers, ?_⟩
+  dsimp only
+  rw [← Array.foldl_toList]
+  refine HeaderWF.list_foldl_inv Entries _ _ ?_ _ (by intro e h; simp at h)
+  intro p hp acc ha e he
+  rcases Array.mem_append.1 he with h | h
+  · exact ha e h
+  · exact main p (Array.mem_def.2 hp) e h
+
+/-- The merged coding of a tile is `Layered`, given where its segments come from. -/
+theorem tile_layered {L : Limits} {r t : Reader} {mh : MainHeader} {ov : Overrides} {d c : Coding}
+    {tl : Tile} (hm : parseMainHeader L r = .ok (mh, t)) (hd : Layered d)
+    (source : ∀ p ∈ tl.parts, ∀ s ∈ p.segments, HeaderWF.SegmentRead L s)
+    (parts : ∀ p ∈ tl.parts, PartLayers p) (hc : tileCoding mh ov d tl = .ok c) : Layered c := by
+  have mainLayers := cod_layers ((HeaderWF.parseMainHeader_fields hm).2.cod _ rfl)
+  have pc := segs_layers parts
+  have layers : 1 ≤ ((tileSegs tl).cod.getD mh.cod).layers.toNat := by
+    unfold tileSegs
+    rw [← Array.foldl_toList]
+    let P := fun (s : TileSegs) => 1 ≤ (s.cod.getD mh.cod).layers.toNat
+    refine HeaderWF.list_foldl_inv P _ _ ?_ _ mainLayers
+    intro p hp acc ha
+    rw [← Array.foldl_toList]
+    refine HeaderWF.list_foldl_inv P _ _ ?_ _ ha
+    intro s hs acc ha
+    have read := source p (Array.mem_def.2 hp) s (Array.mem_def.2 hs)
+    cases s <;> first | exact ha | exact cod_layers read
+  have selected : Entries (if (tileSegs tl).poc.isEmpty then d.poc else (tileSegs tl).poc) := by
+    split <;> first | exact hd.2 | exact pc
+  unfold tileCoding at hc
+  dsimp only at hc
+  obtain ⟨_, _, hc⟩ := bind_ok hc
+  split at hc
+  · obtain ⟨_, r, hc⟩ := bind_ok hc
+    obtain ⟨_, _, hc⟩ := bind_ok hc
+    cases hc; cases r; exact ⟨layers, selected⟩
+  · obtain ⟨_, _, hc⟩ := bind_ok hc
+    obtain ⟨_, _, hc⟩ := bind_ok hc
+    obtain ⟨_, r, hc⟩ := bind_ok hc
+    obtain ⟨_, _, hc⟩ := bind_ok hc
+    cases hc; cases r; exact ⟨layers, selected⟩
 
 private theorem codings {L : Limits} {data : ByteArray} {h : Header}
     (ok : Header.parse L data = .ok h) : Layered h.defaults ∧ ∀ tp ∈ h.tiles, Layered tp.coding := by
@@ -303,58 +365,18 @@ private theorem codings {L : Limits} {data : ByteArray} {h : Header}
   obtain ⟨tps, hmap, ok⟩ := bind_ok ok
   obtain ⟨_, _, ok⟩ := bind_ok ok
   cases ok
-  have main := main_layers hm
-  have mainLayers := cod_layers ((HeaderWF.parseMainHeader_fields hm).2.cod _ rfl)
-  have hd : Layered d := by
-    unfold mainCoding at md
-    repeat' obtain ⟨_, _, md⟩ := bind_ok md
-    cases md
-    refine ⟨mainLayers, ?_⟩
-    dsimp only
-    rw [← Array.foldl_toList]
-    refine HeaderWF.list_foldl_inv Entries _ _ ?_ _ (by intro e h; simp at h)
-    intro p hp acc ha e he
-    rcases Array.mem_append.1 he with h | h
-    · exact ha e h
-    · exact main p (Array.mem_def.2 hp) e h
+  have hd := main_layered hm md
   refine ⟨hd, Tier2WF.arrayMapM_mem _ _ _ ?_ _ hmap⟩
   intro t mem tp ht
   obtain ⟨c, hc, ht⟩ := bind_ok ht
   cases ht
-  have pc := segs_layers (tile_layers tileReads t mem)
-  have source := HeaderWF.parseTileParts_fields tileReads t mem
-  have layers : 1 ≤ ((tileSegs t).cod.getD mh.cod).layers.toNat := by
-    unfold tileSegs
-    rw [← Array.foldl_toList]
-    let P := fun (s : TileSegs) => 1 ≤ (s.cod.getD mh.cod).layers.toNat
-    refine HeaderWF.list_foldl_inv P _ _ ?_ _ mainLayers
-    intro p hp acc ha
-    rw [← Array.foldl_toList]
-    refine HeaderWF.list_foldl_inv P _ _ ?_ _ ha
-    intro s hs acc ha
-    have read := source p (Array.mem_def.2 hp) s (Array.mem_def.2 hs)
-    cases s <;> first | exact ha | exact cod_layers read
-  have selected : Entries (if (tileSegs t).poc.isEmpty then d.poc else (tileSegs t).poc) := by
-    split <;> first | exact hd.2 | exact pc
-  unfold tileCoding at hc
-  dsimp only at hc
-  obtain ⟨_, _, hc⟩ := bind_ok hc
-  split at hc
-  · obtain ⟨_, r, hc⟩ := bind_ok hc
-    obtain ⟨_, _, hc⟩ := bind_ok hc
-    cases hc; cases r; exact ⟨layers, selected⟩
-  · obtain ⟨_, _, hc⟩ := bind_ok hc
-    obtain ⟨_, _, hc⟩ := bind_ok hc
-    obtain ⟨_, r, hc⟩ := bind_ok hc
-    obtain ⟨_, _, hc⟩ := bind_ok hc
-    cases hc; cases r; exact ⟨layers, selected⟩
+  exact tile_layered hm hd (HeaderWF.parseTileParts_fields tileReads t mem)
+    (tile_layers tileReads t mem) hc
 
-/-- **Every volume of a parsed tile has at least one layer**, whether it comes from `COD` or from
-a `POC` entry of the main or a tile-part header. -/
-theorem parsed_layers {L : Limits} {data : ByteArray} {h : Header} {t g c}
-    (parsed : Header.parse L data = .ok h) (layout : Layout.ofHeader h t = .ok (g, c)) :
+/-- The coding selected for a tile gives each of its volumes a layer, for any header. -/
+theorem layout_layers {h : Header} {t g c} (defaults : Layered h.defaults)
+    (tiles : ∀ tp ∈ h.tiles, Layered tp.coding) (layout : Layout.ofHeader h t = .ok (g, c)) :
     ∀ v ∈ volumes g c.progression c.poc, 1 ≤ v.le g := by
-  have ⟨defaults, tiles⟩ := codings parsed
   have good : 1 ≤ g.layers ∧ Entries c.poc := by
     unfold Layout.ofHeader at layout
     dsimp only at layout
@@ -372,5 +394,12 @@ theorem parsed_layers {L : Limits} {data : ByteArray} {h : Header} {t g c}
   · obtain ⟨e, he, rfl⟩ := List.mem_map.1 hv
     have ne := good.2 e (Array.mem_def.2 he)
     exact Nat.le_min.2 ⟨Nat.pos_of_ne_zero fun z => ne (UInt16.toNat_inj.1 z), good.1⟩
+
+/-- **Every volume of a parsed tile has at least one layer**, whether it comes from `COD` or from
+a `POC` entry of the main or a tile-part header. -/
+theorem parsed_layers {L : Limits} {data : ByteArray} {h : Header} {t g c}
+    (parsed : Header.parse L data = .ok h) (layout : Layout.ofHeader h t = .ok (g, c)) :
+    ∀ v ∈ volumes g c.progression c.poc, 1 ≤ v.le g := by
+  exact layout_layers (codings parsed).1 (codings parsed).2 layout
 
 end JPEG2000.Spec.Resources.Compiled.PacketIndex
