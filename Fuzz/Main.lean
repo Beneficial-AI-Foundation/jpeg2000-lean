@@ -1,6 +1,7 @@
 import JPEG2000.Image
 import Spec.Decode
 import Fuzz.Mutate
+import Fuzz.OpenJPEG
 import Lean.Data.Json
 import Std.Data.HashMap
 
@@ -335,19 +336,6 @@ def timedDecode (w : Watch) (what : String) (L : Limits) (data : ByteArray) : IO
 
 /-! ## Differential against opj_decompress -/
 
-/-- PGX bytes of `w × h` samples, as OpenJPEG writes them. -/
-def pgxOf (signed : Bool) (depth w h : Nat) (get : Nat → Option Int) : ByteArray := Id.run do
-  let bps := min (Header.bytesPerSample depth) 4
-  let hdr := s!"PG ML {if signed then "-" else "+"} {depth} {w} {h}\n"
-  let mut out := ByteArray.emptyWithCapacity (hdr.utf8ByteSize + w * h * bps)
-  out := out.append hdr.toUTF8
-  for i in [0:w * h] do
-    let v : UInt32 := (Int32.ofInt ((get i).getD 0)).toUInt32
-    if bps == 4 then out := out.push (v >>> 24).toUInt8 |>.push (v >>> 16).toUInt8
-    if bps ≥ 2 then out := out.push (v >>> 8).toUInt8
-    out := out.push v.toUInt8
-  return out
-
 /-- PGX bytes of a component of the public decoder. -/
 def pgx (c : CodestreamComponent) : ByteArray := pgxOf c.signed c.depth c.width c.height c.get?
 
@@ -362,115 +350,6 @@ def headerEnd (b : ByteArray) : Nat := Id.run do
 def reversibleComp (h : Header.Header) (c : Nat) : Bool :=
   let rev := fun (cd : Header.Coding) => ((cd.comps.getD c default).transform == .reversible53)
   rev h.defaults && h.tiles.all (rev ·.coding)
-
-/-! ### Known disagreements
-
-`docs/fuzz-findings.md` explains three ways in which OpenJPEG 2.5.3 departs from us on reversible
-components. `emulate` is our own decoder with exactly those changes, each behind a switch. A
-disagreement is *known* only when the emulation reproduces **every sample** of OpenJPEG's output,
-and the emulation without changes every sample of ours. A stream that merely looks like a known
-group (it has an ROI, or a missing tile) but differs in any other way is new. -/
-
-/-- The changes that turn our decoder into OpenJPEG 2.5.3. -/
-structure Quirks where
-  /-- Group A: the ROI threshold is applied to `2m + 2^l` instead of `m`. -/
-  roi : Bool := false
-  /-- Group B: tiles without tile-parts are 0 instead of the DC offset. -/
-  blank : Bool := false
-  /-- Group D: the main COD discards every main COC before it. -/
-  cod : Bool := false
-
-/-- Reversible dequantisation as `opj_t1_clbl_decode_processor` does it: OpenJPEG holds
-`x = 2m + 2^l` (`l` the last decoded plane), unshifts it when `x ≥ 2^s`, then halves it. -/
-def opjRevCoeff (s : Nat) (v : Int32) (l : Nat) : Int32 × Bool :=
-  let m := v.toInt.natAbs
-  if m == 0 then (0, true) else
-  let x := 2 * m + 2 ^ l
-  let r : Int := ((if 2 ^ s ≤ x then x / 2 ^ s else x) / 2 : Nat)
-  (Int32.ofInt (if v < 0 then -r else r), true)
-
-/-- `Quant.dequantBlock` for a reversible band with `opjRevCoeff`. -/
-def opjDequant (dst : Bytes.Plane) (tc : Header.Rect) (nl r : Nat) (b : Tier2.Geometry.Band)
-    (cb : Header.Rect) (q : Spec.Quant.BandQuant) (o : Tier1.CodeBlockOut) : Bytes.Plane × Bool :=
-  let band := Tier2.Geometry.bandRect tc (Tier2.Geometry.bandLevel nl r) b
-  let (ox, oy) := Quant.bandOrigin tc nl r b
-  Quant.blockRows (opjRevCoeff q.roiShift) o (ox + (cb.x0 - band.x0)) (oy + (cb.y0 - band.y0))
-    o.plane.height 0 dst true
-
-/-- Drops the main COC segments that stand before the main COD. -/
-def dropEarlyCoc (h : Header.Header) (cs : ByteArray) : ByteArray := Id.run do
-  let ms := h.main.markers
-  let cod := ((ms.find? (·.code == 0xFF52)).map (·.pos)).getD 0
-  let mut out := cs
-  for m in ms.reverse do
-    if m.code == 0xFF53 && m.pos < cod then out := cut out m.pos (m.pos + m.len)
-  return out
-
-/-- Our decoder with the quirks `k`, reversible components only (others stay 0): the skeleton
-`Spec.Decode.codestreamWith` with the stages of the compact decoder. -/
-def emulate (k : Quirks) (L : Limits) (h : Header.Header) (cs : ByteArray) :
-    Except Error DecodedImage :=
-  let cs := if k.cod then dropEarlyCoc h cs else cs
-  let zero := Bytes.Plane.zero 0 0
-  let recon := fun (tc : Tier2.Geometry.TileCompGeom) d F r precs =>
-    if tc.params.transform == .reversible53 then
-      Spec.Decode.tileCompWith (Bytes.Plane.zeroChecked L Assemble.loc) (Assemble.decodeBlock cs)
-        (fun pl rc nl r b cb q F o =>
-          if k.roi && q.roiShift > 0 then pure (opjDequant pl rc nl r b cb q o)
-          else Quant.dequantBlock pl rc nl r b cb q F o)
-        (fun _ pl rc nl sat => do return (← DWT53.idwt53 pl rc nl, sat)) tc d F r precs
-    else do return (← Bytes.Plane.zeroChecked L Assemble.loc tc.rect.width tc.rect.height, 0)
-  let tile := fun (h : Header.Header) t (tcb : Option Tier2.Packet.TileCodeBlocks) => do
-    let o ← Spec.Decode.tileWith
-      (fun t comps sat => ({ tile := t, comps, saturated := sat } : Assemble.TileOut)) recon
-      (fun (x : Tier2.Packet.TileCodeBlocks) c => x.comps.getD c #[]) #[] zero
-      (fun rev pls => if rev then Assemble.inverseMct true pls else pure pls)
-      (fun comp _ F => MCT.DcShift.make comp.signed comp.depth.toNat F)
-      (fun dc rev pl => if rev then MCT.dcShiftClampRev dc pl else pl) L h t 0 tcb
-    if k.blank && tcb.isNone then
-      return { o with comps := o.comps.map fun (r, p) => (r, Bytes.Plane.zero p.width p.height) }
-    return o
-  Spec.Decode.codestreamWith Tier2.Headers.decodeWithStream (·.passes) tile (·.saturated) id
-    JPEG2000.Decode.place
-    (fun h info ps sat =>
-      { header := h, reduce := 0, comps := info.zipWith (fun m p => { m with plane := p }) ps,
-        saturatedBlocks := sat }) L cs 0
-
-/-- The known group (or combination of groups) that explains why `theirs` differs from `ours`
-(PGX bytes per component), if any. Only components with `rev` are compared; the caller has
-checked the headers of the others. -/
-def knownGroup (L : Limits) (h : Header.Header) (cs : ByteArray) (rev : Nat → Bool)
-    (ours theirs : Array ByteArray) : Option String :=
-  let gives := fun (k : Quirks) (want : Array ByteArray) =>
-    match emulate k L h cs with
-    | .error _ => false
-    | .ok d => d.comps.size == want.size && (List.range want.size).all fun c =>
-      !rev c || (let x := d.comps.getD c default
-        pgxOf x.signed x.depth x.width x.height (fun i => (x.plane.get? i).map Int32.toInt)
-          == want.getD c .empty)
-  let isRoi := fun (p : Header.CompParams) =>
-    p.transform == .reversible53 && 0 < p.roiShift && p.roiShift < 31
-  let a := h.tiles.any (·.coding.comps.any isRoi)
-  let b := h.tiles.size < TilePart.numTiles h.siz
-  let d := (dropEarlyCoc h cs).size != cs.size
-  let tries : List (String × Quirks) :=
-    [("A", { roi := true }), ("B", { blank := true }), ("D", { cod := true }),
-     ("A+B", { roi := true, blank := true }), ("A+D", { roi := true, cod := true }),
-     ("B+D", { blank := true, cod := true }), ("A+B+D", { roi := true, blank := true, cod := true })]
-  let tries := tries.filter fun (_, k) => (!k.roi || a) && (!k.blank || b) && (!k.cod || d)
-  if tries.isEmpty || !gives {} ours then none
-  else (tries.find? fun (_, k) => gives k theirs).map (·.1)
-
-/-- Some reversible tile-component has a level whose rows or columns are one sample at an odd
-position: the precondition of group C of `docs/fuzz-findings.md`. Only a hint in the report;
-such a case still counts as new. -/
-def loneOdd (h : Header.Header) : Bool :=
-  h.tiles.any fun t => (List.range t.coding.comps.size).any fun c =>
-    let p := t.coding.comps.getD c default
-    let r := t.compRects.getD c default
-    p.transform == .reversible53 && (List.range p.levels).any fun k =>
-      let q := Assemble.reduceRect r k
-      (q.width == 1 && q.x0 % 2 == 1) || (q.height == 1 && q.y0 % 2 == 1)
 
 /-- Runs `opj_decompress` on the codestream of `data` and compares with the raw components of
 `decodeCodestream`: (kind, detail); kind is `agree`, `skip`, `known`, `NEW`, `opj-reject` or
@@ -522,7 +401,7 @@ def opjDiff (w : Watch) (what : String → String) (tmp : System.FilePath) (L : 
     knownGroup L d.header cs (reversibleComp d.header) ours theirs)
   match g with
   | some g => return ("known", s!"group {g}")
-  | none => return ("NEW", detail ++ (if loneOdd d.header then " (lone odd sample: group C?)" else ""))
+  | none => return ("NEW", detail)
 
 /-! ## Minimisation -/
 

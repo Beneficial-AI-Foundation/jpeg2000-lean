@@ -1,21 +1,25 @@
 # Fuzz findings: disagreements with OpenJPEG on reversible components
 
-Task 9.7 (Plan.md §8.2, §8.6). `scripts/fuzz.sh --opj` compares our raw component planes with
-`opj_decompress` 2.5.3 on every mutated stream both decoders accept. This page explains every
-disagreement found on reversible (5/3) components in a 24 000-case campaign.
+Tasks 9.7, 9.11 and 9.24 (Plan.md §8.2, §8.6). `scripts/fuzz.sh --opj` compares our
+raw component planes with `opj_decompress` 2.5.3 on every mutated stream both decoders accept. This page explains every
+disagreement found on reversible (5/3) components: first in a 24 000-case campaign, then in one of
+500 000 cases.
 
-**Result.** No disagreement is a decoding error on our side. There are four causes:
+**Result.** No disagreement is a decoding error on our side. There are five causes. The
+case counts are those of the first campaign:
 
 | group | cases | first divergent stage | classification |
 |---|---|---|---|
 | A. ROI threshold | 45 | ROI descaling (Annex H) | OpenJPEG deviates; also on a conforming stream |
 | B. Missing tiles | 10 | tile placement | undefined by the standard |
 | C. Lone odd sample | 2 | inverse 5/3 (F.3.6) | undefined by the standard |
-| D. COC before COD | 1 | main header | OpenJPEG deviates; also on a conforming stream |
+| D. COC or POC before COD, QCC before QCD | 1 | main header | OpenJPEG deviates; also on a conforming stream |
+| E. No packet for the finest resolutions | 0 | number of inverse 5/3 levels, tile placement | undefined by the standard |
 
-The harness now recognises groups A, B and D and reports only other disagreements as new
-([The harness](#the-harness-task-911)). A second campaign (task 9.11) found no new disagreement,
-crash or limit escape, but two kinds of input that decode much too slowly
+The harness recognises all five groups and their combinations, and reports only other
+disagreements as new ([The harness](#the-harness-task-911)). It explains all 24 disagreements that a
+campaign of 500 000 cases had left as new ([Campaign of task 9.24](#campaign-of-task-924)).
+A second campaign (task 9.11) found no new disagreement, crash or limit escape, but two kinds of input that decode much too slowly
 ([Slow inputs](#slow-inputs-task-911)).
 
 ## What is evidence and what is interpretation
@@ -25,7 +29,8 @@ crash or limit escape, but two kinds of input that decode much too slowly
 * *Interpretation*: what T.800 requires. **The text of T.800 was not available** for this
   triage. Clause numbers come from this repository's module docs where they cite them, and
   otherwise from memory (marked "from memory"). Check them against the standard before
-  reporting anything upstream. Task 9.18 has since checked group A against the text.
+  reporting anything upstream. Task 9.18 has since checked group A against the text
+  (T.800 06/2019), and task 9.24 groups C, D and E.
 * `Spec.Decode.decode` agreeing with the fast decoder is evidence that our code implements our
   reading. It is not independent evidence that the reading is right. It also shares the fast
   header parser, so it says nothing about group D.
@@ -138,30 +143,49 @@ Cases: seed 700 cases 1190 and 1196, `jpx_numcomps-14.jpx`. Samples differ by ex
   **OpenJPEG** divides towards zero. They differ for odd negative values.
 * **Evidence of cause**: with OpenJPEG's five `/= 2` in `dwt.c` changed to a right shift, its
   output equals ours in both cases.
-* **Reading of T.800** (from memory): F.3.6 gives `X = Y/2` with no rounding rule. The forward
-  transform doubles the sample, so a fully decoded value is always even.
+* **In OpenJPEG's source** (`dwt.c`): `opj_idwt53_h` and `opj_idwt53_v` do `tiledp[0] /= 2` when the
+  line has one sample at an odd position, and a C division rounds towards zero.
+* **Checked against the text** (task 9.24, F.3.6): a signal of length one gives "X(i0) to Y(i0)/2 if
+  i0 is an odd integer", without a rounding rule. The forward transform doubles the sample, so a
+  fully decoded value is always even.
 
 Ledger decision 5.2 says valid streams cannot produce an odd value here. By reasoning (not
 tested), a 5/3 stream truncated to fewer coding passes might, because mid-point reconstruction can
 return an odd value. The result would still not be prescribed, since reconstruction of
 truncated coefficients is left to the decoder.
 
-## D. COC before COD: OpenJPEG deviates
+The campaign of 500 000 cases had 18 more cases, mutants of `jpx_numcomps-14`, `jp2k-resetprob-6`,
+`p1_07`, `p0_12` and `S2-31`. The emulation of this rounding reproduces every sample of all 18, in
+two of them (`p1_07`) together with group B. An 89-byte stream is in `Tests/FuzzRegressions.lean`
+(`loneOddSample`): coefficient −27, ours 114, OpenJPEG 115.
 
-Case: seed 1004 case 3773, `p0_14.j2k`, `splice@51+11` (default limits).
+## D. Marker segments before COD or QCD: OpenJPEG deviates
 
-* The splice inserts a COC marker for component 0 (3 levels, 32×32 blocks, style 52) *before* the
-  main COD (5 levels, style 0). This is the only case where Tier-2 already differs: 46 of 48
-  code-blocks.
-* **Ours**: the main COC overrides the main COD whatever their order (`JPEG2000/Header.lean`).
-* **OpenJPEG**: `opj_j2k_read_cod` copies the COD parameters to every component
-  (`opj_j2k_copy_tile_component_parameters`), which discards a COC already read.
-* **Reading of T.800** (A.6.1 and A.6.2; marker order from memory): a main COC overrides the main
-  COD for its component, and after SIZ the main-header marker segments may come in any order.
+T.800 gives the precedence without regard to order: main COC over main COD (A.6.1), main QCC over
+main QCD (A.6.4), POC over the progression of the COD (A.6.6). Apart from SOC, SOT, SOD, EOC and SIZ,
+"the marker segments can appear in any order within the respective headers" (A.3).
+All three were checked against the text (task 9.24). OpenJPEG reads the segments one by one, and an
+earlier one can lose its effect:
 
-The mutant's packets were coded with the COD parameters, so its image is meaningless either way.
-Conforming streams show the difference too. In this 100-byte stream from our encoder (4×1,
-8-bit), the COC holds the true style and the COD says "terminate every pass":
+| order | in OpenJPEG (`j2k.c`) | effect |
+|---|---|---|
+| COC, then COD | `opj_j2k_read_cod` copies its parameters to every component (`opj_j2k_copy_tile_component_parameters`) | the COC is lost |
+| QCC, then QCD | `opj_j2k_read_qcd` does the same (`opj_j2k_copy_tile_quantization_parameters`) | the QCC is lost |
+| POC, then COD | `opj_j2k_read_poc` limits `LYEpoc` to the number of layers, which is still 0 | the POC entries describe no packet |
+
+**Ours**: the order does not matter (`JPEG2000/Header.lean`).
+
+* COC: seed 1004 case 3773, `p0_14.j2k`, `splice@51+11` (default limits). The splice inserts a COC for
+  component 0 (3 levels, 32×32 blocks, style 52) before the main COD (5 levels, style 0). Tier-2
+  already differs, for 46 of 48 code-blocks.
+* QCC: seed 20001 case 28226 (`p0_14`) and seed 20002 case 170522 (`jpx_numcomps-14`).
+* POC: seed 20001 case 89331 (`p0_16`) and seed 20002 case 247050 (`jp2k-resetprob-6`). No packet is
+  read, so every coefficient is 0 and group E applies: the name is `D+E`. OpenJPEG writes the DC offset
+  into an area of the size of the lowest resolution, and 0 elsewhere.
+
+The mutants' images are meaningless either way, but conforming streams show the difference too. In
+this 100-byte stream from our encoder (4×1, 8-bit), the COC holds the true style and the COD says
+"terminate every pass":
 
 ```
 ff4fff510029000000000004000000010000000000000000000000040000000100000000000000000001070101
@@ -170,10 +194,50 @@ cfb41409dae0f96bffd9
 ```
 
 Ours gives the encoded samples 10, 200, 37, 90; OpenJPEG rejects the stream. With the two marker
-segments swapped, both give those samples.
+segments swapped, both give those samples. `Tests/FuzzRegressions.lean` has a stream for each of the
+other two orders (`qcc-before-qcd`, `poc-before-cod`). Ours gives the 16 encoded samples; OpenJPEG
+gives a wrong image without an error, and the right one with the segments in the usual order.
 
 Moving the COC segments before the COD in the T.803 streams `p0_06`, `p1_01` and `p1_07` leaves
 our output unchanged. OpenJPEG then decodes `p0_06` differently and rejects the other two.
+
+The emulation covers the main header only. The same functions read tile-part headers, so the same
+loss is to be expected there; no such case has turned up.
+
+## E. No packet for the finest resolutions: undefined by the standard
+
+Cases: seed 20002 case 178342 (`p0_15`) and, together with group A, case 68721 (`p0_03`). A flipped bit
+makes the main POC cover resolution 0 only, so the progression has no packet for resolution 1.
+
+* **Ours**: the missing coefficients are 0, and the image is reconstructed at full size.
+* **OpenJPEG**: the smaller image is written, unscaled, into the full-size output; the rest is 0.
+* **The rule**, per tile and per component. `opj_tcd_init_tile` sets `resno_decoded` to 0, and
+  `opj_t2_decode_packets` raises it to the highest resolution of any packet in the progression. A
+  packet counts even if the tile-part has no data left for it, so an ordinary truncated stream is
+  not affected. `opj_tcd_dwt_decode` then stops at that resolution, and `opj_j2k_update_image_data`
+  copies the image of that resolution to *its own* coordinates (those of the tile-component divided
+  by `2^(NL − r)`), minus the origin of the component.
+* **Several tiles**: the small image of a later tile can land on the area of an earlier one, and the
+  tile decoded last wins. A tile is decoded when its last tile-part (`TNsot`) has been read, tiles
+  without a known number at the end of the codestream (`opj_j2k_read_tile_header`). Checked with a
+  stream of two tiles in both orders.
+* With a component transform, components 0 to 2 must stop at the same resolution; otherwise
+  `opj_tcd_mct_decode` fails and OpenJPEG rejects the stream.
+* **Checked against the text** (task 9.24): with a POC, "the progression of every packet in the
+  codestream […] shall be defined in one or more POC marker segments" (A.6.6, B.12.2), and a packet
+  without data must still appear as an empty packet. A progression that leaves out a resolution
+  therefore does not conform, and the standard gives no value for the samples.
+
+`Tests/FuzzRegressions.lean` has one stream with one tile and one with two.
+
+## Two more differences in POC, not emulated
+
+Found by reading `opj_j2k_read_poc`, and confirmed on one small hand-made stream each. No fuzz case
+has shown them, and the harness would report them as new:
+
+* `CEpoc = 0` means 256 components (Table A.32). OpenJPEG takes it as 0, so the entry describes no packet.
+* A POC in a tile-part header replaces the main POC (A.6.6, B.12.2). OpenJPEG appends its entries to
+  those of the main POC, which the tile has inherited.
 
 ## Slow inputs (task 9.11)
 
@@ -213,18 +277,17 @@ exact-rational 9/7 fallback stalled seed 700 case 1135 for 3 min 42 s; that case
 Neither `JPEG2000.decode` nor `decodeCodestream` can reach `decodeCodestreamNarrow`.
 
 **Known groups.** On a disagreement the harness runs our decoder again with OpenJPEG's documented
-behaviour built in (`emulate`): the threshold of group A, the zero fill of group B, the dropped COC
-of group D, or a combination that the stream makes possible. The case is *known* only if
+behaviour built in (`emulate` in `Fuzz/OpenJPEG.lean`, one switch per group). The case is *known* only if
 
 * the unchanged emulation gives every sample of our output, and
-* the changed one gives every sample of OpenJPEG's.
+* the emulation with **every** change that the stream can trigger gives every sample of OpenJPEG's.
 
-Everything else is new and makes the exit status 1. Changing one sample of OpenJPEG's output in seed
-700 cases 155 and 256 turns both from known to new. Seeds 700 and 1004 give the 23 disagreements of
-the table above: 18 A, 2 B, 1 D, and the 2 cases of group C.
+OpenJPEG always has all five behaviours, so the harness does not search for a combination that
+fits. It only leaves out of the name the changes that make no difference, as in `known: group A+E`.
 
-Group C has no emulation and **counts as new**; the report adds `(lone odd sample: group C?)` when the
-stream has such a sample. Two of the 34 000 cases of both campaigns are in group C.
+Everything else is new and makes the exit status 1. `Tests/FuzzRegressions.lean` checks for each group
+that OpenJPEG's output is recognised, and that it is not when any one sample is changed. Seeds 700
+and 1004 give the 23 disagreements of the table above: 18 A, 2 B, 2 C, 1 D, none new.
 
 **Time and memory.** The cases run in a worker process. A thread in it ends the worker when one call
 of the decoder uses more than `--timeout-ms` of CPU time (10 s with tight limits, 120 s with default
@@ -270,10 +333,26 @@ and one segmentation fault (seed 9112 case 1330). Seeds 9112 and 9113 ran with 1
 and the digest of all samples were the same for all 4000 cases. Most of these images are small, so
 this exercises the parallel paths only lightly.
 
+### Campaign of task 9.24
+
+A campaign on commit `095b656` (seed 20001 with tight and 20002 with default limits, 250 000 cases
+each) had left 24 disagreements as new. Replayed, all are known: 16 C, 2 B+C, 2 D, 2 D+E, 1 E and
+1 A+E. None is an error of our decoder.
+
+A fresh campaign with the extended emulation, 0.09 CPU hours in all:
+
+| seed | limits | cases | accepted | agree | A | B | C | D | D+E | new | OpenJPEG crash / reject | skipped |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 30001 | tight | 30000 | 3396 | 2983 | 43 | 17 | 1 | 3 | 0 | 0 | 17 / 7 | 325 |
+| 30002 | default | 30000 | 3633 | 3187 | 55 | 29 | 2 | 1 | 1 | 0 | 34 / 10 | 314 |
+
+No crash, hang, memory abort or limit escape. Six cases with default limits were slow; the slowest
+took 1.7 s of CPU time.
+
 ## Suggested follow-up tasks
 
 1. Reduce the cost of a small tile-component (first slow input above).
 2. Give the wide 9/7 and ICT path a fixed-width kernel (second slow input above).
 3. Decide whether strict mode should reject codestreams with missing tiles (group B).
-4. Report group A to OpenJPEG (checked against the text of T.800 by task 9.18), and group D after the
-   same check.
+4. Report groups A and D to OpenJPEG (both checked against the text of T.800), and the two POC
+   differences.
