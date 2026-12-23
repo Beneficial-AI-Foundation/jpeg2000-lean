@@ -167,7 +167,8 @@ our output unchanged. OpenJPEG then decodes `p0_06` differently and rejects the 
 ## Slow inputs (task 9.11)
 
 Both decode correctly, stay within `Limits` and take time linear in the image, but far too much of
-it. They are open. With `Limits.strict` the first costs at most about 0.03 s and the second about
+it. The first is fixed (task 9.16: 1.7 CPU s for the 334-byte stream, A6 in `docs/adversarial.md`); the
+second is task 9.17. The times below are from before the fixes. With `Limits.strict` the first costs at most about 0.03 s and the second about
 2.5 s (calculated from the costs per unit below). Times are from a shared 8-core arm64 machine.
 
 **Many small tiles.** Tiles with one sample per component cost about 13 µs of wall time and

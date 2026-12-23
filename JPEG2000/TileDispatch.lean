@@ -147,14 +147,19 @@ theorem component_batch (L : Limits) (n : Nat) (h : Header) (data : ByteArray)
 
 /-- Reconstruct up to `Parallel.transformWidth L` tile-components at once (task 8.3b). The
 components are joined in SIZ order, so the first failing component supplies the error.
-`innerLimits` turns nested Tier-1 tasks off when tiles and components suffice (task 8.3d). -/
+`innerLimits` turns nested Tier-1 tasks off when tiles and components suffice (task 8.3d).
+Components of fewer than `Parallel.compTaskSamples` samples on average run on the calling
+thread, because a task would cost more than they do (task 9.16). -/
 def tilePar (L : Limits) (h : Header) (data : ByteArray) (g : Progression.Layout) (coding : Coding)
     (store : Option TileCodeBlocks) (reduce : Nat) : Except Error (Array Source) := do
-  L.check Assemble.loc .workSamples (g.comps.foldl (fun n tc =>
-    n + Tier2.Geometry.rectArea (Assemble.reduceRect tc.rect reduce)) 0)
+  let samples := g.comps.foldl (fun n tc =>
+    n + Tier2.Geometry.rectArea (Assemble.reduceRect tc.rect reduce)) 0
+  L.check Assemble.loc .workSamples samples
   let inner := innerLimits L h g.numComps
-  let ps ← Parallel.mapList L (fun c => component inner h data g coding store c reduce)
-    (List.finRange g.numComps)
+  let ps ← if g.numComps * Parallel.compTaskSamples ≤ samples then
+      Parallel.mapList L (fun c => component inner h data g coding store c reduce)
+        (List.finRange g.numComps)
+    else g.comps.mapFinIdxM fun i _ hi => component inner h data g coding store ⟨i, hi⟩ reduce
   sources L (coding.mctApplies h.siz) ps
 
 /-- The compiled decoder runs `tilePar`; every proof about `tile` applies to it unchanged. -/
@@ -169,5 +174,6 @@ def tilePar (L : Limits) (h : Header) (data : ByteArray) (g : Progression.Layout
     · rfl
   simp only [same]
   rw [Parallel.mapList_eq, ← Parallel.mapFinIdxM_eq g.comps g.numComps rfl]
+  simp only [ite_self]
 
 end JPEG2000.TileDispatch

@@ -1,5 +1,6 @@
 import JPEG2000.Error
 import JPEG2000.Limits
+import JPEG2000.Pow2
 import JPEG2000.Bytes
 import JPEG2000.WidePlane
 import JPEG2000.WideOutput

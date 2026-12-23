@@ -4,6 +4,7 @@ import JPEG2000.Bytes
 import JPEG2000.Box
 import JPEG2000.Marker
 import JPEG2000.TilePart
+import JPEG2000.Pow2
 
 /-!
 # Codestream header: main + tile-part headers merged and validated
@@ -199,6 +200,28 @@ def cdivPowI (a : Int) (k : Nat) : Int := -((-a) / ((2 : Int) ^ k))
 /-- `⌈a / 2^k⌉` on naturals. -/
 def cdivPow (a k : Nat) : Nat := cdiv a (2 ^ k)
 
+/-- `cdivPowI` without GMP powers (task 9.16). -/
+def cdivPowIFast (a : Int) (k : Nat) : Int := if k = 0 then a else -((-a) / pow2I k)
+
+/-- The compiled decoder divides by a power computed in one machine word. -/
+@[csimp] theorem cdivPowI_eq_fast : @cdivPowI = @cdivPowIFast := by
+  funext a k
+  unfold cdivPowI cdivPowIFast
+  split
+  · rename_i h; subst h; simp
+  · rw [pow2I_eq]
+
+/-- `cdivPow` without GMP powers (task 9.16). -/
+def cdivPowFast (a k : Nat) : Nat := if k = 0 then a else cdiv a (pow2 k)
+
+/-- The compiled decoder divides by a power computed in one machine word. -/
+@[csimp] theorem cdivPow_eq_fast : @cdivPow = @cdivPowFast := by
+  funext a k
+  unfold cdivPow cdivPowFast
+  split
+  · rename_i h; subst h; simp [cdiv]
+  · rw [pow2_eq]
+
 /-- The tile rectangle of tile `t` (B.3, B-6/B-7): `p = t mod numTilesX`, `q = t / numTilesX`,
 `tx0 = max(XTOsiz + p·XTsiz, XOsiz)`, `tx1 = min(XTOsiz + (p+1)·XTsiz, Xsiz)`. -/
 def tileRect (s : SIZ) (t : Nat) : Rect :=
@@ -246,6 +269,18 @@ def numPrecincts (rr : Rect) (pp : Precinct) : Nat :=
     (cdivPow rr.x1 pp.ppx.toNat - rr.x0 / 2 ^ pp.ppx.toNat) *
       (cdivPow rr.y1 pp.ppy.toNat - rr.y0 / 2 ^ pp.ppy.toNat)
 
+/-- `numPrecincts` without GMP powers (task 9.16). -/
+def numPrecinctsFast (rr : Rect) (pp : Precinct) : Nat :=
+  if rr.x1 ≤ rr.x0 ∨ rr.y1 ≤ rr.y0 then 0
+  else
+    (cdivPow rr.x1 pp.ppx.toNat - rr.x0 / pow2 pp.ppx.toNat) *
+      (cdivPow rr.y1 pp.ppy.toNat - rr.y0 / pow2 pp.ppy.toNat)
+
+/-- The compiled decoder counts precincts with machine-word powers. -/
+@[csimp] theorem numPrecincts_eq_fast : @numPrecincts = @numPrecinctsFast := by
+  funext rr pp
+  simp only [numPrecincts, numPrecinctsFast, pow2_eq]
+
 /-- One band extent along one axis (B-15): `⌈(tc0 − 2^(nb−1)·o) / 2^nb⌉ … ⌈(tc1 − …)/2^nb⌉`,
 then the number of code-blocks `⌈b1/2^e⌉ − ⌊b0/2^e⌋` along it (0 if the band is empty). -/
 def bandBlocks1 (c0 c1 nb o e : Nat) : Nat :=
@@ -254,6 +289,19 @@ def bandBlocks1 (c0 c1 nb o e : Nat) : Nat :=
   let b1 := cdivPowI ((c1 : Int) - off) nb
   if b1 ≤ b0 then 0
   else (cdivPowI b1 e - (b0 / (2 : Int) ^ e)).toNat
+
+/-- `bandBlocks1` without GMP powers (task 9.16). -/
+def bandBlocks1Fast (c0 c1 nb o e : Nat) : Nat :=
+  let off : Int := if o = 0 ∨ nb = 0 then 0 else pow2I (nb - 1)
+  let b0 := cdivPowI ((c0 : Int) - off) nb
+  let b1 := cdivPowI ((c1 : Int) - off) nb
+  if b1 ≤ b0 then 0
+  else (cdivPowI b1 e - (b0 / pow2I e)).toNat
+
+/-- The compiled decoder counts code-blocks with machine-word powers. -/
+@[csimp] theorem bandBlocks1_eq_fast : @bandBlocks1 = @bandBlocks1Fast := by
+  funext c0 c1 nb o e
+  simp only [bandBlocks1, bandBlocks1Fast, pow2I_eq]
 
 /-- Number of code-blocks of resolution `r` of a tile-component (B.5–B.7): over its bands
 (LL at `r = 0`, `nb = NL`; HL, LH, HH above, `nb = NL − r + 1`), counted with the effective

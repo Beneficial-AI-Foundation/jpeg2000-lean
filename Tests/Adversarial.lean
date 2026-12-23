@@ -104,6 +104,8 @@ structure Case where
   dflt : Expect := strict
   /-- A stream whose pixels a successful decode must reproduce. -/
   ref : Option ByteArray := none
+  /-- A time bound tighter than `timeBoundMs`, in milliseconds. -/
+  ms : Option Nat := none
 
 /-- Time bound of one decode, in milliseconds. -/
 def timeBoundMs : Nat := 10000
@@ -290,6 +292,26 @@ def tileCount : List Case :=
     { name := "tiles: first tile outside the image",
       data := build { g with siz := { g.siz with xsiz := 0xFFFFFFFF, xosiz := 0xFFFFFFEF, xtsiz := 1 } },
       strict := .malformed .marker "first tile does not meet" } ]
+
+/-- Class 1, one-sample tiles (task 9.16): `n` tiles of 64 components in a row, of which the first
+`present` have data, `body` for each component. -/
+def tinyTiles (n present : Nat) (body : List UInt8) : ByteArray :=
+  let data := ba (List.replicate 64 body).flatten
+  build { (plain n 1 64 0 .empty).tiles 1 1 with
+    parts := (List.range present).map fun i => { isot := i, data } }
+
+/-- Tiles so small that everything but the samples dominates. The time bounds are less than half of
+what the decoder took before task 9.16, and about four times or more what it takes now. The pixels must
+be those of the same image sent as one empty tile. -/
+def tinyTileCases : List Case :=
+  [ { name := "tiles: 16384 one-sample tiles x 64 components, one present",
+      data := tinyTiles 16384 1 [0], strict := .limit .marker .components,
+      dflt := .image 16384 1 64, ms := some 4000,
+      ref := build (plain 16384 1 64 0 (zeros 64)) },
+    { name := "tiles: 8192 one-sample tiles x 64 components, all empty",
+      data := tinyTiles 8192 8192 [0], strict := .limit .marker .components,
+      dflt := .image 8192 1 64, ms := some 2000,
+      ref := build (plain 8192 1 64 0 (zeros 64)) } ]
 
 /-- Class 2: zero-sized, tiny and very many precincts. -/
 def precinctCases : List Case :=
@@ -998,7 +1020,8 @@ def shortCases : List Case :=
 
 /-- Every case, by class. -/
 def classes : List (String × List Case) :=
-  [ ("controls", controls), ("tile counts", tileCount), ("precincts", precinctCases),
+  [ ("controls", controls), ("tile counts", tileCount), ("tiny tiles", tinyTileCases),
+    ("precincts", precinctCases),
     ("code-block sizes", codeBlockCases), ("tag trees", tagTreeCases), ("passes", passCases),
     ("tile-parts", tilePartCases), ("POC", pocCases), ("SIZ", sizCases),
     ("sub-sampling", subsamplingCases), ("component mismatch", mismatchCases),
@@ -1072,7 +1095,8 @@ def runCase (verbose : Bool) (c : Case) (lname : String) (L : Limits) (e : Expec
   if verbose then IO.println s!"    {c.name} [{lname}]: {describe r} ({c.data.size} bytes, {ms} ms)"
   let mut f := 0
   f := f + (← expect s!"{c.name} [{lname}]: got {describe r}, expected {repr e}" (e.holds L r))
-  f := f + (← expect s!"{c.name} [{lname}]: {ms} ms > {timeBoundMs} ms" (ms ≤ timeBoundMs))
+  let bound := c.ms.getD timeBoundMs
+  f := f + (← expect s!"{c.name} [{lname}]: {ms} ms > {bound} ms" (ms ≤ bound))
   match c.ref, r with
   | some ref, .ok d =>
     let same := match run1 {} ref with

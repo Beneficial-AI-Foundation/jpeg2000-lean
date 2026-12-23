@@ -207,6 +207,25 @@ def nativeFromHeader (L : Limits) (h : Header) (data : ByteArray) (reduce : Nat)
     (fun dst t => NativeOutput.writeTile L h.siz reduce t.layout t.coding dst t.sources)
     fun ds sat => ⟨h, reduce, ds.map .native, sat⟩
 
+/-- `nativeFromHeader` with every tile's header entry looked up once for the image (task 9.16). -/
+def nativeFromHeaderFast (L : Limits) (h : Header) (data : ByteArray) (reduce : Nat) :
+    Except Error CodestreamImage := do
+  let initial ← NativeOutput.allocOutput L h.siz reduce
+  let tbl := tileTable h
+  withTiles L h data initial (fun t => centeredTile L (onlyTile tbl h t) data reduce t) (·.saturated)
+    (fun dst t => NativeOutput.writeTile L h.siz reduce t.layout t.coding dst t.sources)
+    fun ds sat => ⟨h, reduce, ds.map .native, sat⟩
+
+/-- The compiled decoder runs `nativeFromHeaderFast`; proofs about `nativeFromHeader` are
+unchanged. -/
+@[csimp] theorem nativeFromHeader_eq_fast : @nativeFromHeader = @nativeFromHeaderFast := by
+  funext L h data reduce
+  unfold nativeFromHeader nativeFromHeaderFast
+  have same : (fun t => centeredTile L (onlyTile (tileTable h) h t) data reduce t) =
+      centeredTile L h data reduce := by
+    funext t tcb; exact centeredTile_onlyTile ..
+  simp only [same]
+
 end Decode
 
 /-- Decode a raw or JP2-wrapped codestream with checked component and colour reconstruction.

@@ -2455,3 +2455,30 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.Spec.Lenient.tilePackets_work
 #print axioms JPEG2000.Spec.Lenient.lenient_work
 #print axioms JPEG2000.decodeLenient
+
+-- Phase 9, task 9.16: machine-word powers and one header lookup per tile for tiny and missing tiles
+#print axioms JPEG2000.Decode.tileTable_get
+#print axioms JPEG2000.Decode.ofHeader_onlyTile
+#print axioms JPEG2000.Decode.packetStepAt_eq
+#print axioms JPEG2000.Decode.centeredTile_onlyTile
+#print axioms JPEG2000.Decode.nativeFromHeader_eq_fast
+#print axioms JPEG2000.Header.cdivPowI_eq_fast
+#print axioms JPEG2000.Header.cdivPow_eq_fast
+#print axioms JPEG2000.Header.numPrecincts_eq_fast
+#print axioms JPEG2000.Header.bandBlocks1_eq_fast
+#print axioms JPEG2000.MCT.DcShift.make_eq_fast
+#print axioms JPEG2000.pow2_eq
+#print axioms JPEG2000.pow2I_eq
+#print axioms JPEG2000.Progression.Layout.refX_eq_fast
+#print axioms JPEG2000.Progression.Layout.refY_eq_fast
+#print axioms JPEG2000.Tier2.Geometry.bandCoord_eq_fast
+#print axioms JPEG2000.Tier2.Geometry.gridCount_eq_fast
+#print axioms JPEG2000.Tier2.Geometry.resolution_eq_fast
+#print axioms JPEG2000.Tier2.Geometry.ResolutionGeom.refStepX_eq_fast
+#print axioms JPEG2000.Tier2.Geometry.ResolutionGeom.refStepY_eq_fast
+#print axioms JPEG2000.Tier2.Geometry.codeBlocksOf_eq_fast
+#print axioms JPEG2000.Tier2.Geometry.precinctBandRect_eq_fast
+#print axioms JPEG2000.Tier2.Geometry.precinct_eq_fast
+#print axioms JPEG2000.Spec.MCT.dcOffset_eq_fast
+#print axioms JPEG2000.Spec.MCT.sampleMin_eq_fast
+#print axioms JPEG2000.Spec.MCT.sampleMax_eq_fast
