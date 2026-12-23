@@ -24,6 +24,8 @@ sums over all components. Then
 `iterationWork_eq_idx` and `forPackets_eq_idx` prove both equal to the reference, for every
 layout, order, `POC` list and callback, including the first error of the callback. The equality
 needs no well-formedness hypothesis.
+
+Tiles with a long `POC` list use `ProgressionPlan` instead (task 9.21).
 -/
 
 namespace JPEG2000.Progression
@@ -226,7 +228,8 @@ private theorem row_build (g : Layout) {r : Nat} (h : r < g.maxLevels + 1) :
 
 /-! ## The packet budget -/
 
-private theorem foldl_sum {α : Type} (xs : List α) (f : α → Nat) (a : Nat) :
+/-- A fold that adds is a sum. -/
+theorem foldl_sum {α : Type} (xs : List α) (f : α → Nat) (a : Nat) :
     xs.foldl (fun n x => n + f x) a = a + (xs.map f).sum := by
   induction xs generalizing a with
   | nil => simp
@@ -238,7 +241,8 @@ private theorem sum_add {α : Type} (xs : List α) (f h : α → Nat) :
   | nil => rfl
   | cons x xs ih => simp only [List.map_cons, List.sum_cons, ih]; omega
 
-private theorem sum_swap {α γ : Type} (xs : List α) (ys : List γ) (f : α → γ → Nat) :
+/-- Two sums can be exchanged. -/
+theorem sum_swap {α γ : Type} (xs : List α) (ys : List γ) (f : α → γ → Nat) :
     (xs.map fun x => (ys.map fun y => f x y).sum).sum =
       (ys.map fun y => (xs.map fun x => f x y).sum).sum := by
   induction xs with
@@ -270,7 +274,8 @@ section
 variable {m : Type → Type} [Monad m] [LawfulMonad m] {β : Type}
 
 omit [LawfulMonad m] in
-private theorem forRange_foldlM (s n : Nat) (f : β → Nat → m β) (b : β) :
+/-- `forRange` folds over a range. -/
+theorem forRange_foldlM (s n : Nat) (f : β → Nat → m β) (b : β) :
     forRange s n f b = (List.range' s n).foldlM f b := by
   induction n generalizing s b with
   | zero => rfl
@@ -497,7 +502,8 @@ theorem active_nonempty {g : Layout} {v : Volume} {a : Nat × Array (Nat × Nat)
   rw [row, mem_segment] at he
   omega
 
-private theorem posKey_inj {g : Layout} {o : Progression} {a b : PrecRef}
+/-- The order key of a precinct determines it. -/
+theorem posKey_inj {g : Layout} {o : Progression} {a b : PrecRef}
     (h : posKey g o a = posKey g o b) : a = b := by
   obtain ⟨i, r, k⟩ := a
   obtain ⟨i', r', k'⟩ := b
@@ -585,7 +591,8 @@ theorem forVolume_eq_active (g : Layout) (v : Volume) (skip : PacketId → Bool)
 
 /-! ### Earlier volumes -/
 
-private theorem foldlM_flat {α γ : Type} (F : β → γ → m β) (h : α → List γ) (xs : List α) (b : β) :
+/-- A fold over a flattened list is a nested fold. -/
+theorem foldlM_flat {α γ : Type} (F : β → γ → m β) (h : α → List γ) (xs : List α) (b : β) :
     (xs.flatMap h).foldlM F b = xs.foldlM (fun b x => (h x).foldlM F b) b := by
   induction xs generalizing b with
   | nil => rfl
@@ -604,7 +611,8 @@ def packetList (g : Layout) (v : Volume) : List PacketId :=
           (List.range' 0 (g.numPrecincts i r)).map fun k => ⟨l, r, i, k⟩
   | _ => (sortedPrecincts g v).flatMap fun e => (List.range' 0 (v.le g)).map e.packet
 
-private theorem forVolume_list (g : Layout) (v : Volume) (f : β → PacketId → m β) (b : β) :
+/-- `forVolume` folds over `packetList`. -/
+theorem forVolume_list (g : Layout) (v : Volume) (f : β → PacketId → m β) (b : β) :
     forVolume g v f b = (packetList g v).foldlM f b := by
   unfold forVolume packetList
   cases v.order <;>

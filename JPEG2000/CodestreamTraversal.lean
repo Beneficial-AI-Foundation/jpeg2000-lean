@@ -145,6 +145,50 @@ theorem packetStepAt_eq (L : Limits) (h : Header) (data : ByteArray) (idx : Arra
   unfold packetStepAt packetStep Tier2.Headers.decodeWithStream Tier2.Packet.decodeTilePacketsWith
   simp only [ofHeader_onlyTile]
 
+/-- `Tier2.Headers.decodeWithStream` with a plan for the `POC` list (task 9.21). -/
+def decodeWithStreamPlan (P : Progression.Plan) (L : Limits) (h : Header) (data : ByteArray)
+    (tp : TileParams) (hs : Option Tier2.Headers.HeaderStream) (passesBefore : Nat) :
+    Except Error Tier2.Packet.TileCodeBlocks := do
+  let t ← Tier2.Packet.decodeTilePacketsPlan P L h data tp (hs.map (·.bytes)) passesBefore
+  if let some s := hs then
+    if t.headerStreamConsumed != s.bytes.size then
+      throw (.malformed (.atOffset .tier2 t.headerStreamConsumed)
+        s!"tile {tp.index}: {s.bytes.size - t.headerStreamConsumed} bytes of packed packet headers left over")
+  return t
+
+/-- No plan changes a tile's packets or its first error. -/
+theorem decodeWithStreamPlan_eq (P : Progression.Plan) :
+    decodeWithStreamPlan P = Tier2.Headers.decodeWithStream := by
+  funext L h data tp hs passesBefore
+  unfold decodeWithStreamPlan Tier2.Headers.decodeWithStream
+  simp only [Tier2.Packet.decodeTilePacketsPlan_eq]
+  rfl
+
+/-- `packetStepAt` with the main header's plan. -/
+@[inline] def packetStepPlan (P : Progression.Plan) (tbl : Array (Option TileParams)) (L : Limits)
+    (h : Header) (data : ByteArray) (idx : Array (Array Nat)) (s : Nat × Nat) (t : Nat) :
+    Except Error ((Nat × Option Tier2.Packet.TileCodeBlocks) × Nat × Nat) := do
+  let (passes, j) := s
+  let present := match h.tiles[j]? with
+    | some tp => if tp.index = t then some tp else none
+    | none => none
+  let tcb ← match present with
+    | some tp => do
+      let hs ← Tier2.Headers.headerStreamAt h data tp (idx.getD j #[])
+      let x ← decodeWithStreamPlan P L (onlyTile tbl h tp.index) data tp hs passes
+      pure (some x)
+    | none => pure none
+  return ((t, tcb), (match tcb with | some x => passes + x.passes | none => passes),
+    if present.isSome then j + 1 else j)
+
+/-- No plan changes a Tier-2 step or its error. -/
+theorem packetStepPlan_eq (P : Progression.Plan) (L : Limits) (h : Header) (data : ByteArray)
+    (idx : Array (Array Nat)) :
+    packetStepPlan P (tileTable h) L h data idx = packetStep L h data idx := by
+  rw [← packetStepAt_eq]
+  funext s t
+  simp only [packetStepPlan, packetStepAt, decodeWithStreamPlan_eq]
+
 /-- Ordered placement of one reconstructed tile, with its saturation count. -/
 @[inline] def placeOut {P T : Type} (saturated : T → Nat) (write : P → T → Except Error P)
     (s : P × Nat) (out : T) : Except Error (P × Nat) := do
@@ -168,15 +212,16 @@ tiles too small for a task to pay (`Parallel.worthTileTask`, task 9.16). -/
     Except Error α := do
   let idx ← if h.ppm.segments.isEmpty then pure #[] else Tier2.Headers.ppmChunkIndex L h
   let tbl := tileTable h
+  let plan := Progression.Plan.ofHeader h
   let w := Parallel.transformWidth L
   let grid := List.range (numTiles h.siz)
   let r ← if pos : (2 ≤ w ∧ 2 ≤ numTiles h.siz) ∧
       Parallel.worthTileTask (tileSamples h.siz) h.siz.csiz then
-      Parallel.pipeline w (by omega) (packetStepAt tbl L h data idx)
+      Parallel.pipeline w (by omega) (packetStepPlan plan tbl L h data idx)
         (fun job => Task.spawn fun _ => tile job.1 job.2)
         (fun s job => job.get >>= placeOut saturated write s) grid (0, 0) (initial, 0)
     else
-      Parallel.interleave (packetStepAt tbl L h data idx)
+      Parallel.interleave (packetStepPlan plan tbl L h data idx)
         (fun s job => tile job.1 job.2 >>= placeOut saturated write s) grid (0, 0) (initial, 0)
   return finish r.2.1 r.2.2
 
@@ -184,7 +229,7 @@ tiles too small for a task to pay (`Parallel.worthTileTask`, task 9.16). -/
 @[csimp] theorem withTiles_eq_par : @withTiles = @withTilesPar := by
   funext P T α L h data initial tile saturated write finish
   unfold withTiles withTilesPar
-  simp only [packetStepAt_eq]
+  simp only [packetStepPlan_eq]
   simp only [Std.Legacy.Range.forIn_eq_forIn_range', Std.Legacy.Range.size, Nat.sub_zero,
     Nat.add_sub_cancel, Nat.div_one, ← List.range_eq_range']
   split <;>

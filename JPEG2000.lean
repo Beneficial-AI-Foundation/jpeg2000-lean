@@ -32,6 +32,7 @@ import JPEG2000.Tier1.WideSegmentsRef
 import JPEG2000.Tier1.WideSegments
 import JPEG2000.Progression
 import JPEG2000.ProgressionIndex
+import JPEG2000.ProgressionPlan
 import JPEG2000.Tier2.Packet
 import JPEG2000.DWTLines
 import JPEG2000.DWT53

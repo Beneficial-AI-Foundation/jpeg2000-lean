@@ -295,6 +295,22 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.Progression.forVolume_eq_active
 #print axioms JPEG2000.Progression.forPackets_eq_idx
 #print axioms JPEG2000.Tier2.Packet.decodeTilePacketsWith_eq_idx
+-- Task 9.21: long POC lists by tracks and one plan per image
+#print axioms JPEG2000.Progression.foldl_sum
+#print axioms JPEG2000.Progression.sum_swap
+#print axioms JPEG2000.Progression.forRange_foldlM
+#print axioms JPEG2000.Progression.posKey_inj
+#print axioms JPEG2000.Progression.foldlM_flat
+#print axioms JPEG2000.Progression.forVolume_list
+#print axioms JPEG2000.Progression.Plan.route_work
+#print axioms JPEG2000.Progression.Plan.route_forPackets
+#print axioms JPEG2000.Tier2.Packet.decodeTilePacketsPlan_eq
+#print axioms JPEG2000.Tier2.Packet.decodeTilePacketsWith_eq_fast
+#print axioms JPEG2000.Decode.decodeWithStreamPlan_eq
+#print axioms JPEG2000.Decode.packetStepPlan_eq
+#print axioms JPEG2000.Lenient.tilePacketsPlan_eq
+#print axioms JPEG2000.Lenient.readTilePlan_eq
+#print axioms JPEG2000.Lenient.readStepPlan_eq
 
 -- Phase 5, task 5.2: 5/3 DWT, C6 (Spec/DWT53.lean, JPEG2000/DWT53.lean)
 #print axioms JPEG2000.DWT53.idx_lt

@@ -630,8 +630,14 @@ the window bounds hold with room to spare. `tilesRead` follows the same conditio
 The compiled loop also keeps `Decode.tileTable`, one pointer per tile of the grid (at
 most `maxTiles`), built twice per decode. Each Tier-2 step and each reconstruction gets
 a header record that lists only its own tile. The meters do not count the table or
-these records. `packetStepAt_eq` shows that the compiled step is the `packetStep` of
+these records. `packetStepPlan_eq` shows that the compiled step is the `packetStep` of
 the theorems.
+
+**Packet iteration with long `POC` lists (task 9.21).** `Compiled.PacketIndex.packet_stage` meters the
+indexed iteration of task 9.8. Since task 9.21 the compiled decoder runs that code only for lists of up
+to 8 volumes. For longer lists it uses the plan of `JPEG2000/ProgressionPlan.lean`, which returns the
+same packets and errors (`decodeTilePacketsWith_eq_fast`) but has no meter: for these streams the
+packet-iteration part of the compiled totals is the price of the 9.8 code, not of the code that runs.
 
 **Storage held at once.** `window_storage` takes any set of tiles that the window
 can hold, each at any moment of its reconstruction. Together they fit

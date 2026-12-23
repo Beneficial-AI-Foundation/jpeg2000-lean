@@ -545,6 +545,45 @@ def columns (n nc nl : Nat) (es : Array PocEntry) : ByteArray :=
   build { s.add Code.POC (Encode.Marker.serializePOC nc ⟨es⟩) with
     parts := (List.range n).map fun t => { isot := t, data := zeros (nc * (nl + 1)) } }
 
+/-- As `columns` for one resolution, with `nl` layers and other marker segments in the tile-parts. -/
+def layered (n nc nl : Nat) (es : Array PocEntry) (segs : List Seg := []) (bytes : Nat := nc) :
+    ByteArray :=
+  let s := (plain n 1 nc 0 .empty).tiles 1 1
+  build { s.add Code.POC (Encode.Marker.serializePOC nc ⟨es⟩) with
+    cod := { s.cod with layers := nl.toUInt16 }
+    parts := (List.range n).map fun t => { isot := t, segs, data := zeros bytes } }
+
+/-- `POC` lists of a main header that applies to many tiles (docs/adversarial.md, "Tiles × `POC`
+entries", task 9.21). Before that task each took longer than its time bound. -/
+def pocTileCases : List Case :=
+  let e : PocEntry := { resStart := 0, compStart := 0, layerEnd := 1, resEnd := 1,
+                        compEndRaw := 1, order := .lrcp }
+  let order (j : Nat) : Progression := #[.lrcp, .rlcp, .rpcl, .pcrl, .cprl].getD (j % 5) .lrcp
+  let cod2 : Seg := (Code.COD, Encode.Marker.serializeCOD { (plain 1 1 64 0 .empty).cod with layers := 2 })
+  let limited (k : LimitKind) : Expect := .limit .marker k
+  [ { name := "POC: 4096 repeats, 16000 tiles",
+      data := layered 16000 1 1 (Array.replicate 4096 e),
+      strict := limited .pocEntries, dflt := .image 16000 1 1, ms := some 1500 },
+    { name := "POC: 720 repeats in RPCL, 64 components, 1000 tiles",
+      data := layered 1000 64 1 (Array.replicate 720 { e with compEndRaw := 64, order := .rpcl }),
+      strict := limited .components, dflt := .image 1000 1 64, ms := some 700 },
+    { name := "POC: two halves, then 900 overlapping volumes, 1000 tiles",
+      data := layered 1000 64 1 (#[{ e with compEndRaw := 32, order := .rpcl },
+          { e with compStart := 32, compEndRaw := 64, order := .rpcl }] ++
+        (Array.range 900).map fun j => { e with
+          compStart := (j % 32).toUInt16, compEndRaw := (64 - j / 32).toUInt16, order := order j }),
+      strict := limited .components, dflt := .image 1000 1 64, ms := some 500 },
+    { name := "POC: 365 volumes of one more layer each, 200 tiles",
+      data := layered 200 1 365 ((Array.range 365).map fun j =>
+        { e with layerEnd := (j + 1).toUInt16, order := order j }) (bytes := 365),
+      strict := limited .layers, dflt := .image 200 1 1, ms := some 600 },
+    { name := "POC: 4096 volumes, 1000 tiles with their own COD",
+      data := layered 1000 64 1 (Array.replicate 700 { e with compEndRaw := 64, order := .rpcl } ++
+        (Array.range 3396).map fun j => { e with
+          resStart := 1, resEnd := 2, compStart := (j % 64).toUInt16, compEndRaw := 64 })
+        (segs := [cod2]),
+      strict := limited .components, dflt := .image 1000 1 64, ms := some 1200 } ]
+
 /-- Class 7: progression-order-change loops. -/
 def pocCases : List Case :=
   let g := baseStream 1
@@ -1083,7 +1122,7 @@ def classes : List (String × List Case) :=
   [ ("controls", controls), ("tile counts", tileCount), ("tiny tiles", tinyTileCases),
     ("precincts", precinctCases),
     ("code-block sizes", codeBlockCases), ("tag trees", tagTreeCases), ("passes", passCases),
-    ("tile-parts", tilePartCases), ("POC", pocCases), ("SIZ", sizCases),
+    ("tile-parts", tilePartCases), ("POC", pocCases ++ pocTileCases), ("SIZ", sizCases),
     ("sub-sampling", subsamplingCases), ("component mismatch", mismatchCases),
     ("palette", paletteCases), ("boxes", boxCases), ("PPM/PPT", packedCases),
     ("pointers", pointerCases ++ repeatedPointerCases), ("levels and layers", levelCases ++ resolutionCases),
@@ -1197,6 +1236,47 @@ def truncation (lname : String) (L : Limits) : IO Nat := do
       ((List.range jp2.size).filter fun n => n == b0 || (b1 < n && n != body - 8))))
   return f
 
+/-- The packets of a tile as the compiled decoder finds them with a plan, and as the reference
+defines them, for pseudo-random `POC` lists of 9 to 40 entries on tiles with two resolutions and
+sub-sampled components. The plan is the tile's own, one for more layers, or one for another list. -/
+def packetRoutes : IO Nat := do
+  let mut f := 0
+  let mut x := 12345
+  for round in [0:120] do
+    let mut es : Array PocEntry := #[]
+    for _ in [0:9 + round % 32] do
+      let mut d : Array Nat := #[]
+      for _ in [0:6] do
+        x := (x * 1103515245 + 12345) % 2147483648
+        d := d.push (x / 65536)
+      let at' (i : Nat) := d.getD i 0
+      let rs := at' 0 % 3
+      let cs := at' 1 % 4
+      es := es.push { resStart := rs.toUInt8, resEnd := (rs + 1 + at' 2 % 3).toUInt8,
+                      compStart := cs.toUInt16, compEndRaw := (cs + 1 + at' 3 % 4).toUInt16,
+                      layerEnd := (1 + at' 4 % 5).toUInt16,
+                      order := #[.lrcp, .rlcp, .rpcl, .pcrl, .cprl].getD (at' 5 % 5) .lrcp }
+    let base := (plain 24 24 4 2 .empty).precincts (1 + round % 3)
+    let comps := base.siz.components.mapIdx fun i c => if i % 2 = 1 then { c with dx := 2, dy := 3 } else c
+    let s := { base with siz := { base.siz with components := comps }, cod := { base.cod with layers := 4 } }
+    let bytes := build { (s.tiles 7 9).add Code.POC (Encode.Marker.serializePOC 4 ⟨es⟩) with
+      parts := [{ isot := 0, data := .empty }] }
+    match Header.parse {} bytes with
+    | .error e => f := f + (← expect s!"packet routes: header {toString e}" false)
+    | .ok h =>
+      for t in [0, 1, numTiles h.siz - 1] do
+        let .ok (g, c) := Progression.Layout.ofHeader h t
+          | f := f + (← expect s!"packet routes: layout of tile {t}" false)
+        let push (a : Array Progression.PacketId) (p : Progression.PacketId) := (pure (a.push p) : Id _)
+        let want := Id.run (Progression.forPackets g c.progression c.poc push #[])
+        for P in [Progression.Plan.ofHeader h, .make c.poc 4 9 2, .make (c.poc.push default) 4 4 2, .none] do
+          let r := P.route g c.progression c.poc
+          let same := Id.run (r.forPackets g c.poc push #[]) == want &&
+            r.work g == Progression.iterationWork g c.progression c.poc
+          f := f + (← expect s!"packet routes: round {round}, tile {t}" same)
+        f := f + (← expect s!"packet routes: no packets in round {round}" (!want.isEmpty))
+  return f
+
 /-- Runs the suite; returns the number of failures. -/
 def run : IO Nat := do
   let verbose := (← IO.getEnv "JPEG2000_ADVERSARIAL_VERBOSE").isSome
@@ -1209,6 +1289,7 @@ def run : IO Nat := do
       f := f + (← runCase verbose c "default" Limits.default c.dflt)
       n := n + 1
     if verbose then IO.println s!"  {cls}: {cs.length} cases, {(← IO.monoMsNow) - t0} ms"
+  f := f + (← packetRoutes)
   let t0 ← IO.monoMsNow
   f := f + (← truncation "strict" Limits.strict)
   f := f + (← truncation "default" Limits.default)

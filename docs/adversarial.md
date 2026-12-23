@@ -5,7 +5,7 @@ inputs for every class of malformed input that has a CVE history in OpenJPEG or 
 (Plan.md §8.7). It is a regression suite for **this** decoder. It checks the second half of
 milestone M9: every CVE-class stream is rejected or bounded.
 
-* **244 streams**, each decoded by `JPEG2000.decode` and rendered by `interleaved8` under
+* **249 streams**, each decoded by `JPEG2000.decode` and rendered by `interleaved8` under
   `Limits.strict` and under the default limits. The suite asserts the exact outcome: the `Error`
   constructor, its stage and the check that fired (or the `LimitKind` and its bound), or success
   with the exact size and channel count. Where a lie must be harmless, the pixels are also
@@ -329,11 +329,8 @@ CPU time of `Header.parse` per input megabyte (10⁶ bytes) and the peak memory 
 
 **Open, outside header parsing.**
 
-* **Tiles × `POC` entries (time).** `maxPackets` bounds the volumes of one tile, not of the image. With
-  4096 repeated entries in the main header and one component, `decodeCodestream` takes 2.4 s for 4000
-  tiles (89 KB), 7.7 s for 16000 (269 KB) and 28 s for 65535 (1.0 MB). With 720 RPCL entries and 64
-  components it takes 0.5 s for 250 tiles (25 KB) and 2.0 s for 1000 (83 KB), about 130 s extrapolated
-  for 65535 tiles (5.1 MB). Header parsing is not the cause: it takes 0.17 s for the third stream.
+* **Tiles × `POC` entries (time).** `maxPackets` bounds the volumes of one tile, not of the image. Fixed
+  by task 9.21, next section.
 * **Memory.** Header records take 20 to 30 bytes for each input byte in several rows above. At the
   default `maxInputBytes` of 1 GiB that is 20 to 30 GiB (extrapolated). No limit counts marker
   segments.
@@ -341,6 +338,51 @@ CPU time of `Header.parse` per input megabyte (10⁶ bytes) and the peak memory 
   at 16384 × 16384 steps: 0.15 s for a file of 164 KB.
 
 The suite holds 40000 repeated segments of each of the four kinds with a bound of 1 s.
+
+### Tiles × `POC` entries after task 9.21
+
+A `POC` list in the main header applies to every tile, and each tile replayed all its volumes. In the
+4096-entry stream about 70 % of the instructions were visits of repeated volumes, 25 % the packet budget
+and 5 % the volume list and tile set-up. In the RPCL stream with 64 components the visits took 95 %.
+
+All volumes start at layer 0, so the packets that a volume adds depend only on the header:
+`ProgressionPlan` lists them for each resolution and component, once for the image. A tile visits only
+volumes that send a packet, and gets its budget from one factor per resolution and component.
+`Plan.route_work` and `Plan.route_forPackets` prove budget, packets, order and first error equal to the
+reference. Strict, parallel and lenient decoding use it. Lists of up to 8 entries run the code of task 9.8.
+
+CPU seconds of `bench --native-pass` (serial, default limits, single runs on a shared machine):
+
+| Stream | Bytes | Before | After |
+|---|---|---|---|
+| 4096 repeats, 1 component, 4000 tiles | 88743 | 1.70 | 0.01 |
+| the same, 65535 tiles | 1011768 | 29.05 | 0.19 |
+| 720 RPCL repeats, 64 components, 250 tiles | 24800 | 0.49 | 0.02 |
+| the same, 65535 tiles | 5117030 | about 130 (extrapolated) | 5.6 |
+| two halves, then 900 overlapping volumes with different bounds and orders, 200 tiles | 22174 | 0.29 | 0.02 |
+| 365 volumes, each one layer longer, 4 tiles | 4142 | 0.04 | < 0.01 |
+| 350 repeats, 256 precincts of size 1, 20 tiles | 7922 | 0.06 | < 0.01 |
+| 1200 volumes over 33 resolutions, 400 tiles | 27367 | 0.12 | 0.01 |
+| 4096 entries, 64 components, 1000 tiles with their own `COD` | 120932 | 2.04 | 0.23 |
+| 1024 components, 180 repeats, 32 tiles | 37976 | 0.27 | 0.04 |
+
+`POC` in tile-parts is no way around this: `maxPocEntries` counts the entries of the whole codestream.
+
+What is left, in CPU seconds per input megabyte (10⁶ bytes):
+
+* **No plan (4.5).** The plan is built when entries × components × resolutions is at most 2²³ and at most
+  2¹⁶ for each tile. Beyond that the tiles run the code of task 9.8: 8192 components and 3063 entries take
+  18.6 s for 500 tiles (4.2 MB). `maxCodeBlocks` allows at most 512 such tiles.
+* **Another number of layers in every tile (2.7).** A `COD` in the tile-part header changes the budget
+  factors, so each tile walks the list once: 14.8 s for 60000 tiles (5.5 MB) with 64 components and 4096
+  entries. This is the one case found that still grows with tiles × entries.
+* **Tiles without data, lenient mode only.** The new layers are listed before the first packet fails.
+  10000 tiles with 64 components and 1400 volumes (150 KB) take 2.3 s, before 1.3 s. The main-header check
+  of layers × precincts against `maxPackets` bounds these lists over the image.
+* **Memory.** The largest plan measured raises the peak from 37 to 165 MiB (2048 entries, 4096 components).
+
+The suite holds five of these streams with time bounds that the old code misses, and compares the packets
+of 120 pseudo-random `POC` lists with the reference.
 
 ### A1 after task 9.8
 
@@ -365,7 +407,7 @@ CPU seconds of `bench --native-pass` (serial, default limits); `>` marks a run s
 | 4000 tiles × 1000 empty components | 59064 | not run | 11.5 |
 
 Of the files of about 100 KB in this table, the slowest that send packets are repeated
-volumes over many tiles: `maxPackets` bounds `iterationWork` per tile, not over the image.
+volumes over many tiles: `maxPackets` bounds `iterationWork` per tile, not over the image (fixed by task 9.21).
 
 ## Classes and public CVE examples
 
@@ -527,6 +569,11 @@ The stage is in parentheses. "Same" means the same outcome as under `Limits.stri
 | POC: 2048 volumes sent, 2048 repeated, 2400 tiles | 67146 | limit `pocEntries` (marker) | decodes, 2400 × 1, 1 ch. |
 | POC: 570 repeated position-driven volumes, 100 components, 250 tiles | 32858 | limit `components` (marker) | decodes, 250 × 1, 100 ch. |
 | POC: never reaches the last resolution | 258 | decodes, 16 × 16, 1 ch. | same |
+| POC: 4096 repeats, 16000 tiles | 268743 | limit `pocEntries` (marker) | decodes, 16000 × 1, 1 ch. |
+| POC: 720 repeats in RPCL, 64 components, 1000 tiles | 83300 | limit `components` (marker) | decodes, 1000 × 1, 64 ch. |
+| POC: two halves, then 900 overlapping volumes, 1000 tiles | 84574 | limit `components` (marker) | decodes, 1000 × 1, 64 ch. |
+| POC: 365 volumes of one more layer each, 200 tiles | 78426 | limit `layers` (marker) | decodes, 200 × 1, 1 ch. |
+| POC: 4096 volumes, 1000 tiles with their own COD | 120932 | limit `components` (marker) | decodes, 1000 × 1, 64 ch. |
 
 ### Image, tile and depth overflow in `SIZ`
 

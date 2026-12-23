@@ -141,7 +141,7 @@ private theorem withTiles_interleave {P α : Type} (L : Limits) (h : Header) (da
   split <;>
   · refine congrArg (fun k => (_ : Except Error (Array (Array Nat))) >>= k) (funext fun idx => ?_)
     dsimp only
-    simp only [Decode.packetStepAt_eq]
+    simp only [Decode.packetStepPlan_eq]
     split
     · rw [Parallel.pipeline_eq _ _ _ _ _ (fun s job => tile job.1 job.2 >>= Decode.placeOut sat write s)
         (fun _ _ => rfl)]

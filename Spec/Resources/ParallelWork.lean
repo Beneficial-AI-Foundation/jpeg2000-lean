@@ -490,8 +490,8 @@ theorem aheadVisit_le {L : Limits} {h : Header} {data : ByteArray} (parsed : Hea
 private abbrev Dest := Array JPEG2000.NativeOutput.OutputComponent
 
 /-- Tiles whose packets the compiled `withTilesPar` reads: the steps of the sliding window when
-it opens, else those of the serial loop on the calling thread. The compiled step `packetStepAt`
-is `packetStep` (`Decode.packetStepAt_eq`). -/
+it opens, else those of the serial loop on the calling thread. The compiled step
+`packetStepPlan` is `packetStep` (`Decode.packetStepPlan_eq`). -/
 def tilesRead (L : Limits) (h : Header) (data : ByteArray) (red : Nat) (idx : Array (Array Nat))
     (initial : Dest) : Nat :=
   let tile := JPEG2000.Decode.centeredTile L h data red

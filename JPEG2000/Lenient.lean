@@ -476,11 +476,51 @@ def tilePackets (L : Limits) (h : Header) (data : ByteArray) (tp : TileParams)
       attempt (.packets tp.index t.packets) (checkConsumed tp hs t) pure fun _ => pure t)
     fun s => pure (collect tp.index spans parts buf.size same s)
 
+/-- `tilePackets` with a long `POC` list evaluated per resolution and component (task 9.21), as in
+the strict decoder. -/
+def tilePacketsPlan (P : Plan) (L : Limits) (h : Header) (data : ByteArray) (tp : TileParams)
+    (hs : Option Tier2.Headers.HeaderStream) (passesBefore : Nat) : LM TileCodeBlocks := do
+  let (g, coding) ← Layout.ofHeader h tp.index
+  let route := P.route g coding.progression coding.poc
+  L.check Tier2.Packet.loc .packets (route.work g)
+  let (precs, base, spans) ← initPrecincts L g
+  let (buf, parts) ← tileData data tp.tile
+  let body := Reader.ofByteArray buf .tier2
+  let same := hs.isNone
+  let hdr := match hs with
+    | some s => Reader.ofByteArray s.bytes .tier2
+    | none => body
+  stopAt tp.index
+    (route.forPackets g coding.poc (packetStep L coding base same passesBefore) { precs, hdr, body })
+    (fun s =>
+      let t := collect tp.index spans parts buf.size same s
+      attempt (.packets tp.index t.packets) (checkConsumed tp hs t) pure fun _ => pure t)
+    fun s => pure (collect tp.index spans parts buf.size same s)
+
+/-- No plan changes the packets that are read, the report or the first error. -/
+theorem tilePacketsPlan_eq (P : Plan) : tilePacketsPlan P = tilePackets := by
+  funext L h data tp hs passesBefore
+  unfold tilePacketsPlan tilePackets
+  simp only [Plan.route_work, Plan.route_forPackets, iterationWork_eq_idx, iterationWorkIdx,
+    forPackets_eq_idx]
+
 /-- Tier-2 of one tile with tile-parts. `none` if its packed packet headers are unusable. -/
 def readTile (L : Limits) (h : Header) (data : ByteArray) (tp : TileParams) (ranks : Array Nat)
     (passesBefore : Nat) : LM (Option TileCodeBlocks) :=
   attempt (.tile tp.index) (Tier2.Headers.headerStreamAt h data tp ranks)
     (fun hs => some <$> tilePackets L h data tp hs passesBefore) fun _ => pure none
+
+/-- `readTile` with a plan for the `POC` list (task 9.21). -/
+def readTilePlan (P : Plan) (L : Limits) (h : Header) (data : ByteArray) (tp : TileParams)
+    (ranks : Array Nat) (passesBefore : Nat) : LM (Option TileCodeBlocks) :=
+  attempt (.tile tp.index) (Tier2.Headers.headerStreamAt h data tp ranks)
+    (fun hs => some <$> tilePacketsPlan P L h data tp hs passesBefore) fun _ => pure none
+
+/-- No plan changes what `readTile` returns. -/
+theorem readTilePlan_eq (P : Plan) : readTilePlan P = readTile := by
+  funext L h data tp ranks passesBefore
+  unfold readTilePlan readTile
+  rw [tilePacketsPlan_eq]
 
 /-- Tier-2 needs the header entry of its own tile only (task 9.3d, as `Decode.packetStepAt_eq`). -/
 theorem readTile_onlyTile (L : Limits) (h : Header) (data : ByteArray) (tp : TileParams)
@@ -659,6 +699,27 @@ theorem readStepAt_eq (L : Limits) (h : Header) (data : ByteArray) (idx : Array 
   unfold readStepAt readStep
   simp only [readTile_onlyTile]
 
+/-- `readStepAt` with the main header's plan. -/
+def readStepPlan (P : Plan) (tbl : Array (Option TileParams)) (L : Limits) (h : Header) (data : ByteArray)
+    (idx : Array (Array Nat)) (s : Nat × Nat) (t : Nat) : Except Error (Job × Nat × Nat) := do
+  let (passes, j) := s
+  let present := match h.tiles[j]? with
+    | some tp => if tp.index = t then some tp else none
+    | none => none
+  match present with
+  | some tp =>
+    let (tcb, r) ← readTilePlan P L (Decode.onlyTile tbl h tp.index) data tp (idx.getD j #[]) passes {}
+    return (((t, tcb), r), (match tcb with | some x => passes + x.passes | none => passes), j + 1)
+  | none => return (((t, none), {}), passes, j)
+
+/-- No plan changes a step, its report or its error. -/
+theorem readStepPlan_eq (P : Plan) (L : Limits) (h : Header) (data : ByteArray)
+    (idx : Array (Array Nat)) :
+    readStepPlan P (Decode.tileTable h) L h data idx = readStep L h data idx := by
+  rw [← readStepAt_eq]
+  funext s t
+  simp only [readStepPlan, readStepAt, readTilePlan_eq]
+
 /-- Place one reconstructed tile and join its report. -/
 def commit (L : Limits) (h : Header) (reduce : Nat)
     (s : (Array NativeOutput.OutputComponent × Nat) × Report) (out : Decode.CenteredTile × Report) :
@@ -697,16 +758,17 @@ def tilesFast (L : Limits) (h : Header) (data : ByteArray) (reduce : Nat) (idx :
     (initial : Array NativeOutput.OutputComponent) :
     LM (Array NativeOutput.OutputComponent × Nat) := fun r => do
   let tbl := Decode.tileTable h
+  let plan := Plan.ofHeader h
   let w := Parallel.transformWidth L
   let grid := List.range (numTiles h.siz)
   let q ← if pos : (2 ≤ w ∧ 2 ≤ numTiles h.siz) ∧
       Parallel.worthTileTask (Decode.tileSamples h.siz) h.siz.csiz then
-      Parallel.pipeline w (by omega) (readStepAt tbl L h data idx)
+      Parallel.pipeline w (by omega) (readStepPlan plan tbl L h data idx)
         (fun (job : Job) => Task.spawn fun _ =>
           tile L (Decode.onlyTile tbl h job.1.1) data reduce job.1.1 job.1.2 job.2)
         (fun s job => job.get >>= commit L h reduce s) grid (0, 0) ((initial, 0), r)
     else
-      Parallel.interleave (readStepAt tbl L h data idx)
+      Parallel.interleave (readStepPlan plan tbl L h data idx)
         (fun s job => tile L (Decode.onlyTile tbl h job.1.1) data reduce job.1.1 job.1.2 job.2 >>=
           commit L h reduce s)
         grid (0, 0) ((initial, 0), r)
@@ -722,7 +784,7 @@ def tilesFast (L : Limits) (h : Header) (data : ByteArray) (reduce : Nat) (idx :
       (fun s job => tile L h data reduce job.1.1 job.1.2 job.2 >>= commit L h reduce s)
       (fun _ _ => rfl)
   unfold tiles tilesFast
-  simp only [readStepAt_eq, tile_onlyTile, pipe, dite_eq_ite, ite_self]
+  simp only [readStepPlan_eq, tile_onlyTile, pipe, dite_eq_ite, ite_self]
 
 /-- `Decode.nativeFromHeader` with recovery. -/
 def nativeFromHeader (L : Limits) (h : Header) (data : ByteArray) (reduce : Nat) :
