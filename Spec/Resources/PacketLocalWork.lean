@@ -1363,6 +1363,10 @@ theorem decode_attempts (L : Limits) (data : ByteArray) (reduce : Nat) :
 Lean's pinned compiler rewrites List.mergeSort to mergeSortTR₂. The two
 mutually recursive directions split at different halves and swap the reversed
 half. The counter below follows those branches and the real merge comparator.
+
+`volumeBudget`, `setupLimit` and `preflight` below price the reference iterator of
+`JPEG2000/Progression.lean`. The compiled decoder runs `Progression.Index` instead (task 9.8);
+its bounds are in `Spec/Resources/Compiled/ProgressionBounds.lean` (`packet_stage`).
 -/
 
 /-- Component/resolution loop visits plus the component scans needed to clamp each
@@ -1552,7 +1556,8 @@ private theorem sum_le {α : Type} (xs : List α) (f : α → Nat) (cap : Nat)
     have ht := ih (fun y hy => h y (by simp [hy]))
     simp only [List.map_cons,List.sum_cons,List.length_cons,Nat.succ_mul]; omega
 
-private theorem parsed_levels {L : Limits} {data : ByteArray} {h : Header} {t g c}
+/-- `Nmax` of a parsed tile is within `Limits.maxDecompLevels`. -/
+theorem parsed_levels {L : Limits} {data : ByteArray} {h : Header} {t g c}
     (parsed : Header.parse L data = .ok h) (layout : Layout.ofHeader h t = .ok (g,c)) :
     g.maxLevels ≤ L.maxDecompLevels := by
   obtain ⟨_,levels⟩ := HeaderWork.layout_budget parsed layout
