@@ -18,7 +18,7 @@ Design document: Plan.md
 
 ## Current wave
 
-Wave 47 (started 2026-12-23, all in worktrees; integration checkout `/home/agent/orca/workspaces/jpeg2000-lean/sablefish`): 8.2h2, 8.2m (integrated), 8.2n, 9.8.
+Wave 47 (started 2026-12-23, all in worktrees; integration checkout `/home/agent/orca/workspaces/jpeg2000-lean/sablefish`): 8.2h2 (integrated), 8.2m (integrated), 8.2n, 9.8.
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -312,7 +312,7 @@ Plan.md §7 row 8, §6. Exit: **M8**: the §6 targets met on the benchmark set, 
 | 8.2g | Inverse 5/3 on large planes: ~60 % of issue19517-8 r2 decode after 8.2c (still 6.9× OpenJPEG at r2, 4.9× at r1); apply the 8.2b2 line-kernel approach (unboxed `Vector Int32` lines, no packed scratch copies), keep C8/C9 statements | 8.2c | `JPEG2000/DWT53.lean`, `Spec/DWTPlane/*` (5/3 parts) | wt | done (2026-12-23) |
 | 8.2h | Resource meters describe the reference definitions, not the compiled ones: the 5/3 meter (`compact_work`) counts the old loops while `idwt53Word` runs (its line buffer uses 8 bytes per entry, twice the modelled size), and the 8.3b parallel windows are not connected to S3. Same gap for the 8.2j colour loops (`colourFits_work`, `map3_work`) and the 8.2l packing and placement loops. Also the 9/7 meter (8.2i). And the Tier-1 register kernels (8.2k). Meter the compiled definitions or prove a constant-factor bound relating them | 8.2g, 8.3b | `Spec/Resources/*`, `docs/resources.md` | wt | split (into 8.2h1–8.2h3) |
 | 8.2h1 | Transform meters: cost and storage of the compiled 5/3 and 9/7 line kernels (`idwt53Word`, `idwt97Word`, line buffers at 8 bytes per entry), related to `compact_work` by proved constant factors | 8.2n | `Spec/Resources/WaveletCost/*`, `docs/resources.md` | wt | todo |
-| 8.2h2 | Meters for the other compiled loops: Tier-1 register kernels (8.2k), dequantisation and fills (8.2f), colour (8.2e, 8.2j), packing and placement (8.2l): state work and temporary storage of the compiled definitions, or prove constant-factor bounds relating them to the metered reference loops | 8.2k, 8.2l | `Spec/Resources/*` except `WaveletCost/`, `docs/resources.md` | wt | doing (2026-12-23) |
+| 8.2h2 | Meters for the other compiled loops: Tier-1 register kernels (8.2k), dequantisation and fills (8.2f), colour (8.2e, 8.2j), packing and placement (8.2l): state work and temporary storage of the compiled definitions, or prove constant-factor bounds relating them to the metered reference loops | 8.2k, 8.2l | `Spec/Resources/*` except `WaveletCost/`, `docs/resources.md` | wt | done (2026-12-23) |
 | 8.2h3 | Connect the parallel windows (`tilePar`, `withTilesPar`, Tier-1 task windows; at most 3 items past the first error, 4 in flight) to the public S3 bounds | 8.2h2, 8.2m | `Spec/Resources/*`, `Spec/Parallel*`, `docs/resources.md` | wt | todo |
 | 8.2i | Inverse 9/7: apply the 8.2g word kernel (one-sweep lifting, columns in small batches, `USize` indices, direct plane stores). 9/7 is 77 % of `_00042` (3.83× OpenJPEG), 76 % of issue208 (5.85×), about 30 % of zoo1 and kodak; keep C8/C9 statements | 8.2g | `JPEG2000/DWT97.lean`, `Spec/DWT97.lean`, 9/7 parts of `Spec/DWTPlane/*`, `Tests/DWT97.lean` | wt | done (2026-12-23) |
 | 8.2j | Reversible colour transform: 58 % of movie_00000 (107 of 187 ms; 3.63× OpenJPEG). Give the checked RCT the 8.2e treatment (fixed-width rows, direct plane access); keep C7/C9 statements | 8.2e, 8.2f | `JPEG2000/ReversibleDispatch.lean`, `JPEG2000/MCT.lean` and the live RCT module, matching `Spec/*` | wt | done (2026-12-23) |
@@ -345,7 +345,8 @@ Plan.md §7 row 9, §8.6–8.7. Exit: **M9**: no crash or limit escape in N CPU-
 | 9.9 | BUG A2 (found by 9.2): code-blocks with 37 bit-planes and no data select the wide Tier-1 path (about 30 times slower) and `maxCodingPasses` ignores block area: 2.1 s for a 338-byte 512×512 stream, about 35 min extrapolated at `maxImageArea`. Bound area-weighted work or skip blocks with no codeword bytes cheaply; keep C3/C9 and resource statements | 9.2 | wide Tier-1 modules, `JPEG2000/Limits.lean` if needed, matching `Spec/*`, `Tests/Adversarial.lean`, `docs/adversarial.md` | wt | todo |
 | 9.10 | A3 (found by 9.2, minor): `Color.mapSource` checks a running total, so 256 palette channels are built (3.7 s, about 1 GiB calculated) before `limitExceeded workSamples`; check the known final total first | 9.2 | `JPEG2000/Color.lean`, matching `Spec/*`, `Tests/Adversarial.lean`, `docs/adversarial.md` | wt | todo |
 | 9.11 | Fuzz harness follow-ups of 9.7: `opjDiff` compares `decodeCodestreamNarrow` (not the public decoder; its exact-rational 9/7 fallback stalls `--opj` for minutes, seed 700 case 1135) — compare `decodeCodestream`, and count the known groups A, B, D of `docs/fuzz-findings.md` separately. Add its two small streams as regression tests. Bound `decodeCodestreamNarrow` or document it as unsafe for untrusted input | 9.7 | `Fuzz/Main.lean`, `Tests/FuzzRegressions.lean`, docstring in `JPEG2000/Decode.lean` | wt | todo |
-| 9.5 | M9 check (fuzz campaign) | 9.1–9.4, 9.7–9.11 | — | solo | todo |
+| 9.12 | Public S3 totals for the compiled decoder: the combined native bound and `PublicAPI` still add up the reference meters. Compose the `Spec.Resources.Compiled` bounds (8.2h1–8.2h3) into one total for the code that runs, and meter `readBodyFast` and `blitRowFast` (8.2c) | 8.2h1, 8.2h3 | `Spec/Resources/*`, `docs/resources.md` | wt | todo |
+| 9.5 | M9 check (fuzz campaign) | 9.1–9.4, 9.7–9.12 | — | solo | todo |
 Exit criterion checked: [ ]
 
 ## Phase 10 — safe-pdf integration
@@ -650,6 +651,8 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 
 * 8.2m: on aarch64, callgrind can charge a self-recursive loop to a runtime function called in its first iteration (`lean_copy_sarray`): check the `memcpy` self cost before believing a copy is expensive. A value read from a `Task` is never exclusive, so its first in-place write always copies; dropping other references still lowers peak memory. To release an array before a call, pass the emptied array to a `@[noinline]` function, or the compiler may move the pure `let` past the call.
 
+* 8.2h2: "(kernel) excessive memory consumption" after unfolding two structurally recursive loops over planes: use `fun_induction` on the meter and `rw` only the real loop. "maximum recursion depth" near `zeroBlock` or `decK` terms: `generalize` the term, or name it with `obtain ⟨t, e⟩ : ∃ t, … = t`, before `simp` or `rw`. For `do` blocks with guards, `by_cases` with `rw [ite_eq_left h, ite_eq_left h]`; `repeat' split` misses the `if` under `Except.map`.
+
 ## Decisions and deviations from the design document
 * 2026-12-12 — Recovered the parked wave 41 (local only, never pushed): commits for 8.1b1, 8.2b1, 8.2d1 and the uncommitted 8.3a merge, plus its ledger. Completed the merge, registered `Spec.Parallel` and 8 unlisted theorems, merged `origin/main` (Phases 0–7, 10 and docs, all merged). Gate green. PR #7 had merged empty, so Phase 8 gets a new PR.
 
@@ -772,6 +775,8 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 
 * 8.2m: `sourcesFast` (`@[csimp] sources_eq_fast`) empties the first three plane slots before the colour stage. The three plane copies cost only 0.16 % of instructions on movie_00000, so time is unchanged; peak memory −29 % serial, −17 % default mode with one thread, −9 % with four (movie_00000), at most 5 % elsewhere. Default mode keeps the copies, which come from the runtime's marking of task results.
 
+* 8.2h2: `Spec/Resources/Compiled/*` meters the compiled Tier-1, colour, placement, packing, dequantisation and fill loops, each meter proved to return the loop's result (docs/resources.md, "Compiled loops"). Tier-1 is at most twice the reference meter's proved ceiling (not its count on the same block) on the `(w+2)×(h+2)` flag raster; the others have exact or explicit linear counts. Not covered: wavelet kernels (8.2h1), parallel schedules (8.2h3), a composed public total and `readBodyFast` (9.12). In-place updates cannot be stated in Lean.
+
 ## Blocked / questions for the human
 
 * (2026-12-23, from 9.7) Should strict mode reject codestreams with missing tiles? Today they decode, with the missing area at the DC offset (OpenJPEG leaves zeros). Kept as is until answered.
@@ -859,3 +864,4 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 * 2026-12-23 — wave 46 (phase 8, PR #11, cont.): 8.2i integrated (inverse 9/7 stage 3.4–4.7× faster); new task 8.2n. Benchmark set now 1.29×–2.73× OpenJPEG. Gate: 38 suites, hygiene OK (1870 theorems), class 1 52/52, jp2 9/9, segments/coefficients 32/32. 8.2k still running
 * 2026-12-23 — wave 46 (phase 8, PR #11, end): 8.2k integrated (Tier-1 −33 to −41 %); wave complete (8.2i, 8.2j, 8.2k, 8.2l done; new tasks 8.2m, 8.2n). Benchmark set 1.07×–1.85× OpenJPEG, one thread. Gate: 38 suites, hygiene OK (1943 theorems), class 1 52/52, jp2 9/9, segments/coefficients 32/32
 * 2026-12-23 — wave 47 (phases 8 and 9, PR #11, partial): 8.2m integrated (peak memory; no time gain). Gate: 38 suites, hygiene OK, class 1 52/52, jp2 9/9, segments/coefficients 32/32. 8.2h2, 8.2n, 9.8 still running
+* 2026-12-23 — wave 47 (phases 8 and 9, PR #11, cont.): 8.2h2 integrated (cost bounds for the compiled loops, five groups); new task 9.12. Gate: 38 suites, hygiene OK, class 1 52/52, jp2 9/9, segments/coefficients 32/32. 8.2n, 9.8 still running
