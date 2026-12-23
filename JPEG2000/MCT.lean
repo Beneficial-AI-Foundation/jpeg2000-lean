@@ -45,7 +45,8 @@ specification is `Spec.MCT`.
   `DcShift.rev_eq` / `DcShift.irrev_eq`: the per-sample kernels equal `Spec.MCT.reconRev` /
   `Spec.MCT.reconIrrev` exactly.
 * The plane loops (`map3`, `map1`) apply the kernels to every cell; `map3_get` / `map1_get`
-  prove that each output cell is the kernel applied to the input cells.
+  prove that each output cell is the kernel applied to the input cells. The compiled decoder
+  runs `map1Fast`/`map3Fast` (machine-word offsets) through `@[csimp]` equalities.
 -/
 
 namespace JPEG2000.MCT
@@ -67,6 +68,37 @@ def clamp32 (x : Int) : Int := clamp (-2147483648) 2147483647 x
 /-- Saturating narrowing `Int64 → Int32`. -/
 @[inline] def sat (v : Int64) : Int32 :=
   if v < -2147483648 then -2147483648 else if 2147483647 < v then 2147483647 else v.toInt32
+
+/-- `sat` by a round trip through `Int32` (task 8.2j). `Int64` literals in a hot loop compile to
+`lean_uint64_once` checks; the common case here needs no literal. -/
+@[inline] def satFast (v : Int64) : Int32 :=
+  if v.toInt32.toInt64 == v then v.toInt32
+  else if v < 0 then -2147483648 else 2147483647
+
+/-- The compiled kernels run `satFast`; every proof about `sat` applies unchanged. -/
+@[csimp] theorem sat_eq_fast : @sat = @satFast := by
+  funext v
+  have e1 : (-2147483648 : Int64).toInt = -2147483648 := rfl
+  have e2 : (2147483647 : Int64).toInt = 2147483647 := rfl
+  have e3 : (0 : Int64).toInt = 0 := rfl
+  have h1 := v.toInt32.toInt_lt
+  have h2 := v.toInt32.le_toInt
+  unfold sat satFast
+  simp only [Int64.lt_iff_toInt_lt, e1, e2, e3, beq_iff_eq, ← Int64.toInt_inj, Int32.toInt_toInt64]
+  by_cases fit : v.toInt32.toInt = v.toInt
+  · rw [ite_eq_left fit, ite_eq_right (by omega), ite_eq_right (by omega)]
+  · rw [ite_eq_right fit]
+    by_cases low : v.toInt < -2147483648
+    · rw [ite_eq_left low, ite_eq_left (by omega)]
+    · by_cases high : 2147483647 < v.toInt
+      · rw [ite_eq_right low, ite_eq_left high, ite_eq_right (by omega)]
+      · refine absurd ?_ fit
+        rw [Int64.toInt_toInt32]
+        apply Int.bmod_eq_of_le <;> omega
+
+/-- Arithmetic shift right by two, the G-6 floor division. The amount is written as a `UInt64`
+so that compiled loops load it as an immediate; it is `x >>> 2` by definition. -/
+@[inline] def shr2 (x : Int64) : Int64 := x >>> (2 : UInt64).toInt64
 
 /-- `smod 64` is the identity on shift amounts below 64. -/
 private theorem smodK (k : Nat) (hk : k < 64) : ((BitVec.ofNat 64 k).smod 64#64).toNat = k := by
@@ -149,6 +181,17 @@ private theorem mul_bound (c s A B : Int) (hA : 0 ≤ A) (hc1 : -A ≤ c) (hc2 :
   let i1 := a - ((c + b) >>> 2)
   (sat (c + i1), sat i1, sat (b + i1))
 
+/-- `rctSample` with the shift amount as an immediate (task 8.2j). -/
+@[inline] def rctSampleFast (y0 y1 y2 : Int32) : Int32 × Int32 × Int32 :=
+  let a := y0.toInt64
+  let b := y1.toInt64
+  let c := y2.toInt64
+  let i1 := a - shr2 (c + b)
+  (sat (c + i1), sat i1, sat (b + i1))
+
+/-- The compiled loops run `rctSampleFast`; every proof about `rctSample` applies unchanged. -/
+@[csimp] theorem rctSample_eq_fast : @rctSample = @rctSampleFast := rfl
+
 /-- The fast inverse RCT is the specification `Spec.MCT.rctInv` followed by the `Int32`
 clamp, exactly, for all `Int32` inputs. -/
 theorem rctSample_eq (y0 y1 y2 : Int32) :
@@ -169,6 +212,47 @@ theorem rctSample_eq (y0 y1 y2 : Int32) :
   · rw [Int64.toInt_add, hi1, Int32.toInt_toInt64, bm64 _ (by omega) (by omega)]
   · rw [hi1]
   · rw [Int64.toInt_add, hi1, Int32.toInt_toInt64, bm64 _ (by omega) (by omega)]
+
+/-- Whether the three `Int64` results of `rctSample` all survive the narrowing to `Int32`, so that
+nothing saturates (task 8.2j). -/
+@[inline] def rctFits (y0 y1 y2 : Int32) : Bool :=
+  let a := y0.toInt64
+  let b := y1.toInt64
+  let c := y2.toInt64
+  let i1 := a - shr2 (c + b)
+  let i0 := c + i1
+  let i2 := b + i1
+  i0.toInt32.toInt64 == i0 && i1.toInt32.toInt64 == i1 && i2.toInt32.toInt64 == i2
+
+/-- A value survives the narrowing exactly when it lies in the `Int32` interval. -/
+private theorem narrow_iff (v : Int64) :
+    (v.toInt32.toInt64 == v) = decide (-2147483648 ≤ v.toInt ∧ v.toInt ≤ 2147483647) := by
+  rw [Bool.eq_iff_iff, beq_iff_eq, decide_eq_true_eq, ← Int64.toInt_inj, Int32.toInt_toInt64]
+  constructor
+  · intro h
+    have h1 := v.toInt32.toInt_lt; have h2 := v.toInt32.le_toInt
+    omega
+  · intro h; exact toInt32_exact v h.1 (by omega)
+
+/-- `rctFits` tests the exact results of `Spec.MCT.rctInv` against the `Int32` interval. -/
+theorem rctFits_eq (y0 y1 y2 : Int32) :
+    let t := rctInv (y0.toInt, y1.toInt, y2.toInt)
+    rctFits y0 y1 y2 = (decide (-2147483648 ≤ t.1 ∧ t.1 ≤ 2147483647) &&
+      decide (-2147483648 ≤ t.2.1 ∧ t.2.1 ≤ 2147483647) &&
+      decide (-2147483648 ≤ t.2.2 ∧ t.2.2 ≤ 2147483647)) := by
+  have ha1 := y0.toInt_lt; have ha2 := y0.le_toInt
+  have hb1 := y1.toInt_lt; have hb2 := y1.le_toInt
+  have hc1 := y2.toInt_lt; have hc2 := y2.le_toInt
+  have hsh : ∀ x : Int64, (x >>> 2).toInt = x.toInt / 4 := fun x => shrK x 2 (by decide)
+  have hi1 : (y0.toInt64 - ((y2.toInt64 + y1.toInt64) >>> 2)).toInt
+      = y0.toInt - (y2.toInt + y1.toInt) / 4 := by
+    rw [Int64.toInt_sub, hsh, Int64.toInt_add, Int32.toInt_toInt64, Int32.toInt_toInt64,
+      Int32.toInt_toInt64, bm64 (y2.toInt + y1.toInt) (by omega) (by omega)]
+    exact bm64 _ (by omega) (by omega)
+  simp only [rctFits, rctInv, narrow_iff, show ∀ x : Int64, shr2 x = x >>> 2 from fun _ => rfl]
+  rw [Int64.toInt_add, Int64.toInt_add, hi1, Int32.toInt_toInt64, Int32.toInt_toInt64,
+    bm64 _ (by omega) (by omega), bm64 _ (by omega) (by omega)]
+  rfl
 
 /-- With inputs `|y| < 2^29` (far beyond any reversible sample range) nothing saturates:
 the fast inverse RCT equals `Spec.MCT.rctInv` exactly. -/
@@ -738,6 +822,124 @@ termination_by N - i
       (USize.toNat_ofNat_of_lt' hz) (by dsimp only; omega) (by omega)).symm
   · rfl
 
+/-! ### `map3` at machine-word offsets (task 8.2j) -/
+
+/-- `f` on every cell triple from byte offset `o` to the common end `e` of three buffers, in
+place. -/
+@[specialize] def map3Cells (f : Int32 → Int32 → Int32 → Int32 × Int32 × Int32) (e : USize)
+    (a b c : ByteArray) (o : USize) (hz : a.size < USize.size) (he : e.toNat = a.size)
+    (hb : b.size = a.size) (hc : c.size = a.size) (h4 : a.size % 4 = 0) (o4 : o.toNat % 4 = 0) :
+    ByteArray × ByteArray × ByteArray :=
+  if lt : o < e then
+    have h : o.toNat + 4 ≤ a.size := by have := USize.lt_iff_toNat_lt.mp lt; omega
+    let v := f (loadCell a o h hz) (loadCell b o (hb ▸ h) (hb ▸ hz)) (loadCell c o (hc ▸ h) (hc ▸ hz))
+    have sa := size_storeCell a o v.1 h hz
+    have sb := size_storeCell b o v.2.1 (hb ▸ h) (hb ▸ hz)
+    have sc := size_storeCell c o v.2.2 (hc ▸ h) (hc ▸ hz)
+    map3Cells f e (storeCell a o v.1 h hz) (storeCell b o v.2.1 (hb ▸ h) (hb ▸ hz))
+      (storeCell c o v.2.2 (hc ▸ h) (hc ▸ hz)) (o + 4)
+      (sa ▸ hz) (sa ▸ he) (by rw [sa, sb, hb]) (by rw [sa, sc, hc]) (sa ▸ h4)
+      (by rw [offset_next h hz]; omega)
+  else (a, b, c)
+termination_by e.toNat - o.toNat
+decreasing_by
+  have := USize.lt_iff_toNat_lt.mp lt
+  rw [offset_next h hz]; omega
+
+/-- `map3Cells` computes the bytes of `map3`. -/
+theorem map3Cells_eq {N : Nat} (f : Int32 → Int32 → Int32 → Int32 × Int32 × Int32) (e : USize)
+    (a b c : Buf N) (i : Nat) (o : USize) (ho : o.toNat = 4 * i)
+    (hz : a.1.data.size < USize.size) (he : e.toNat = a.1.data.size)
+    (hb : b.1.data.size = a.1.data.size) (hc : c.1.data.size = a.1.data.size)
+    (h4 : a.1.data.size % 4 = 0) (o4 : o.toNat % 4 = 0) :
+    map3Cells f e a.1.data b.1.data c.1.data o hz he hb hc h4 o4 =
+      ((map3 f a b c i).1.1.data, (map3 f a b c i).2.1.1.data, (map3 f a b c i).2.2.1.data) := by
+  have hs : a.1.data.size = 4 * N := by rw [a.1.size_eq, a.2]
+  have size (x : Buf N) : x.1.data.size = a.1.data.size := by rw [Plane.size_eq, x.2, hs]
+  unfold map3Cells map3
+  by_cases hi : i < N
+  · have lt : o < e := USize.lt_iff_toNat_lt.mpr (by omega)
+    have h : o.toNat + 4 ≤ a.1.data.size := by omega
+    have load (x : Buf N) (h' : o.toNat + 4 ≤ x.1.data.size) (hz' : x.1.data.size < USize.size) :
+        loadCell x.1.data o h' hz' = x.get i hi :=
+      load_eq_get x.1 i (by rw [x.2]; exact hi) o ho h' hz'
+    have store (x : Buf N) (v : Int32) (h' : o.toNat + 4 ≤ x.1.data.size)
+        (hz' : x.1.data.size < USize.size) : storeCell x.1.data o v h' hz' = (x.set i v hi).1.data :=
+      store_eq_set x.1 i v (by rw [x.2]; exact hi) o ho h' hz'
+    simp only [lt, hi, ↓reduceDIte, load, store]
+    exact map3Cells_eq f e _ _ _ (i + 1) (o + 4) (by rw [offset_next h hz]; omega)
+      (by rw [size]; exact hz) (by rw [size]; exact he) ((size _).trans (size _).symm)
+      ((size _).trans (size _).symm)
+      (by rw [size]; exact h4) (by rw [offset_next h hz]; omega)
+  · have lt : ¬ o < e := fun c => by have := USize.lt_iff_toNat_lt.mp c; omega
+    simp only [lt, hi, ↓reduceDIte]
+termination_by N - i
+
+/-- `map3` through `map3Cells` when each plane has less than 4 GiB. -/
+@[specialize] def map3Fast {N : Nat} (f : Int32 → Int32 → Int32 → Int32 × Int32 × Int32)
+    (b0 b1 b2 : Buf N) (i : Nat) : Buf N × Buf N × Buf N :=
+  if h : b0.1.data.size ≤ 4294967295 ∧ i ≤ N then
+    match b0, b1, b2, h with
+    | ⟨⟨w0, h0, d0, e0⟩, p0⟩, ⟨⟨w1, h1, d1, e1⟩, p1⟩, ⟨⟨w2, h2, d2, e2⟩, p2⟩, h =>
+      have hz := addressable h.1
+      have s0 : d0.size = 4 * N := by rw [e0, p0]
+      have s1 : d1.size = 4 * N := by rw [e1, p1]
+      have s2 : d2.size = 4 * N := by rw [e2, p2]
+      have hi := cellOffset s0 h
+      have he : d0.size.toUSize.toNat = d0.size := USize.toNat_ofNat_of_lt' hz
+      have eq := map3Cells_eq f d0.size.toUSize ⟨⟨w0, h0, d0, e0⟩, p0⟩ ⟨⟨w1, h1, d1, e1⟩, p1⟩
+        ⟨⟨w2, h2, d2, e2⟩, p2⟩ i (4 * i).toUSize hi hz he (s1.trans s0.symm) (s2.trans s0.symm)
+        (by dsimp only; omega) (by omega)
+      let r := map3Cells f d0.size.toUSize d0 d1 d2 (4 * i).toUSize hz he (s1.trans s0.symm)
+        (s2.trans s0.symm) (by omega) (by omega)
+      (⟨⟨w0, h0, r.1, by
+          rw [show r = _ from eq]; dsimp only
+          rw [Plane.size_eq, (map3 f _ _ _ i).1.2, p0]⟩, p0⟩,
+        ⟨⟨w1, h1, r.2.1, by
+          rw [show r = _ from eq]; dsimp only
+          rw [Plane.size_eq, (map3 f _ _ _ i).2.1.2, p1]⟩, p1⟩,
+        ⟨⟨w2, h2, r.2.2, by
+          rw [show r = _ from eq]; dsimp only
+          rw [Plane.size_eq, (map3 f _ _ _ i).2.2.2, p2]⟩, p2⟩)
+  else map3 f b0 b1 b2 i
+
+/-- `map3` keeps the shape of each plane. -/
+private theorem map3_shape {N : Nat} (f : Int32 → Int32 → Int32 → Int32 × Int32 × Int32)
+    (a b c : Buf N) (i : Nat) :
+    let r := map3 f a b c i
+    (r.1.1.width = a.1.width ∧ r.1.1.height = a.1.height) ∧
+    (r.2.1.1.width = b.1.width ∧ r.2.1.1.height = b.1.height) ∧
+    r.2.2.1.width = c.1.width ∧ r.2.2.1.height = c.1.height := by
+  unfold map3
+  split
+  · exact map3_shape f _ _ _ (i + 1)
+  · exact ⟨⟨rfl, rfl⟩, ⟨rfl, rfl⟩, rfl, rfl⟩
+termination_by N - i
+
+/-- The compiled decoder runs `map3Fast`; every proof about `map3` applies unchanged. -/
+@[csimp] theorem map3_eq_fast : @map3 = @map3Fast := by
+  funext N f b0 b1 b2 i
+  unfold map3Fast
+  split
+  · rename_i h
+    obtain ⟨⟨w0, h0, d0, e0⟩, p0⟩ := b0
+    obtain ⟨⟨w1, h1, d1, e1⟩, p1⟩ := b1
+    obtain ⟨⟨w2, h2, d2, e2⟩, p2⟩ := b2
+    have hz := addressable h.1
+    have s0 : d0.size = 4 * N := by rw [e0, p0]
+    have s1 : d1.size = 4 * N := by rw [e1, p1]
+    have s2 : d2.size = 4 * N := by rw [e2, p2]
+    have eq := map3Cells_eq f d0.size.toUSize ⟨⟨w0, h0, d0, e0⟩, p0⟩ ⟨⟨w1, h1, d1, e1⟩, p1⟩
+      ⟨⟨w2, h2, d2, e2⟩, p2⟩ i (4 * i).toUSize (cellOffset s0 h) hz (USize.toNat_ofNat_of_lt' hz)
+      (s1.trans s0.symm) (s2.trans s0.symm) (by dsimp only; omega)
+      (by have := cellOffset s0 h; omega)
+    obtain ⟨⟨wa, ha⟩, ⟨wb, hb⟩, wc, hc⟩ := map3_shape f ⟨⟨w0, h0, d0, e0⟩, p0⟩
+      ⟨⟨w1, h1, d1, e1⟩, p1⟩ ⟨⟨w2, h2, d2, e2⟩, p2⟩ i
+    exact Prod.ext (Subtype.ext (Plane.ext_data wa ha (congrArg (·.1) eq).symm))
+      (Prod.ext (Subtype.ext (Plane.ext_data wb hb (congrArg (·.2.1) eq).symm))
+        (Subtype.ext (Plane.ext_data wc hc (congrArg (·.2.2) eq).symm)))
+  · rfl
+
 /-- Each output cell of `map1` is `f` of the input cell (cells before `i` unchanged). -/
 theorem map1_get {N : Nat} (f : Int32 → Int32) (b : Buf N) (i j : Nat) (hj : j < N) :
     (map1 f b i).get j hj = if j < i then b.get j hj else f (b.get j hj) := by
@@ -780,8 +982,8 @@ theorem map3_get {N : Nat} (f : Int32 → Int32 → Int32 → Int32 × Int32 × 
 termination_by N - i
 
 /-- Applies a three-cell kernel to three planes of equal dimensions (`malformed`
-otherwise). -/
-def apply3 (f : Int32 → Int32 → Int32 → Int32 × Int32 × Int32) (p0 p1 p2 : Plane) :
+otherwise). Specialised so that the kernel is inlined into the loop. -/
+@[specialize] def apply3 (f : Int32 → Int32 → Int32 → Int32 × Int32 × Int32) (p0 p1 p2 : Plane) :
     Except Error (Plane × Plane × Plane) :=
   if h : p1.width = p0.width ∧ p1.height = p0.height ∧ p2.width = p0.width ∧
       p2.height = p0.height then

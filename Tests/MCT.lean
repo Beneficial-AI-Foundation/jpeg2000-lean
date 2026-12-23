@@ -1,4 +1,5 @@
 import JPEG2000.MCT
+import JPEG2000.ReversibleDispatch
 import JPEG2000.WideICT
 import Spec.MCT
 import Tests.DWT53
@@ -24,6 +25,9 @@ Plan.md §4 (C7, C8), §5.4, §8; T.800 Annex G.
    mismatch is `malformed`.
 7. Decimal G.3 rows (task 8.2e): the `Int64` rows `WideICT.red64`/`green64`/`blue64` equal the
    `Int` rows on random and extreme `Int32` cells (proved: `WideICT.red64_toInt` …).
+8. Checked RCT (task 8.2j): the compiled fit test `rctFits` = the `Int` interval test, and
+   `ReversibleDispatch.colour` keeps packed planes exactly when every triple fits, with the
+   overflowing triple first, in the middle, last or absent; the samples are exact either way.
 -/
 
 namespace JPEG2000.Tests.MCT
@@ -383,6 +387,65 @@ def planes : IO Nat := do
     | .error (.malformed _ _) => true | _ => false))
   return f
 
+/-! ## 8. Checked RCT dispatch -/
+
+/-- Interval test on the exact inverse RCT, independent of the decoder's definitions. -/
+def fitsExact (a b c : Int32) : Bool :=
+  let t := rctInv (a.toInt, b.toInt, c.toInt)
+  [t.1, t.2.1, t.2.2].all fun z => clamp32 z == z
+
+/-- `rctFits` on random triples around the `Int32` limits and on the extremes. -/
+def fitTest (cases : Nat) : IO Nat := do
+  let mut f := 0
+  let mut s : UInt64 := 0x82A
+  for k in [0:cases] do
+    let bits := 29 + k % 3
+    let (a, s1) := randInt s bits true
+    let (b, s2) := randInt s1 bits true
+    let (c, s3) := randInt s2 bits true
+    s := s3
+    let (y0, y1, y2) := (Int32.ofInt a, Int32.ofInt b, Int32.ofInt c)
+    if rctFits y0 y1 y2 != fitsExact y0 y1 y2 then
+      f := f + (← expect s!"rctFits {y0} {y1} {y2}" false)
+  for a in ext32 do
+    for b in ext32 do
+      for c in ext32 do
+        if rctFits a b c != fitsExact a b c then
+          f := f + (← expect s!"rctFits extreme {a} {b} {c}" false)
+  return f
+
+/-- The dispatcher's packed or exact outcome and every sample, for each overflow position. -/
+def dispatch : IO Nat := do
+  let mut f := 0
+  let mut s : UInt64 := 0x82B
+  let packed : NativeOutput.Source → Bool | .plane _ => true | .exact .. => false
+  for (w, h) in ([(1, 1), (5, 3), (17, 9), (0, 4)] : List (Nat × Nat)) do
+    let n := w * h
+    let (p0, s1) := randPlane s w h 28 false
+    let (p1, s2) := randPlane s1 w h 28 false
+    let (p2, s3) := randPlane s2 w h 28 false
+    s := s3
+    let positions := none :: (if n = 0 then [] else [some 0, some (n / 2), some (n - 1)])
+    for at_ in positions do
+      -- each channel overflows in turn: red high, green high, blue low
+      for (a, b, c) in ([(2147483647, 0, 1), (2147483647, -2, -2), (-2147483648, -1, 1)] :
+          List (Int32 × Int32 × Int32)) do
+        let put (p : Plane) (v : Int32) := (at_.bind (p.set? · v)).getD p
+        let (y, cb, cr) := (put p0 a, put p1 b, put p2 c)
+        let trip := (cellsOf y).zip ((cellsOf cb).zip (cellsOf cr))
+        let exact := trip.map fun (a, b, c) => rctInv (a.toInt, b.toInt, c.toInt)
+        match ReversibleDispatch.colour Limits.default (.plane y) (.plane cb) (.plane cr) with
+        | .error _ => f := f + (← expect s!"dispatch {w}×{h} {at_}" false)
+        | .ok (r, g, bl) =>
+          let read (q : NativeOutput.Source) := (List.range n).map fun i => (q.get? i).getD 0
+          let fits := trip.all fun (a, b, c) => fitsExact a b c
+          f := f + (← expect s!"dispatch {w}×{h} {at_} form"
+            (fits == at_.isNone && [r, g, bl].all (packed · == fits)))
+          f := f + (← expect s!"dispatch {w}×{h} {at_} samples"
+            (read r == exact.map (·.1) && read g == exact.map (·.2.1) &&
+              read bl == exact.map (·.2.2)))
+  return f
+
 /-- Runs the suite; returns the number of failures. -/
 def run : IO Nat := do
   let n ← envNat "JPEG2000_MCT_CASES" 400
@@ -400,6 +463,8 @@ def run : IO Nat := do
   f := f + (← fastDc (n / 20 + 5))
   f := f + (← openjpeg n)
   f := f + (← planes)
+  f := f + (← fitTest n)
+  f := f + (← dispatch)
   return f
 
 end JPEG2000.Tests.MCT
