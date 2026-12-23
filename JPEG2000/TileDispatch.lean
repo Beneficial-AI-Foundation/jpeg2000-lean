@@ -111,13 +111,49 @@ def tile (L : Limits) (h : Header) (data : ByteArray) (g : Progression.Layout) (
   let ps ← g.comps.mapFinIdxM fun i _ hi => component L h data g coding store ⟨i, hi⟩ reduce
   sources L (coding.mctApplies h.siz) ps
 
+/-- Reconstructions of whole tile-components that the tile and component windows can run at
+once on this image. -/
+def outerWidth (L : Limits) (h : Header) (comps : Nat) : Nat :=
+  min (Parallel.transformWidth L) (TilePart.numTiles h.siz) * min (Parallel.transformWidth L) comps
+
+/-- Limits for the inside of a component. Eight or more tile-components at once keep the
+processors busy, and further Tier-1 tasks only add thread switches, so Tier-1 is serial then. -/
+def innerLimits (L : Limits) (h : Header) (comps : Nat) : Limits :=
+  if 8 ≤ outerWidth L h comps then { L with tier1BatchSize := 1 } else L
+
+/-- The Tier-1 batch size does not influence a component's result or error. -/
+theorem component_batch (L : Limits) (n : Nat) (h : Header) (data : ByteArray)
+    (g : Progression.Layout) (coding : Coding) (store : Option TileCodeBlocks)
+    (c : Fin g.numComps) (reduce : Nat) :
+    component { L with tier1BatchSize := n } h data g coding store c reduce =
+      component L h data g coding store c reduce := by
+  have wide (tc depth F precs) : WideAssembly.tileComp { L with tier1BatchSize := n } data tc depth F
+      reduce precs = WideAssembly.tileComp L data tc depth F reduce precs := by
+    simp only [WideAssembly.tileComp, WideAssembly.visitDecoded_eq]; rfl
+  have narrow (tc depth F precs) : ReversibleDispatch.narrow { L with tier1BatchSize := n } data tc
+      depth F reduce precs = ReversibleDispatch.narrow L data tc depth F reduce precs := by
+    simp only [ReversibleDispatch.narrow, WideAssembly.visitDecoded_eq]; rfl
+  have bands (tc depth F precs) : IrreversibleDispatch.compactBands { L with tier1BatchSize := n }
+      data tc depth F reduce precs =
+      IrreversibleDispatch.compactBands L data tc depth F reduce precs := by
+    simp only [IrreversibleDispatch.compactBands, WideAssembly.visitDecoded_eq]; rfl
+  unfold component
+  split
+  · simp only [ReversibleDispatch.component, ReversibleDispatch.tileComp,
+      ReversibleDispatch.compactPlane?, wide, narrow]
+    rfl
+  · simp only [IrreversibleDispatch.component, IrreversibleDispatch.tryCompact, wide, bands]
+    rfl
+
 /-- Reconstruct up to `Parallel.transformWidth L` tile-components at once (task 8.3b). The
-components are joined in SIZ order, so the first failing component supplies the error. -/
+components are joined in SIZ order, so the first failing component supplies the error.
+`innerLimits` turns nested Tier-1 tasks off when tiles and components suffice (task 8.3d). -/
 def tilePar (L : Limits) (h : Header) (data : ByteArray) (g : Progression.Layout) (coding : Coding)
     (store : Option TileCodeBlocks) (reduce : Nat) : Except Error (Array Source) := do
   L.check Assemble.loc .workSamples (g.comps.foldl (fun n tc =>
     n + Tier2.Geometry.rectArea (Assemble.reduceRect tc.rect reduce)) 0)
-  let ps ← Parallel.mapList L (fun c => component L h data g coding store c reduce)
+  let inner := innerLimits L h g.numComps
+  let ps ← Parallel.mapList L (fun c => component inner h data g coding store c reduce)
     (List.finRange g.numComps)
   sources L (coding.mctApplies h.siz) ps
 
@@ -125,6 +161,13 @@ def tilePar (L : Limits) (h : Header) (data : ByteArray) (g : Progression.Layout
 @[csimp] theorem tile_eq_par : @tile = @tilePar := by
   funext L h data g coding store reduce
   unfold tile tilePar
+  have same : ∀ c, component (innerLimits L h g.numComps) h data g coding store c reduce =
+      component L h data g coding store c reduce := fun c => by
+    unfold innerLimits
+    split
+    · exact component_batch ..
+    · rfl
+  simp only [same]
   rw [Parallel.mapList_eq, ← Parallel.mapFinIdxM_eq g.comps g.numComps rfl]
 
 end JPEG2000.TileDispatch

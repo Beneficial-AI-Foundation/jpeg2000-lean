@@ -2150,6 +2150,26 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.Spec.Parallel.compiled_eq_serial
 #print axioms JPEG2000.Spec.Parallel.tile_components_bounded
 #print axioms JPEG2000.Spec.Parallel.tiles_bounded
+-- Phase 8, task 8.3d: sliding Tier-1 and tile windows
+#print axioms JPEG2000.Parallel.slide_eq
+#print axioms JPEG2000.Parallel.Fits.results_length
+#print axioms JPEG2000.Parallel.refill_fits
+#print axioms JPEG2000.Parallel.slideReads_le
+#print axioms JPEG2000.Parallel.slidePeak_le
+#print axioms JPEG2000.Parallel.foldSlide_eq
+#print axioms JPEG2000.Parallel.foldSlide_bounds
+#print axioms JPEG2000.Parallel.windowMap_eq_caller
+#print axioms JPEG2000.Parallel.callerWindow_tasks
+#print axioms JPEG2000.Parallel.slideTiles_eq
+#print axioms JPEG2000.Parallel.pipeline_eq_slide
+#print axioms JPEG2000.Parallel.slideLaunches_le
+#print axioms JPEG2000.Parallel.tilesPeak_le
+#print axioms JPEG2000.WideAssembly.visitDecoded_eq_slide
+#print axioms JPEG2000.TileDispatch.component_batch
+#print axioms JPEG2000.Spec.Parallel.sliding_eq_windowed
+#print axioms JPEG2000.Spec.Parallel.tier1_window_bounded
+#print axioms JPEG2000.Spec.Parallel.sliding_tiles_bounded
+#print axioms JPEG2000.Spec.Parallel.nested_records_bounded
 
 -- Phase 8, task 8.2d3. VIS bits cleared inside the cleanup pass (JPEG2000/Tier1/Decode.lean, Modes.lean).
 #print axioms JPEG2000.Tier1.visClr_of

@@ -97,7 +97,8 @@ theorem tile_components_bounded (L : Limits) (h : Header) (data : ByteArray)
   simp only [cs, List.length_finRange] at calls win ⊢
   refine ⟨by omega, calls.2, by omega, Nat.le_trans win.2 (Nat.mul_le_mul_right cap hw.2)⟩
 
-/-- Tile read-ahead on the public grid: the pipeline reads packets and launches the
+/-- Tile read-ahead on the public grid with the windowed schedule `Parallel.pipeline` (the
+compiled sliding schedule is bounded by `sliding_tiles_bounded`): the pipeline reads packets and launches the
 reconstruction of at most three tiles beyond those the serial loop starts before its
 first error. Each window keeps at most four launched tiles, with retained storage at most
 `4 * cap` when each launched reconstruction costs at most `cap`. -/
@@ -126,5 +127,92 @@ theorem tiles_bounded {P T : Type} (L : Limits) (h : Header) (data : ByteArray)
   have win := JPEG2000.Parallel.produce_window w prod launch charge cap
     (fun job => bound job.1 job.2) xs a
   refine ⟨by omega, by omega, Nat.le_trans win.2 (Nat.mul_le_mul_right cap hw.2)⟩
+
+/-! ## Sliding windows (task 8.3d)
+
+The compiled decoder replaces the schedules `Parallel.windows`, `Parallel.pipeline` and
+`Parallel.windowMap` by sliding ones (`WideAssembly.visitSlide`, `Parallel.pipelineSlide`) and
+by a window whose first item runs on the caller (`Parallel.windowMapCaller`). The theorems
+below state the equalities and the bounds of the schedules that run. A single tile is
+reconstructed on the calling thread; components keep the bounds of `tile_components_bounded`,
+because their windows hold the same items. -/
+
+/-- Every compiled schedule returns the results and first errors of the one it replaces. -/
+theorem sliding_eq_windowed :
+    @JPEG2000.WideAssembly.visitDecoded = @JPEG2000.WideAssembly.visitSlide ∧
+      @JPEG2000.Parallel.pipeline = @JPEG2000.Parallel.pipelineSlide ∧
+      @JPEG2000.Parallel.windowMap = @JPEG2000.Parallel.windowMapCaller :=
+  ⟨JPEG2000.WideAssembly.visitDecoded_eq_slide, JPEG2000.Parallel.pipeline_eq_slide,
+    JPEG2000.Parallel.windowMap_eq_caller⟩
+
+/-- Tier-1 window of one tile-component, for any packet store: at most fifteen code-blocks
+decoded beyond the first error of the serial traversal, at most sixteen results held before
+ordered placement, and at most `16 * cap` storage when each decoded block costs at most
+`cap`. Serial decoding (`foldSlide` without a window) holds one result at a time. -/
+theorem tier1_window_bounded {α β : Type} (L : Limits) (nl : Nat)
+    (precs : Array (Array PrecinctOut)) (init : α)
+    (decode : Nat → Tier2.Geometry.Band → CodeBlock → Except Error β)
+    (place : α → Nat → Tier2.Geometry.Band → CodeBlock → β → Except Error α)
+    (pos : 0 < JPEG2000.Parallel.width L) (charge : Except Error β → Nat) (cap : Nat)
+    (bound : ∀ x ∈ JPEG2000.WideAssembly.records nl precs, charge (decode x.1 x.2.1 x.2.2) ≤ cap) :
+    let xs := JPEG2000.WideAssembly.records nl precs
+    let weight := fun (x : JPEG2000.WideAssembly.Record) => JPEG2000.Parallel.codedBytes x.2.2
+    let f := fun (x : JPEG2000.WideAssembly.Record) => (x, decode x.1 x.2.1 x.2.2)
+    let g := fun dst (y : JPEG2000.WideAssembly.Record × Except Error β) =>
+      y.2 >>= place dst y.1.1 y.1.2.1 y.1.2.2
+    let w := JPEG2000.Parallel.width L
+    let grain := JPEG2000.Parallel.groupBytes
+    let most := JPEG2000.Parallel.groupMost L
+    JPEG2000.Parallel.slideReads w weight grain most f g xs [] init ≤
+        JPEG2000.Parallel.commits g (xs.map f) init + 15 ∧
+      JPEG2000.Parallel.slidePeak (fun _ => 1) w weight grain most f g xs [] init ≤ 16 ∧
+      JPEG2000.Parallel.slidePeak (fun y => charge y.2) w weight grain most f g xs [] init ≤ 16 * cap ∧
+      w ≤ L.tier1BatchSize ∧ w ≤ L.maxCodeBlocks ∧ w ≤ 16 :=
+  JPEG2000.Parallel.foldSlide_bounds L _ _ _ _ init _ cap bound pos
+
+/-- Sliding tile window on the public grid: at most three tiles are read and launched beyond
+those the serial loop starts before its first error, at most four are held at any time, and
+they retain at most `4 * cap` when each launched reconstruction costs at most `cap`. -/
+theorem sliding_tiles_bounded {P T : Type} (L : Limits) (h : Header) (data : ByteArray)
+    (idx : Array (Array Nat)) (initial : P) (tile : Nat → Option TileCodeBlocks → Except Error T)
+    (saturated : T → Nat) (write : P → T → Except Error P)
+    (charge : Task (Except Error T) → Nat) (cap : Nat)
+    (bound : ∀ t s, charge (Task.spawn fun _ => tile t s) ≤ cap) :
+    let w := JPEG2000.Parallel.transformWidth L
+    let prod := JPEG2000.Decode.packetStep L h data idx
+    let launch := fun (job : Nat × Option TileCodeBlocks) => Task.spawn fun _ => tile job.1 job.2
+    let consume := fun s (job : Task (Except Error T)) =>
+      job.get >>= JPEG2000.Decode.placeOut saturated write s
+    let cons := fun s (job : Nat × Option TileCodeBlocks) =>
+      tile job.1 job.2 >>= JPEG2000.Decode.placeOut saturated write s
+    let grid := List.range (JPEG2000.TilePart.numTiles h.siz)
+    JPEG2000.Parallel.slideLaunches w prod launch consume grid (0, 0) [] none (initial, 0) ≤
+        JPEG2000.Parallel.serialLaunches prod cons grid (0, 0) (initial, 0) + 3 ∧
+      JPEG2000.Parallel.tilesPeak (fun _ => 1) w prod launch consume grid (0, 0) [] none (initial, 0) ≤ 4 ∧
+      JPEG2000.Parallel.tilesPeak charge w prod launch consume grid (0, 0) [] none (initial, 0) ≤
+        4 * cap := by
+  intro w prod launch consume cons grid
+  have hw := JPEG2000.Parallel.transformWidth_le L
+  have run := JPEG2000.Parallel.slideLaunches_le w prod launch consume cons (fun _ _ => rfl) grid
+    (0, 0) (initial, 0)
+  have count := JPEG2000.Parallel.tilesPeak_le (fun _ => 1) 1 w prod launch consume
+    (fun _ => Nat.le_refl _) grid (0, 0) [] none (initial, 0) (Nat.zero_le _) (by simp)
+  have store := JPEG2000.Parallel.tilesPeak_le charge cap w prod launch consume
+    (fun job => bound job.1 job.2) grid (0, 0) [] none (initial, 0) (Nat.zero_le _) (by simp)
+  exact ⟨by omega, by omega, Nat.le_trans store (Nat.mul_le_mul_right cap hw.2)⟩
+
+/-- Nested windows: when a component may open a Tier-1 window at all, fewer than eight
+components run at once, so the whole decoder holds at most 112 decoded code-blocks. -/
+theorem nested_records_bounded (L : Limits) (h : Header) (comps : Nat)
+    (opens : 4 ≤ JPEG2000.Parallel.width (JPEG2000.TileDispatch.innerLimits L h comps)) :
+    JPEG2000.TileDispatch.outerWidth L h comps *
+      JPEG2000.Parallel.width (JPEG2000.TileDispatch.innerLimits L h comps) ≤ 112 := by
+  unfold JPEG2000.TileDispatch.innerLimits at opens ⊢
+  split at opens
+  · simp only [JPEG2000.Parallel.width] at opens; omega
+  · rename_i few
+    simp only [few, ↓reduceIte]
+    have : JPEG2000.Parallel.width L ≤ 16 := by unfold JPEG2000.Parallel.width; omega
+    exact Nat.le_trans (Nat.mul_le_mul (by omega : _ ≤ 7) this) (by decide)
 
 end JPEG2000.Spec.Parallel
