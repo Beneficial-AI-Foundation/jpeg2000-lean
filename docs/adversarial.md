@@ -178,6 +178,63 @@ freeing small objects (rectangles, precinct states, tag trees, planes, blocks). 
 found needs 18 MB of input, about 0.6 µs per byte. Going further would need flat arrays for the
 precinct states of Tier-2 (`initPrecincts`, `PrecState`).
 
+### Lenient decoding after task 9.3d
+
+`decodeCodestreamLenient` and `decodeLenient` had their own copy of the tile loop, from before task
+9.16. They also had costs of their own. The slowest were not in damaged files: a **valid** file of
+3.7 MB took 29 s, against 0.2 s in strict mode.
+
+* **Copies of the tile array.** The loop over tile-parts kept its state for recovery, so adding a
+  tile-part copied the array of all tiles. `partLoopFast` reads the tile-part first and then changes
+  the state in place.
+* **Tasks and header searches**, as in A6. `tilesFast` uses the same schedule and the same table as the
+  strict decoder.
+* **Repeated `Zppt`, `Zplt`, `Ztlm` or `Zppm`.** `sortUnique` finds a repeated index only after an
+  insertion sort of all segments, which is quadratic, and recovery from a repeated `Zppt` sorted twice.
+  `sortUniqueFast` counts the 256 possible values.
+* **The check of all code-blocks** (`scan`) built a list of them. `scanStore` does not.
+
+All are `@[csimp]` replacements proved equal for every input, reports and errors included
+(`partLoop_eq_fast`, `tiles_eq_fast`, `tile_eq_fast`, `sortUnique_eq_fast`). Joining the reports of the
+tiles needed no change: a report lists at most 1024 regions.
+
+CPU seconds of `decodeCodestreamLenient`, default limits, one thread, single runs on a shared machine.
+"Strict" is `decodeCodestream` on the same file, or "error" if it rejects it:
+
+| Stream | Bytes | Strict | Lenient before | Lenient after |
+|---|---|---|---|---|
+| A1: 2400 tiles, 4096 volumes | 67146 | 0.92 | 1.00 | 0.90 |
+| A1: 4000 tiles × 1000 empty components | 59160 | 2.0 | 4.7 | 2.3 |
+| A2: 1024 blocks of 109 passes | 4178 | 0.47 | 0.49 | 0.50 |
+| A4: 253 tiles × 16384 empty components | 52854 | 2.1 | 3.0 | 2.4 |
+| A4: 8 tiles × 15887 × 33 resolutions | 47933 | 1.5 | 1.7 | 1.6 |
+| A6: 65535 tiles × 64, one present | 334 | 1.4 | 3.7 | 1.4 |
+| A6: 65535 tiles × 64, all empty | 5111986 | 3.9 | 19.4 | 4.5 |
+| A6: 65535 tiles × 64, all coded | 13500466 | 7.6 | 25.5 | 8.6 |
+| A6: 65535 tiles × 1, all empty | 983092 | 0.12 | 9.6 | 0.14 |
+| the same with four tile-parts per tile | 3735562 | 0.17 | 28.9 | 0.19 |
+| 65535 tiles × 1, no packet in any | 917557 | error | 9.6 | 0.14 |
+| 65535 tiles × 64, last packet of each missing | 5046451 | error | 18.8 | 4.9 |
+| 65025 tiles of 16 × 16, no packet in any | 910417 | error | 9.2 | 0.6 |
+| 65535 tile-parts with a bad header | 1376302 | error | 0.35 | 0.05 |
+| 196605 bad tile-parts among 65535 good ones | 3932167 | error | 9.6 | 0.19 |
+| 65535 tiles with bad parameters | 1900582 | error | 6.2 | 0.07 |
+| 253 tiles × 16384, last component of each bad | 60950 | error | 1.8 | 1.4 |
+| `PPM` for 65535 tile-parts, 32767 present | 786510 | error | 4.1 | 0.10 |
+| 40000 `PPT` segments with repeated indices | 240081 | error in 1.9 | 3.7 | < 0.01 |
+| 400000 `PPT` segments with repeated indices | 2400081 | stopped at 30 | not run | 0.04 |
+| 40000 `TLM` segments with repeated indices (an error in both modes) | 240082 | error in 2.5 | 2.5 | < 0.01 |
+
+A5 (palette) is refused by the display stage, which both modes share. No damaged stream found takes
+much longer than an accepted one of about the same size: the closest pair is 4.9 s (65535 tiles × 64,
+last packets missing) and 4.5 s (the same with all packets).
+
+**Open.** The strict header parser still uses the quadratic sort, as the last three rows show.
+`sortUniqueFast` is the replacement, but `@[csimp]` acts only on code compiled after it, so it has to
+move into `TilePart.lean`.
+
+The suite `lenient` bounds the time of nine such streams with 40000 tiles (`Tests/Lenient.lean`, `slow`).
+
 ### A1 after task 9.8
 
 The compiled packet path evaluates each precinct count of a tile once (`Progression.Index`) and skips

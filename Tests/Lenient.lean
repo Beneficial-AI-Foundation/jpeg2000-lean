@@ -3,7 +3,7 @@ import Tests.Adversarial
 import Tests.Decode
 
 /-!
-# Lenient decoding (tasks 9.3 and 9.3b; Plan.md §4 S5, §12)
+# Lenient decoding (tasks 9.3, 9.3b and 9.3d; Plan.md §4 S5, §12)
 
 * valid streams, encoder-made and from the corpus: the strict image and an empty report;
 * one corrupt tile among four, in its packets, its tile-part header and its `Psot`: the other
@@ -14,6 +14,8 @@ import Tests.Decode
 * `decodeLenient`: the image of `decode` for JP2, palette, sYCC, ICC and opacity inputs, one damaged
   tile in a JP2 file, and on the streams of `Tests/Adversarial.lean` the strict result or error
   wherever only the codestream may be repaired;
+* many tiny tiles, intact or all damaged, and many pointer segments with one index, within a time
+  bound (task 9.3d);
 * limit violations and main-header errors stay errors.
 
 Streams are built from the records of `Tests/Adversarial.lean`. The checks compare against
@@ -423,6 +425,78 @@ def adversarial : IO Nat := do
         if !ok then fails := fails + (← expect s!"adversarial, {c.name}" false)
   return fails
 
+/-- Time bound of one decode in `slow`, in milliseconds. -/
+def slowBoundMs : Nat := 1000
+
+/-- Streams whose cost lies in the number of tiles, tile-parts or segments (task 9.3d,
+`docs/adversarial.md`): `n` tiles of one sample. All samples decode to the DC level, and the report
+counts `damage` regions, of which the first has the strict error. All but the stream with bad headers
+took 1.5 to 10 s before task 9.3d. The whole function takes about 1 s now. -/
+def slow : IO Nat := do
+  let n := 40000
+  let tiles (part : Nat → Part) (parts : Nat := n) : Stream :=
+    { (plain n 1 1 0 .empty).tiles 1 1 with parts := (List.range parts).map part }
+  let deeper : Seg := (Code.COD, Encode.Marker.serializeCOD
+    { (plain 1 1 1 0 .empty).cod with style := { (plain 1 1 1 0 .empty).cod.style with levels := 5 } })
+  -- The `PPM` data of `k` tile-parts, one empty packet each.
+  let ppm (k : Nat) : List Seg :=
+    let d := times k (ba [0, 0, 0, 1, 0])
+    (List.range ((d.size + 59999) / 60000)).map fun i =>
+      (Code.PPM, ba [i.toUInt8] ++ d.extract (60000 * i) (60000 * (i + 1)))
+  -- `k` pointer segments in one tile-part header, their indices falling from 255 to 0 repeatedly.
+  let pointers (c : UInt16) (k : Nat) : List Seg :=
+    (List.range k).map fun i => (c, ba [(255 - i % 256).toUInt8, 0])
+  let cases : List (String × Stream × Nat) :=
+    [ ("all tiles present", tiles fun t => { isot := t, data := zeros 1 }, 0),
+      ("four tile-parts per tile", tiles (parts := 4 * n) fun i =>
+        { isot := i / 4, tpsot := i % 4, tnsot := 4, data := if i % 4 = 0 then zeros 1 else .empty }, 0),
+      ("no packet in any tile", tiles fun t => { isot := t }, n),
+      ("bad header in every tile-part", tiles fun t =>
+        { isot := t, segs := [(Code.COD, ba [0, 9])], data := zeros 1 }, n),
+      ("three bad tile-parts after each good one", tiles (parts := 4 * n) fun i =>
+        { isot := i / 4, tpsot := if i % 4 = 0 then 0 else 9, tnsot := 0, data := zeros 1 }, 3 * n),
+      ("bad parameters in every tile", tiles fun t =>
+        { isot := t, segs := [deeper], data := zeros 1 }, n),
+      ("PPM, second half of the tile-parts cut", { tiles (parts := n / 2) fun t => { isot := t } with
+        extra := ppm n }, 1),
+      ("60000 PPT segments", tiles (parts := 1) fun _ => { segs := pointers Code.PPT 60000 }, 1),
+      ("80000 PLT segments", tiles (parts := 1) fun _ =>
+        { segs := pointers Code.PLT 80000, data := zeros 1 }, 1) ]
+  let mut fails := 0
+  for (name, s, damage) in cases do
+    let d := build s
+    let (r, ms) ← timed fun _ => decodeCodestreamLenient {} d
+    fails := fails + (← expect s!"slow: {name}: {ms} ms > {slowBoundMs} ms" (ms ≤ slowBoundMs))
+    let .ok out := r | fails := fails + (← expect s!"slow: {name}: no image" false)
+    fails := fails + (← expect s!"slow: {name}: {out.damage.total} damaged regions"
+      (out.damage.total == damage && out.damage.regions.size == min damage 1024))
+    fails := fails + (← expect s!"slow: {name}: samples"
+      (samples out.image == #[Array.replicate n 128]))
+    -- The strict decoder still sorts repeated segment indices in quadratic time: not run on those.
+    if s.parts.length > 1 then
+      let first := match decodeCodestream {} d with
+        | .ok _ => none
+        | .error e => some e
+      fails := fails + (← expect s!"slow: {name}: first error"
+        ((out.damage.regions[0]?.map (·.error)) == first))
+  -- In the main header a repeated index is an error in both modes.
+  let tlm (k : Nat) := build { plain 1 1 1 0 (zeros 1) with extra := pointers Code.TLM k }
+  let (r, ms) ← timed fun _ => decodeCodestreamLenient {} (tlm 60000)
+  fails := fails + (← expect s!"slow: 60000 TLM segments: {ms} ms"
+    (ms ≤ slowBoundMs && (r matches .error (.malformed _ "duplicate Ztlm = 0"))))
+  fails := fails + (← fatal "700 TLM segments" {} (tlm 700) (fun e => contains (toString e) "duplicate Ztlm = 0"))
+  -- Counting finds the same repeated index as sorting.
+  for (c, k) in [(Code.PPT, 256), (Code.PPT, 257), (Code.PPT, 700), (Code.PLT, 256), (Code.PLT, 257),
+      (Code.PLT, 700)] do
+    let d := build { plain 1 1 1 0 .empty with
+      parts := [{ segs := (pointers c k).drop (if k = 700 then 60 else 0), data := zeros 1 }] }
+    match decodeCodestream {} d, decodeCodestreamLenient {} d with
+    | .ok _, .ok out => fails := fails + (← expect s!"{k} pointer segments" (k == 256 && out.damage.clean))
+    | .error e, .ok out => fails := fails + (← expect s!"{k} pointer segments: {e}"
+        ((out.damage.regions[0]?.map (·.error)) == some e))
+    | _, .error e => fails := fails + (← expect s!"{k} pointer segments: {e}" false)
+  return fails
+
 /-- Corpus streams of all feature classes; skipped without the corpus. -/
 def corpus : IO Nat := do
   if !(← Decode.inputDir.pathExists) then
@@ -471,6 +545,7 @@ def run : IO Nat := do
   fails := fails + (← packedHeaders)
   fails := fails + (← display)
   fails := fails + (← adversarial)
+  fails := fails + (← slow)
   let d := build (four 1)
   fails := fails + (← fatal "limit: image area" { maxImageArea := 1023 } d Error.isLimit)
   fails := fails + (← fatal "limit: tiles" { maxTiles := 3 } d Error.isLimit)

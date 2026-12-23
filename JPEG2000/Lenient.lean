@@ -1,4 +1,5 @@
 import JPEG2000.Decode
+import JPEG2000.PointerSort
 
 /-!
 # Lenient decoding: damaged regions become missing data
@@ -47,6 +48,11 @@ that is kept. Skipped tile-parts count towards `maxTileParts`. The packet loop s
 first error. The only additional storage is the report (at most `maxRegions` entries, with a
 count of all of them) and, for a truncated `jp2c` box, one copy of the input while the boxes are
 read.
+
+**Time.** The compiled decoder runs `partLoopFast`, `tileFast` and `tilesFast`, which `@[csimp]`
+theorems prove equal to the definitions used in the proofs (task 9.3d). They change the array of
+tiles in place, look each tile's header entry up once, and start tasks only for tiles that are worth
+one, as the strict decoder does since task 9.16.
 
 `Spec/Lenient.lean` proves that a successful strict decode gives the same image and an empty
 report, that an empty report implies that strict decoding gives the same image, and that a
@@ -205,6 +211,111 @@ def partLoop (c : Ctx) : Nat → TilePart.State → Reader → LM TilePart.State
           | .ok (st, none) => pure st
           | .error e => if e.isLimit then throw e else pure st
 
+/-! ### The tile-part loop without copies (task 9.3d)
+
+`partLoop` keeps the state for `salvagePart` while `readTilePart` adds a tile-part to it. The array of
+tiles is then shared, so each tile-part copies it: 262140 tile-parts over 65535 tiles took 29 s, and
+0.2 s in strict mode. `readPart` only looks at the state, and `addPart` changes it afterwards. -/
+
+/-- What `readTilePart` adds to the state. -/
+structure PartRead where
+  /-- The tile index. -/
+  tile : Nat
+  /-- The tile-part. -/
+  part : TilePartHeader
+  /-- POC entries read so far. -/
+  pocEntries : Nat
+  /-- The first completion so far. -/
+  firstDone : Option (Nat × Nat)
+
+/-- The state with one more tile-part. -/
+@[inline] def addPart (st : TilePart.State) (x : PartRead) : TilePart.State :=
+  match st, x with
+  | ⟨parts, total, _, _⟩, ⟨i, part, pocEntries, firstDone⟩ =>
+    ⟨parts.modify i (·.push part), total + 1, pocEntries, firstDone⟩
+
+/-- `readTilePart` without the change of state. -/
+def readPart (c : Ctx) (st : TilePart.State) (r : Reader) : Except Error (PartRead × Reader) := do
+  let start := r.pos
+  let (_, r1) ← r.u16be
+  let (body, len, r2) ← readSegment r1
+  let sot ← parseSOT body
+  let i := sot.isot.toNat
+  let loc : Location := .atOffset r.stage start
+  require r (i < c.numTiles) s!"Isot = {i} ≥ number of tiles {c.numTiles}"
+  c.limits.check loc .tileParts (st.total + 1)
+  let prev := st.parts[i]?.getD #[]
+  c.limits.check loc .tilePartsPerTile (prev.size + 1)
+  c.limits.check loc .tilePartsPerTile sot.tnsot.toNat
+  require r (sot.tpsot.toNat = prev.size)
+    s!"tile {i}: TPsot = {sot.tpsot}, expected {prev.size} (tile-parts in TPsot order)"
+  require r (prev.all fun p => p.sot.tnsot = 0 ∨ sot.tnsot = 0 ∨ p.sot.tnsot = sot.tnsot)
+    s!"tile {i}: inconsistent TNsot {sot.tnsot}"
+  let stop ← if sot.psot = 0 then
+      if endsWithEOC r then pure (r.stop - 2)
+      else throw (r.truncErr "Psot = 0 but the codestream does not end with EOC")
+    else
+      let e := start + sot.psot.toNat
+      if e ≤ r.stop then pure e
+      else throw (r.truncErr s!"tile-part of Psot = {sot.psot} extends past the end of data")
+  let (tp, rNext) ← r2.take (stop - r2.pos)
+  let acc : TPAcc := { markers := #[{ code := Code.SOT, pos := start, len := len + 2 }],
+                       pocEntries := st.pocEntries }
+  let (acc, rData) ← headerLoop c.limits c.csiz (sot.tpsot = 0) c.ppm tp.remaining acc tp
+  let part : TilePartHeader :=
+    { sot, pos := start, segments := acc.segments, markers := acc.markers,
+      data := { offset := rData.pos, length := rData.remaining } }
+  let tn := if sot.tnsot ≠ 0 then sot.tnsot.toNat
+    else prev.foldl (fun a p => if p.sot.tnsot ≠ 0 then p.sot.tnsot.toNat else a) 0
+  let firstDone := match st.firstDone with
+    | some d => some d
+    | none => if tn ≠ 0 ∧ sot.tpsot.toNat + 1 = tn then some (i, tn) else none
+  return (⟨i, part, acc.pocEntries, firstDone⟩, rNext)
+
+/-- `readTilePart` is `readPart`, then `addPart`. -/
+theorem readTilePart_eq (c : Ctx) (st : TilePart.State) (r : Reader) :
+    readTilePart c st r = (readPart c st r).map fun x => (addPart st x.1, x.2) := by
+  have map_bind {α β γ : Type} (x : Except Error α) (f : α → Except Error β) (g : β → γ) :
+      (x >>= f).map g = x >>= fun a => (f a).map g := by cases x <;> rfl
+  have map_ite {α β : Type} (g : α → β) (p : Prop) [Decidable p] (x y : Except Error α) :
+      (if p then x else y).map g = if p then x.map g else y.map g := by split <;> rfl
+  unfold readTilePart readPart
+  simp only [map_bind, map_ite]
+  rfl
+
+/-- `partLoop`, changing the state in place. -/
+def partLoopFast (c : Ctx) : Nat → TilePart.State → Reader → LM TilePart.State
+  | 0, st, r =>
+    attempt .codestream (.error (r.truncErr "codestream: fuel exhausted before EOC")) pure
+      fun _ => pure st
+  | fuel + 1, st, r =>
+    match r.u16be with
+    | .error _ =>
+      attempt .codestream (.error (r.truncErr "codestream ends without EOC")) pure fun _ => pure st
+    | .ok (m, _) =>
+      if m == Code.EOC then pure st
+      else if m != Code.SOT then
+        attempt .codestream (.error (malformedAt r s!"expected SOT or EOC, found {hex m.toNat}"))
+          pure fun _ => pure st
+      else
+        attempt (.tilePart r.pos) (readPart c st r)
+          (fun x => partLoopFast c fuel (addPart st x.1) x.2) fun _ =>
+          match salvagePart c st r with
+          | .ok (st, some r) => partLoopFast c fuel st r
+          | .ok (st, none) => pure st
+          | .error e => if e.isLimit then throw e else pure st
+
+/-- The compiled decoder runs `partLoopFast`; it gives the same state, report and error. -/
+@[csimp] theorem partLoop_eq_fast : @partLoop = @partLoopFast := by
+  funext c fuel
+  induction fuel with
+  | zero => rfl
+  | succ fuel ih =>
+    funext st r
+    unfold partLoop partLoopFast
+    rw [ih, readTilePart_eq]
+    cases readPart c st r <;> rfl
+
 /-- A tile whose tile-parts fail `assembleTile`: without `PLT` data, which no decoding stage
 reads. `none` if the order of its `PPT` segments is ambiguous. -/
 def salvageTile (i : Nat) (parts : Array TilePartHeader) : Option Tile :=
@@ -361,6 +472,17 @@ def readTile (L : Limits) (h : Header) (data : ByteArray) (tp : TileParams) (ran
   attempt (.tile tp.index) (Tier2.Headers.headerStreamAt h data tp ranks)
     (fun hs => some <$> tilePackets L h data tp hs passesBefore) fun _ => pure none
 
+/-- Tier-2 needs the header entry of its own tile only (task 9.3d, as `Decode.packetStepAt_eq`). -/
+theorem readTile_onlyTile (L : Limits) (h : Header) (data : ByteArray) (tp : TileParams)
+    (ranks : Array Nat) (passesBefore : Nat) :
+    readTile L (Decode.onlyTile (Decode.tileTable h) h tp.index) data tp ranks passesBefore =
+      readTile L h data tp ranks passesBefore := by
+  have hs : Tier2.Headers.headerStreamAt (Decode.onlyTile (Decode.tileTable h) h tp.index) data tp
+      ranks = Tier2.Headers.headerStreamAt h data tp ranks := by
+    unfold Decode.onlyTile; split <;> rfl
+  unfold readTile tilePackets
+  simp only [hs, Decode.ofHeader_onlyTile]
+
 /-! ## Code-blocks -/
 
 /-- The error of Tier-1 decoding on a code-block (`WideAssembly.decodeBlock`), found from its
@@ -394,6 +516,45 @@ def scan (data : ByteArray) (g : Layout) (reduce t : Nat) (xs : List BlockRef) (
       | none => r
     else r) r
 
+/-- The step of `scan` for one code-block, testing first for blocks without passes. -/
+@[inline] def scanStep (data : ByteArray) (g : Layout) (reduce t : Nat) (r : Report) (x : BlockRef) :
+    Report :=
+  if x.block.numPasses = 0 then r
+  else if retained g reduce x then
+    match blockError data (g.comp x.comp).params x.res x.band.band x.block with
+    | some e => r.add ⟨.codeBlock t x.comp x.res x.prec x.bandIdx x.block.geom.index, e⟩
+    | none => r
+  else r
+
+/-- `scan` of a whole packet store, without a list of its code-blocks (task 9.3d). -/
+def scanStore (data : ByteArray) (g : Layout) (reduce t : Nat) (x : TileCodeBlocks) (r : Report) :
+    Report :=
+  x.comps.toList.zipIdx.foldl (fun r (rs, i) =>
+    rs.toList.zipIdx.foldl (fun r (ps, q) =>
+      ps.foldl (fun r p =>
+        p.bands.toList.zipIdx.foldl (fun r (b, bi) =>
+          b.blocks.foldl (fun r cb => scanStep data g reduce t r
+            { comp := i, res := q, prec := p.index, bandIdx := bi, band := b, block := cb }) r) r)
+        r) r) r
+
+/-- The traversal without the list finds the same damage. -/
+theorem scanStore_eq (data : ByteArray) (g : Layout) (reduce t : Nat) (x : TileCodeBlocks)
+    (r : Report) : scanStore data g reduce t x r = scan data g reduce t x.blocks r := by
+  have step : (fun (r : Report) (x : BlockRef) =>
+      if retained g reduce x then
+        match blockError data (g.comp x.comp).params x.res x.band.band x.block with
+        | some e => r.add ⟨.codeBlock t x.comp x.res x.prec x.bandIdx x.block.geom.index, e⟩
+        | none => r
+      else r) = scanStep data g reduce t := by
+    funext r x
+    unfold scanStep
+    by_cases h : x.block.numPasses = 0
+    · simp [h, retained]
+    · simp only [h, ↓reduceIte]
+  unfold scanStore scan TileCodeBlocks.blocks
+  rw [step]
+  simp only [List.foldl_flatMap, List.foldl_map, Array.foldl_toList]
+
 /-- A code-block no packet contributes to: its coefficients are zero. -/
 def CodeBlock.erase (cb : CodeBlock) : CodeBlock := { cb with numPasses := 0, segments := #[] }
 
@@ -413,6 +574,43 @@ def tile (L : Limits) (h : Header) (data : ByteArray) (reduce t : Nat)
   if found.total = 0 then return (← Decode.centeredTile L h data reduce t (some x), r)
   return (← Decode.centeredTile L h data reduce t (some (blank data g x)), r.append found)
 
+/-- `tile` with one computation of the tile's geometry and with `scanStore` (task 9.3d). -/
+def tileFast (L : Limits) (h : Header) (data : ByteArray) (reduce t : Nat)
+    (tcb : Option TileCodeBlocks) : LM Decode.CenteredTile := fun r => do
+  let (g, coding) ← Layout.ofHeader h t
+  match tcb with
+  | none =>
+    let sources ← TileDispatch.tile L h data g coding none reduce
+    return (⟨g, coding, sources, 0⟩, r)
+  | some x =>
+    let found := scanStore data g reduce t x {}
+    if found.total = 0 then
+      let sources ← TileDispatch.tile L h data g coding (some x) reduce
+      return (⟨g, coding, sources, 0⟩, r)
+    else
+      let sources ← TileDispatch.tile L h data g coding (some (blank data g x)) reduce
+      return (⟨g, coding, sources, 0⟩, r.append found)
+
+/-- The compiled decoder runs `tileFast`. -/
+@[csimp] theorem tile_eq_fast : @tile = @tileFast := by
+  funext L h data reduce t tcb r
+  unfold tile tileFast Decode.centeredTile
+  simp only [scanStore_eq]
+  have ok (p : Layout × Coding) {β : Type} (f : Layout × Coding → Except Error β) :
+      (Except.ok p >>= f) = f p := rfl
+  cases tcb <;> cases Layout.ofHeader h t with
+  | error => rfl
+  | ok p => simp only [ok, bind_assoc, pure_bind]
+
+/-- Reconstruction needs the header entry of its own tile only. -/
+theorem tile_onlyTile (L : Limits) (h : Header) (data : ByteArray) (reduce t : Nat)
+    (tcb : Option TileCodeBlocks) :
+    tile L (Decode.onlyTile (Decode.tileTable h) h t) data reduce t tcb =
+      tile L h data reduce t tcb := by
+  funext r
+  unfold tile
+  simp only [Decode.ofHeader_onlyTile, Decode.centeredTile_onlyTile]
+
 /-! ## Image -/
 
 /-- A tile whose packets were read, with the damage found so far in it. -/
@@ -430,6 +628,26 @@ def readStep (L : Limits) (h : Header) (data : ByteArray) (idx : Array (Array Na
     let (tcb, r) ← readTile L h data tp (idx.getD j #[]) passes {}
     return (((t, tcb), r), (match tcb with | some x => passes + x.passes | none => passes), j + 1)
   | none => return (((t, none), {}), passes, j)
+
+/-- `readStep` with the tile's header entry taken from `Decode.tileTable h`. -/
+def readStepAt (tbl : Array (Option TileParams)) (L : Limits) (h : Header) (data : ByteArray)
+    (idx : Array (Array Nat)) (s : Nat × Nat) (t : Nat) : Except Error (Job × Nat × Nat) := do
+  let (passes, j) := s
+  let present := match h.tiles[j]? with
+    | some tp => if tp.index = t then some tp else none
+    | none => none
+  match present with
+  | some tp =>
+    let (tcb, r) ← readTile L (Decode.onlyTile tbl h tp.index) data tp (idx.getD j #[]) passes {}
+    return (((t, tcb), r), (match tcb with | some x => passes + x.passes | none => passes), j + 1)
+  | none => return (((t, none), {}), passes, j)
+
+/-- The table does not change a step, its report or its error. -/
+theorem readStepAt_eq (L : Limits) (h : Header) (data : ByteArray) (idx : Array (Array Nat)) :
+    readStepAt (Decode.tileTable h) L h data idx = readStep L h data idx := by
+  funext s t
+  unfold readStepAt readStep
+  simp only [readTile_onlyTile]
 
 /-- Place one reconstructed tile and join its report. -/
 def commit (L : Limits) (h : Header) (reduce : Nat)
@@ -462,6 +680,39 @@ def tiles (L : Limits) (h : Header) (data : ByteArray) (reduce : Nat) (idx : Arr
         (fun s job => tile L h data reduce job.1.1 job.1.2 job.2 >>= commit L h reduce s)
         grid (0, 0) ((initial, 0), r)
   return q.2
+
+/-- `tiles` with the schedule of `Decode.withTilesPar` after task 9.16: one lookup of the header
+entries for the image, and tasks only for tiles large enough to pay for them. -/
+def tilesFast (L : Limits) (h : Header) (data : ByteArray) (reduce : Nat) (idx : Array (Array Nat))
+    (initial : Array NativeOutput.OutputComponent) :
+    LM (Array NativeOutput.OutputComponent × Nat) := fun r => do
+  let tbl := Decode.tileTable h
+  let w := Parallel.transformWidth L
+  let grid := List.range (numTiles h.siz)
+  let q ← if pos : (2 ≤ w ∧ 2 ≤ numTiles h.siz) ∧
+      Parallel.worthTileTask (Decode.tileSamples h.siz) h.siz.csiz then
+      Parallel.pipeline w (by omega) (readStepAt tbl L h data idx)
+        (fun (job : Job) => Task.spawn fun _ =>
+          tile L (Decode.onlyTile tbl h job.1.1) data reduce job.1.1 job.1.2 job.2)
+        (fun s job => job.get >>= commit L h reduce s) grid (0, 0) ((initial, 0), r)
+    else
+      Parallel.interleave (readStepAt tbl L h data idx)
+        (fun s job => tile L (Decode.onlyTile tbl h job.1.1) data reduce job.1.1 job.1.2 job.2 >>=
+          commit L h reduce s)
+        grid (0, 0) ((initial, 0), r)
+  return q.2
+
+/-- The compiled decoder runs `tilesFast`; it gives the same samples, report and first error. -/
+@[csimp] theorem tiles_eq_fast : @tiles = @tilesFast := by
+  funext L h data reduce idx initial r
+  have pipe (w : Nat) (pos : 0 < w) :=
+    Parallel.pipeline_eq w pos (readStep L h data idx)
+      (fun (job : Job) => Task.spawn fun _ => tile L h data reduce job.1.1 job.1.2 job.2)
+      (fun s job => job.get >>= commit L h reduce s)
+      (fun s job => tile L h data reduce job.1.1 job.1.2 job.2 >>= commit L h reduce s)
+      (fun _ _ => rfl)
+  unfold tiles tilesFast
+  simp only [readStepAt_eq, tile_onlyTile, pipe, dite_eq_ite, ite_self]
 
 /-- `Decode.nativeFromHeader` with recovery. -/
 def nativeFromHeader (L : Limits) (h : Header) (data : ByteArray) (reduce : Nat) :
