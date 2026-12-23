@@ -101,7 +101,8 @@ private def packedDue (p : Prices) (irrev : Bool) (z : Option Plane) (r : Rect) 
   | none => 0
   | some plane => packedCharge p irrev plane r nl
 
-private def wideDue (p : Prices) (L : Limits) (irrev : Bool) (nl : Nat)
+/-- Charge of the reference wide transform on the Mallat plane of the exact retry. -/
+def wideDue (p : Prices) (L : Limits) (irrev : Bool) (nl : Nat)
     (z : Except Error JPEG2000.WideQuant.Plane) :=
   match z with
   | .error _ => 0
@@ -270,9 +271,11 @@ theorem component_le {L : Limits} {h : Header} {data : ByteArray} {t : Nat}
     (Assemble.fracBitsOf h.siz (c.mctApplies h.siz) i) red (AssemblyCost.selected a i) within.1 hd
   exact ⟨erase, by dsimp only [component,perComponent]; omega⟩
 
-private def gridArea (g : Progression.Layout) (red j : Nat) := AssemblyCost.planeArea (g.comp j) red
+/-- Reduced area of component `j`. -/
+def gridArea (g : Progression.Layout) (red j : Nat) := AssemblyCost.planeArea (g.comp j) red
 
-private theorem gridTotal (g : Progression.Layout) (red u v : Nat) :
+/-- A linear price summed over the component areas of a tile. -/
+theorem gridTotal (g : Progression.Layout) (red u v : Nat) :
     ((List.range' 0 g.numComps).map (fun i => u+v*gridArea g red i)).sum =
       u*g.numComps+v*Resources.tileCells g red := by
   have same : (List.range' 0 g.numComps).map (fun i => u+v*gridArea g red i) =

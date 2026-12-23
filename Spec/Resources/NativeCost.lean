@@ -77,14 +77,16 @@ theorem allocation_work {L : Limits} {data : ByteArray} {h : Header}
   have physical := (Spec.NativeOutput.allocOutput_bounds ha).2.2
   lia
 
-private def entryAllocation (L : Limits) (data : ByteArray) (red : Nat) :=
+/-- Allocation charge of the destination planes on the public path, zero when an earlier check fails. -/
+def entryAllocation (L : Limits) (data : ByteArray) (red : Nat) :=
   match L.check JPEG2000.Decode.loc .decompLevels red with
   | .error _ => 0
   | .ok _ => match Header.parse L data with
     | .error _ => 0
     | .ok h => allocation L h.siz red
 
-private theorem entry_le (L : Limits) (data : ByteArray) (red : Nat) :
+/-- The destination planes fit the allocation ceiling. -/
+theorem entry_le (L : Limits) (data : ByteArray) (red : Nat) :
     entryAllocation L data red ≤ allocationBudget L := by
   unfold entryAllocation
   split <;> try exact Nat.zero_le _
@@ -142,7 +144,8 @@ def bodyCharge (rows : List SegmentHistory.BodyEvent) :=
 def bodyLimit (L : Limits) := L.maxPackets*(3*L.maxCodeBlocks) +
   L.maxPackets*(3*L.maxCodeBlocks*L.maxPassesPerCodeBlock)
 
-private theorem body_le {L : Limits} {h : Header} {data : ByteArray}
+/-- Body updates and piece skips of one tile fit `bodyLimit`. -/
+theorem body_le {L : Limits} {h : Header} {data : ByteArray}
     (hp : Header.parse L data = .ok h) (tp : TileParams) (hs : Option HeaderStream)
     (pb : Nat) (prior : pb ≤ L.maxCodingPasses) :
     bodyCharge (SegmentHistory.bodyHistory L h data tp hs pb) ≤ bodyLimit L := by
@@ -154,7 +157,8 @@ private theorem body_le {L : Limits} {h : Header} {data : ByteArray}
 private def preflightLimit (L : Limits) := 1+2*L.maxPocEntries+3*L.maxComponents +
   (L.maxPocEntries+1)*(4+L.maxComponents*(3+3*L.maxComponents+2*(L.maxDecompLevels+1)))
 
-private def gatherLimit (L : Limits) (n : Nat) :=
+/-- Ceiling of gathering the tile-part data of one tile. -/
+def gatherLimit (L : Limits) (n : Nat) :=
   2 + 4*L.maxTilePartsPerTile + L.maxTilePartsPerTile*(n+L.maxTilePartsPerTile*n)
 
 private def stepCharge {α β : Type} (x : Except Error α) (n : Nat)
@@ -811,11 +815,13 @@ theorem visitPackets_le {L : Limits} {h : Header} {data : ByteArray} (hp : Heade
   unfold visitPackets packetLimit
   omega
 
-private def finishCharge : Except Error CodestreamImage → Nat
+/-- Charge of the returned record. -/
+def finishCharge : Except Error CodestreamImage → Nat
   | .error _ => 0
   | .ok d => 1 + 2*d.comps.size
 
-private theorem finish_le (L : Limits) (data : ByteArray) (red : Nat) :
+/-- The returned record holds two units per component. -/
+theorem finish_le (L : Limits) (data : ByteArray) (red : Nat) :
     finishCharge (decodeCodestream L data red) ≤ 1 + 2*L.maxComponents := by
   cases eq : decodeCodestream L data red with
   | error => exact Nat.zero_le _

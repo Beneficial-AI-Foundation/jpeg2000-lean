@@ -438,7 +438,8 @@ theorem colour_le {L : Limits} {h : Header} {data : ByteArray} (parsed : Header.
   have two := Nat.mul_le_mul (show 8 ≤ 13+L.maxImageSide by omega) count
   omega
 
-private theorem aheadColour_le {L : Limits} {h : Header} {data : ByteArray}
+/-- Colour conversion of a tile read ahead fits the native ceiling. -/
+theorem aheadColour_le {L : Limits} {h : Header} {data : ByteArray}
     (parsed : Header.parse L data = .ok h) (p : ReconstructionCost.Prices) (red : Nat)
     (idx : Array (Array Nat)) (v : TileVisit) :
     aheadColour p L h data red idx v ≤ ReconstructionCost.nativeBudget p L := by
@@ -721,7 +722,8 @@ private theorem one_excess (p : ReconstructionCost.Prices) {L : Limits} {h : Hea
       have := ih (fun pre u us eq more => passed (v::pre) u us (by rw [eq]; rfl) more)
       omega
 
-private theorem trace_mem {L : Limits} {h : Header} {data : ByteArray} {t j pb vs}
+/-- Every visit of a trace keeps the pointwise facts at its own cursors. -/
+theorem trace_mem {L : Limits} {h : Header} {data : ByteArray} {t j pb vs}
     (tr : Trace L h data t j pb vs) : ∀ v ∈ vs, ∃ t j pb, VisitWithin L h data t j pb v := by
   induction tr with
   | stop => intro v hv; cases hv
