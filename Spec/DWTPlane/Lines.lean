@@ -1,7 +1,7 @@
 import Spec.DWTPlane.Loops
 
 /-!
-# The production 9/7 line loops equal the reference loops
+# The 9/7 line loops equal the reference loops
 
 Plan.md §4 (C8, C9), §5.2 "DWT", §6 item 5; T.800 Annex F.3 (`HOR_SR`, `VER_SR`, `1D_SR`).
 Task 8.2b2.
@@ -11,7 +11,8 @@ straight from the Mallat plane into an unboxed line, lifted by `kernel97` and st
 The proofs of `Spec.DWTPlane` are stated for the reference loops `DWT97.levels` (packed
 scratch buffer, kernel `lift1d97`). This file proves that both loops return the same flag
 and agree at every cell (`levelLines_sim`), whatever the reference scratch holds, and that
-the line loops keep the plane's width (`levelLines_width`).
+the line loops keep the plane's width (`levelLines_width`). Compiled code runs the equal
+`DWT97.idwt97Word` (`DWT97.idwt97Fast_eq_word`, task 8.2i).
 -/
 
 namespace JPEG2000.Spec.DWTPlane

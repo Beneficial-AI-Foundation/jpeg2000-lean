@@ -21,6 +21,9 @@ Plan.md §4 (C8), §5.2 "DWT", §5.4, §8; T.800 Annex F.3.8.2 / F.4.8.2.
 5. A random 8-bit image: forward `Rat` 9/7, coefficients rounded to `F = fracBits 8` bits,
    Mallat layout, `idwt97`: the reconstruction rounds back to the image.
 6. Near-overflow planes: the fast path refuses and `idwt97` = the `Rat` slow path.
+7. The compiled one-sweep loops (`idwt97Word`, swapped in for `idwt97Fast`) = the reference
+   line loops (`levelLines`): every size 1–19 × 1–19, all start parities, NL 0–3, with and
+   without overflow.
 -/
 
 namespace JPEG2000.Tests.DWT97
@@ -317,6 +320,35 @@ def printBounds : IO Unit := do
     let row := (List.range 8).map fun nl => toF (En nl 0 / ((2 ^ F : Nat) : Rat))
     IO.println s!"  dwt97: proved bound (samples), depth {depth}, F = {F}, NL 0..7: {row}"
 
+/-- The reference loops (`levelLines`), which compiled `idwt97Fast` no longer runs. -/
+def reference (p : Plane) (tc : Rect) (nl : Nat) : Option Plane :=
+  let N := p.width * p.height
+  if h : N = p.width * (N / p.width) ∧ tc.x1 - tc.x0 ≤ p.width ∧ tc.y1 - tc.y0 ≤ N / p.width then
+    let (q, ok) := levelLines tc p.width h.1 h.2.1 h.2.2 nl ⟨p, rfl⟩ true
+    if ok then some q.1 else none
+  else none
+
+/-- Word loops against reference loops: every size 1–19 × 1–19, all start parities, 0–3 levels;
+half of the planes hold large values, so both outcomes of the flag occur. -/
+def wordChecks : IO Nat := do
+  let mut s : UInt64 := 0x8297
+  let mut bad := 0
+  let mut refused := 0
+  let mut kept := 0
+  for w in [1:20] do
+    for h in [1:20] do
+      for v in [0:8] do
+        let (x0, y0, nl) := (v % 2, v / 2 % 2, (w + h + v) % 4)
+        let (p, s') := randPlane s w h (if v < 4 then 24 else 30) (v ≥ 4 && (w + v) % 2 == 0)
+        s := s'
+        let tc : Rect := ⟨x0, y0, x0 + w, y0 + h⟩
+        match idwt97Word p tc nl, reference p tc nl with
+        | some a, some b => kept := kept + 1; if !planeEq a b then bad := bad + 1
+        | none, none => refused := refused + 1
+        | _, _ => bad := bad + 1
+  expect s!"word loops = reference loops ({bad} differ, {kept} kept, {refused} refused)"
+    (bad == 0 && kept > 500 && refused > 100)
+
 /-- Runs the suite; returns the number of failures. -/
 def run : IO Nat := do
   let n1 ← envNat "JPEG2000_DWT97_CASES1D" 150
@@ -329,6 +361,7 @@ def run : IO Nat := do
   f := f + (← opjChecks n1)
   f := f + (← kernelChecks n1)
   let t2 ← IO.monoMsNow
+  f := f + (← wordChecks)
   f := f + (← planeChecks n2)
   let t3 ← IO.monoMsNow
   f := f + (← imageChecks 4)

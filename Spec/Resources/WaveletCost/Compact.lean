@@ -9,13 +9,17 @@ accesses for each of three reads and one write. The 9/7 kernel works on an unbox
 an update there charges one visit per loop test and element access, and loading or storing
 a line cell charges the test, four byte accesses and one element access. These are
 structural visits. The price of copying a non-unique buffer can be applied separately to
-every write. The production 9/7 loops (`DWT97.levelLines`) load each row or column of a
+every write. The 9/7 line loops (`DWT97.levelLines`) load each row or column of a
 level straight from the plane into an unboxed line, which is allocated per line and freed
 before the next; they are metered separately (`compactRun97`).
 
 The 5/3 meter follows `DWT53.idwt53Fast`, the reference form. Compiled code runs the equal
 function `DWT53.idwt53Word` (`idwt53Fast_eq_word`), whose own visits are not metered here;
-its line buffer has `scratchCells` entries of 8 bytes, twice the packed bytes.
+its line buffer has `scratchCells` entries of 8 bytes, twice the packed bytes. Likewise the
+9/7 line meter follows `DWT97.idwt97Fast`, while compiled code runs the equal function
+`DWT97.idwt97Word` (`idwt97Fast_eq_word`): its visits are not metered here, and it holds one
+line buffer of `max width (batch · height)` 8-byte entries instead of a fresh line per row or
+column.
 -/
 
 namespace JPEG2000.Spec.Resources.WaveletCost

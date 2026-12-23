@@ -565,6 +565,7 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.DWT97.loadLine_get
 #print axioms JPEG2000.DWT97.storeLine_get
 #print axioms JPEG2000.DWT97.lift1d97_agree
+#print axioms JPEG2000.DWT97.idwt97Fast_eq_word
 #print axioms JPEG2000.Spec.DWTPlane.rd_lift1d97
 #print axioms JPEG2000.Spec.DWTPlane.get_eq_of_rd
 #print axioms JPEG2000.Spec.DWTPlane.loadRowLine_get
