@@ -18,7 +18,7 @@ Design document: Plan.md
 
 ## Current wave
 
-Wave 48 (started 2026-12-23; integration checkout `/home/agent/orca/workspaces/jpeg2000-lean/sablefish`): 8.1b2 (solo, done), then in worktrees 8.2h1, 8.3d, 9.9 (integrated), 9.13.
+Wave 48 (started 2026-12-23; integration checkout `/home/agent/orca/workspaces/jpeg2000-lean/sablefish`): 8.1b2 (solo, done), then in worktrees 8.2h1 (integrated), 8.3d, 9.9 (integrated), 9.13.
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -311,7 +311,7 @@ Plan.md §7 row 8, §6. Exit: **M8**: the §6 targets met on the benchmark set, 
 | 8.2f | Large-plane fixed costs found by 8.2c: `Plane.zero` fills byte by byte (~13 % of issue19517-8 r2 instructions; also ~4 % on 9/7 files), dequantisation reads cells through `Plane.get?` (~6 %), `MCT.dcShiftClampRev` (~⅓ of remaining placement) — bulk fill / direct reads with proved bounds, keep statements | 8.2c | `JPEG2000/Bytes.lean`, `JPEG2000/Quant.lean`, `JPEG2000/MCT.lean` (dcShift only), matching `Spec/*` | wt | done (2026-12-23) |
 | 8.2g | Inverse 5/3 on large planes: ~60 % of issue19517-8 r2 decode after 8.2c (still 6.9× OpenJPEG at r2, 4.9× at r1); apply the 8.2b2 line-kernel approach (unboxed `Vector Int32` lines, no packed scratch copies), keep C8/C9 statements | 8.2c | `JPEG2000/DWT53.lean`, `Spec/DWTPlane/*` (5/3 parts) | wt | done (2026-12-23) |
 | 8.2h | Resource meters describe the reference definitions, not the compiled ones: the 5/3 meter (`compact_work`) counts the old loops while `idwt53Word` runs (its line buffer uses 8 bytes per entry, twice the modelled size), and the 8.3b parallel windows are not connected to S3. Same gap for the 8.2j colour loops (`colourFits_work`, `map3_work`) and the 8.2l packing and placement loops. Also the 9/7 meter (8.2i). And the Tier-1 register kernels (8.2k). Meter the compiled definitions or prove a constant-factor bound relating them | 8.2g, 8.3b | `Spec/Resources/*`, `docs/resources.md` | wt | split (into 8.2h1–8.2h3) |
-| 8.2h1 | Transform meters: cost and storage of the compiled 5/3 and 9/7 line kernels (`idwt53Word`, `idwt97Word`, line buffers at 8 bytes per entry), related to `compact_work` by proved constant factors | 8.2n | `Spec/Resources/WaveletCost/*`, `docs/resources.md` | wt | doing (2026-12-23) |
+| 8.2h1 | Transform meters: cost and storage of the compiled 5/3 and 9/7 line kernels (`idwt53Word`, `idwt97Word`, line buffers at 8 bytes per entry), related to `compact_work` by proved constant factors | 8.2n | `Spec/Resources/WaveletCost/*`, `docs/resources.md` | wt | done (2026-12-23) |
 | 8.2h2 | Meters for the other compiled loops: Tier-1 register kernels (8.2k), dequantisation and fills (8.2f), colour (8.2e, 8.2j), packing and placement (8.2l): state work and temporary storage of the compiled definitions, or prove constant-factor bounds relating them to the metered reference loops | 8.2k, 8.2l | `Spec/Resources/*` except `WaveletCost/`, `docs/resources.md` | wt | done (2026-12-23) |
 | 8.2h3 | Connect the parallel windows (`tilePar`, `withTilesPar`, Tier-1 task windows; at most 3 items past the first error, 4 in flight) to the public S3 bounds | 8.2h2, 8.2m, 8.3d | `Spec/Resources/*`, `Spec/Parallel*`, `docs/resources.md` | wt | todo |
 | 8.2i | Inverse 9/7: apply the 8.2g word kernel (one-sweep lifting, columns in small batches, `USize` indices, direct plane stores). 9/7 is 77 % of `_00042` (3.83× OpenJPEG), 76 % of issue208 (5.85×), about 30 % of zoo1 and kodak; keep C8/C9 statements | 8.2g | `JPEG2000/DWT97.lean`, `Spec/DWT97.lean`, 9/7 parts of `Spec/DWTPlane/*`, `Tests/DWT97.lean` | wt | done (2026-12-23) |
@@ -661,6 +661,9 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 
 * 9.9: `rw [Nat.mul_succ]` or `rw [Nat.mul_add]` can rewrite inside `(w+2)*(h+2)`: give the factor explicitly. When the VM is suspended, wall times are meaningless (a 45 s CPU test run showed 16 to 50 minutes): use CPU time.
 
+* 8.2h1: `rw [Nat.succ_mul]` or `rw [Nat.add_one_mul]` can match a literal `2 * _` as `(1+1) * _`: pass the argument (`Nat.add_one_mul k`). `Nat.succ_mul k` states `k.succ`, a different atom from `k + 1` for `omega`. After `fun_induction`, restate the hypothesis over the `let` name (`replace ih : q.2.Within _ _ _ _ := ih`). `rw` under a structure carrying a size proof fails on its motive: `congrArg` with the constructor as a function.
+* Agents on a machine that is often suspended: ask for short steps, files saved early and local WIP commits; long responses are cut off by connection resets.
+
 ## Decisions and deviations from the design document
 * 2026-12-12 — Recovered the parked wave 41 (local only, never pushed): commits for 8.1b1, 8.2b1, 8.2d1 and the uncommitted 8.3a merge, plus its ledger. Completed the merge, registered `Spec.Parallel` and 8 unlisted theorems, merged `origin/main` (Phases 0–7, 10 and docs, all merged). Gate green. PR #7 had merged empty, so Phase 8 gets a new PR.
 
@@ -795,6 +798,8 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 
 * 9.9: Annex D decisions do not depend on magnitudes, so the compiled wide Tier-1 path runs the compact register kernels for any plane count and stores magnitudes in `UInt32` limbs of 31 planes (`WideLimbs.lean`, `@[csimp] decodeCodeBlockSegs_eq_limbs`, equal for every input, errors included). Blocks above 31 planes now cost 2 to 2.5 times a 31-plane block (17 to 77 times before). No work limit was added: at the default `maxImageArea` the no-data worst case is about 39 s at 37 planes and 64 s at the 255-pass cap (scaled from 1024²), against 19 s at 31 planes. `maxCodingPasses` still ignores block area, and any pass × area limit would also refuse large ordinary images.
 
+* 8.2h1: `Spec/Resources/Compiled/Wavelet.lean` meters the `DWTLines` loops once for any line kernel, with 5/3 and 9/7 instances and both fallbacks. `word_visits`: at most the reference meter's proved ceiling plus 3 visits (for a nonempty plane; a ceiling, not a speed ratio). `word_bytes`: at most `64·max(w,h) + 24` bytes of line storage. The public totals still use the reference figures (9.12).
+
 ## Blocked / questions for the human
 
 * (2026-12-23, from 9.7) Should strict mode reject codestreams with missing tiles? Today they decode, with the missing area at the DC offset (OpenJPEG leaves zeros). Kept as is until answered.
@@ -886,3 +891,4 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 * 2026-12-23 — wave 47 (phases 8 and 9, PR #11, cont.): 8.2n integrated (shared line loops). Gate: 38 suites, hygiene OK, class 1 52/52, jp2 9/9, segments/coefficients 32/32. 9.8 still running
 * 2026-12-23 — wave 47 (phases 8 and 9, PR #11, end): 9.8 integrated (POC and empty-component scans); wave complete (8.2h2, 8.2m, 8.2n, 9.8 done); new tasks 9.12, 9.13. Gate: 38 suites (adversarial: 220 streams), hygiene OK (2033 theorems), class 1 52/52, jp2 9/9, segments/coefficients 32/32
 * 2026-12-23 — wave 48 (phases 8 and 9, PR #11, partial): 8.1b2 and 9.9 done. Gate: 38 suites, hygiene OK, class 1 52/52, jp2 9/9, segments/coefficients 32/32. 8.2h1, 8.3d, 9.13 still running; the VM is suspended for long stretches
+* 2026-12-23 — wave 48 (phases 8 and 9, PR #11, cont.): 8.2h1 integrated (cost bounds for the compiled wavelet kernels). Gate: 38 suites, hygiene OK, class 1 52/52, jp2 9/9, segments/coefficients 32/32. 8.3d, 9.13 still running
