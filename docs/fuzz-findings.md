@@ -1,4 +1,4 @@
-# Fuzz findings: disagreements with OpenJPEG on reversible components
+# Fuzz findings: OpenJPEG on reversible components, and the lenient decoder
 
 Tasks 9.7, 9.11 and 9.24 (Plan.md §8.2, §8.6). `scripts/fuzz.sh --opj` compares our
 raw component planes with `opj_decompress` 2.5.3 on every mutated stream both decoders accept. This page explains every
@@ -21,6 +21,8 @@ disagreements as new ([The harness](#the-harness-task-911)). It explains all 24 
 campaign of 500 000 cases had left as new ([Campaign of task 9.24](#campaign-of-task-924)).
 A second campaign (task 9.11) found no new disagreement, crash or limit escape, but two kinds of input that decode much too slowly
 ([Slow inputs](#slow-inputs-task-911)).
+
+The lenient decoder has a mode of its own, with other checks: [The lenient mode](#the-lenient-mode-task-926).
 
 ## What is evidence and what is interpretation
 
@@ -348,6 +350,122 @@ A fresh campaign with the extended emulation, 0.09 CPU hours in all:
 
 No crash, hang, memory abort or limit escape. Six cases with default limits were slow; the slowest
 took 1.7 s of CPU time.
+
+## The lenient mode (task 9.26)
+
+`fuzz --lenient` runs each case through `decodeCodestream` and `decodeCodestreamLenient`, and a JP2 file
+also through `decode` and `decodeLenient`, under the same watchdog, memory cap and minimiser. Files:
+`Fuzz/Lenient.lean` (the mode), `Fuzz/LenientCheck.lean` (the checks), `Fuzz/MutateLenient.lean` (the
+mutations).
+
+**Checks.** The first three make the exit status 1.
+
+* *Crash, hang, memory abort*, as in the strict mode.
+* *Limit escape.* The counts are written again from the formulas of T.800 and do not call the decoder's
+  own checks: tiles, tile-components, tile-component-resolutions, code-blocks, precincts, packets, layers,
+  levels, tile-parts, markers, `POC` entries, packet lengths, samples of the image and of a tile, decoded
+  bytes, and the geometry of every plane. Tile-parts and markers are also counted in the input,
+  because the header does not list skipped tile-parts. The coding passes that were kept are
+  counted in the code-blocks of a second Tier-2 run, since the result of a decode does not hold them.
+  That run uses the decoder's own packet step, so only the count is independent.
+* *S5.* If strict decoding accepts, lenient decoding gives the same samples and an empty report. If
+  strict decoding fails, the report is not empty, and after a limit error there is no image.
+* *CPU time.* A case is slow if lenient decoding takes more than 10 times the reference and more than
+  100 ms, twice in a row. The reference is the strict time if strict decoding accepts. If it fails, it
+  may have stopped early. The reference is then the largest of its time, the strict time of the seed
+  file, and the strict time of a sound stream with the same main header and empty packets.
+
+On the 86 seed files the counts equal those of the decoder.
+
+**The checks find a real error.** With the fix of task 9.22 removed in a scratch copy, both streams of
+`Tests/Lenient.lean` (`fallback`) give `ESCAPE tile-component-resolutions 8448000 > 4194304`. A campaign on
+that copy found the error without them, at case 687 of seed 5 with default limits (202 tiles, 2000
+components, 11028000 resolutions).
+
+**Mutations.** Three quarters come from `Fuzz/MutateLenient.lean`, the others from the strict mode. They
+damage one tile-part and correct the lengths around it. One case in 25 is a synthetic stream of many
+empty tiles, close to a limit; no seed file comes near `maxCodeBlocks`. Strict campaigns keep their cases:
+the first 3000 cases of seed 700 give the same log as before, and `Tests/FuzzRegressions.lean` pins a digest.
+
+**Repairs reached.** Accepted cases with an entry of each kind in the report, per 1000 cases with tight limits
+(strict mutations: 5000 cases of seed 7; new ones: 80 000 cases of seed 26001), and in total:
+
+| repair | mutations of the strict mode | new mutations | cases in the campaign below |
+|---|---|---|---|
+| container | 68.6 | 46.7 | 6065 |
+| codestream: no EOC | 12.4 | 23.2 | 3146 |
+| codestream: no SOT | 162.0 | 104.6 | 13837 |
+| codestream: PPM chunks | 0.0 | 7.8 | 1036 |
+| tile-part: past the end | 106.2 | 81.2 | 10981 |
+| tile-part: Psot = 0 | 0.8 | 5.5 | 779 |
+| tile-part: SOT fields | 34.6 | 43.7 | 5960 |
+| tile-part: Isot | 5.8 | 31.6 | 4276 |
+| tile-part: TPsot order | 8.4 | 114.8 | 15552 |
+| tile-part: TNsot differs | 0.2 | 5.0 | 879 |
+| tile-part: header | 65.4 | 98.9 | 13505 |
+| tile: part count | 141.6 | 171.7 | 23197 |
+| tile: PPT order | 0.4 | 11.6 | 1638 |
+| tile: PLT order | 0.0 | 12.1 | 1507 |
+| tile: packed headers | 0.0 | 0.0 | 0 |
+| tile: parameters | 0.4 | 56.3 | 7837 |
+| packets: SOP or EPH | 15.4 | 14.6 | 1884 |
+| packets: body | 105.6 | 100.6 | 13279 |
+| packets: headers left over | 0.0 | 12.2 | 1604 |
+| packets: header | 157.0 | 208.4 | 27855 |
+| code-block | 0.0 | 0.0 | 0 |
+
+The two kinds without a case cannot be reached, by reading the code. `PPT` data in a codestream with `PPM` is refused
+in the tile-part header, and every tile-part has its `PPM` chunk once the numbers were compared. A
+code-block has only ranges that the packet decoder took from the tile data, surplus passes are dropped
+before the check, and Tier-2 splits the passes into segments by the rule that Tier-1 checks.
+`Tests/Lenient.lean` tests the second repair on a changed packet store.
+
+### Campaign of task 9.26
+
+| seed | limits | cases | lenient accepts | strict accepts | crash, hang, memory | limit escapes | S5 broken | slow | peak memory |
+|---|---|---|---|---|---|---|---|---|---|
+| 26001 | tight | 80000 | 56204 | 10228 | 0 | 0 | 0 | 0 | 231 MB |
+| 26002 | default | 25000 | 19443 | 3422 | 0 | 0 | 0 | 6 | 1435 MB |
+| 26003 | default | 25000 | 19462 | 3422 | 0 | 0 | 0 | 3 | 1061 MB |
+
+1.5 CPU hours, no error of the decoder. "Strict accepts" is the result of `decodeCodestream`. The nine slow cases are all
+synthetic streams with default limits, and all are explained:
+
+* *Eight cases* end in `limitExceeded codeBlocks` after 0.1 to 0.4 s of CPU time, where strict decoding
+  stops after a few milliseconds. Some of their tiles repeat a `COC`. Such a tile counts 0 in the first count of the
+  resolutions, because strict decoding ends there. Lenient decoding merges the other tiles, leaves
+  this one out and counts again (task 9.22). The first count bounds that work, so it is linear in
+  `maxCodeBlocks`.
+* *One case* (seed 26002 case 23018, 1.5 s) has precincts of 2 × 2 samples, and the reference
+  stream of the harness has the largest precincts. Strict decoding of the same tiles with empty packets
+  takes 1.1 s, lenient decoding of them 1.3 s.
+
+The most expensive accepted cases took 7 to 9 s of CPU time on a busy machine (4 to 5 s when run
+again): 2 to 4 million empty tile-component-resolutions from 11 to 290 kB. Strict decoding of the same
+tiles with empty packets takes as long, so this is not a cost of the lenient mode.
+
+Before the reference included the sound stream with the same main header, mutants of `p1_06`, `S2-22` and
+`S2-30` counted as slow too. In each a flipped bit in `SIZ` had made the image or the number of tiles much
+larger.
+
+Seed 26010 (1000 cases, default limits, `--digest`) gave the same results with 1 and with 8 threads.
+
+### A long lenient campaign
+
+```
+lake build fuzz
+.lake/build/bin/fuzz --lenient --seed 27001 --iters 400000 --limits tight   --findings Fuzz/findings/l27001
+.lake/build/bin/fuzz --lenient --seed 27002 --iters 200000 --limits default --findings Fuzz/findings/l27002
+```
+
+Throughput was 40 cases per CPU second with tight and 15 with default limits, so the first line takes
+about 3 CPU hours and the second about 4. `scripts/fuzz.sh --lenient --jobs 4 --iters 100000 --seed 27001` runs four seeds side by side.
+`--replay FILE --lenient` shows the checks for one file, `--start K --iters 1` runs one case again, and
+`--old-mutations` uses the inputs of the strict mode. The log has the strict result class and the repairs in
+columns 4 and 5; its first seven columns can be compared between thread counts as in the strict mode.
+
+Not covered: decoding at a reduced resolution (`reduce > 0`), and comparison of repaired images with another
+decoder, for which no reference exists.
 
 ## Suggested follow-up tasks
 
