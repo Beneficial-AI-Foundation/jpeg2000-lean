@@ -40,6 +40,7 @@ import Tests.ParallelDecode
 import Tests.Adversarial
 import Tests.FuzzRegressions
 import Tests.Lenient
+import Tests.WideLift
 
 /-!
 # Test runner
@@ -99,7 +100,8 @@ def suites : List Suite :=
     { name := "parallel-decode", run := JPEG2000.Tests.ParallelDecode.run },
     { name := "adversarial", run := JPEG2000.Tests.Adversarial.run },
     { name := "fuzz-regressions", run := JPEG2000.Tests.FuzzRegressions.run },
-    { name := "lenient", run := JPEG2000.Tests.Lenient.run } ]
+    { name := "lenient", run := JPEG2000.Tests.Lenient.run },
+    { name := "wide-lifting", run := JPEG2000.Tests.WideLift.run } ]
 
 end JPEG2000.Tests
 

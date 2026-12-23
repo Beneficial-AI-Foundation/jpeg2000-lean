@@ -5,7 +5,7 @@ inputs for every class of malformed input that has a CVE history in OpenJPEG or 
 (Plan.md §8.7). It is a regression suite for **this** decoder. It checks the second half of
 milestone M9: every CVE-class stream is rejected or bounded.
 
-* **237 streams**, each decoded by `JPEG2000.decode` and rendered by `interleaved8` under
+* **238 streams**, each decoded by `JPEG2000.decode` and rendered by `interleaved8` under
   `Limits.strict` and under the default limits. The suite asserts the exact outcome: the `Error`
   constructor, its stage and the check that fired (or the `LimitKind` and its bound), or success
   with the exact size and channel count. Where a lie must be harmless, the pixels are also
@@ -22,7 +22,8 @@ milestone M9: every CVE-class stream is rejected or bounded.
 ## Findings
 
 These inputs were accepted or rejected correctly, but too slowly. A1 (task 9.8), A2 (task 9.9),
-A3 (task 9.10), A4 (task 9.13) and A5 (task 9.15) are fixed, see the table and the next sections. Times are single runs on a shared 8-core arm64 machine; CPU times subtract process start-up.
+A3 (task 9.10), A4 (task 9.13), A5 (task 9.15) and A6 (task 9.16) are fixed, see the table and the
+next sections. A7 (task 9.17) is fixed except for very large region-of-interest shifts. Times are single runs on a shared 8-core arm64 machine; CPU times subtract process start-up.
 
 | Id | Input | Measured | Cause |
 |---|---|---|---|
@@ -31,12 +32,38 @@ A3 (task 9.10), A4 (task 9.13) and A5 (task 9.15) are fixed, see the table and t
 | A3 (fixed) | `cmap` with 16384 palette channels over 1024 × 1024 | 3.7 s and up to 1 GiB before `limitExceeded workSamples` | `Color.mapSource` checks the running total, so 256 channels were built before the 257th failed. The total is known beforehand and is now checked first |
 | A4 (fixed) | 256 tiles × 16384 empty tile-components × 33 resolutions (90 KB, tile-components at the `maxCodeBlocks` bound) | CPU: 264 s; 9.0 s with one resolution | Every stage does constant work per tile, component and resolution: about 76 s in `Header.checkWork`; stack samples put the rest at about 3:1 in `initPrecincts` and `Index.build`. `checkGeometry` bounds tiles × components, not × resolutions, and an empty tile-component adds nothing to the other totals |
 | A5 (fixed) | 256 palette channels over a 1024 × 1024 component with `XRsiz` = `YRsiz` = 2 | CPU: about 2.1 s and 1.1 GB before `limitExceeded workSamples` | The palette area is exactly at the limit, so all channels were built before `decode` (`JPEG2000/Image.lean`) computed the up-sampled cells and the output bytes. The compiled `decode` now computes both from the channel shapes first |
+| A7 (partly fixed) | One 9/7 coefficient above 32 bits, for example from seven guard bits | Before: 14.9 s for 4096 × 2048 (131 bytes), 27.5 s for 2048 × 2048 × 3 with ICT (154 bytes), about 590 s extrapolated at `maxWorkSamples`. After: 0.8 s, 1.9 s and about 40 s. With an `RGN` shift of 255 still 34 s for 2048 × 2048 × 3 (before: 47 s) | The compact path refuses the component, and every sample then went through arbitrary-precision lifting, colour transform and rounding. Compiled code now uses 64-bit cells up to 2⁵⁶ |
 
 Reproducers: `passes: 1024 full blocks …` (A2); `palette: 16384 mapped channels …` and `palette: 257
 mapped channels …` (A3); `palette: 256 mapped channels of 1024x1024, sub-sampled by 2` and the five
 cases after it (A5). `Limits.strict` admits at most 4 components
 or channels. That excludes the streams of A1, A3 and A4 and bounds A5 to 4 channels. It bounds A2 to
 about 0.2 s (2²⁰ samples).
+
+### A7 after task 9.17
+
+Three stages were slow, about 0.6 µs per sample on a changed corpus file and 2.2 µs on an image
+without other data: `WideDWT97.synthesize`, `WideICT.colour` and `WideOutput.prepare`. Each now has a
+64-bit replacement (`synthesize_eq_fast`, `colour_eq_fast`, `prepare_eq_fast`) that equals the
+reference on every input and calls it when the range check fails.
+
+Which coefficients reach the reference? The following is a calculation, not a theorem. Without a
+region of interest a dequantised coefficient is below 2⁴⁸, and the synthesis gain over 32 levels is
+below 2⁷, so all samples stay below the kernel's limit of 2⁵⁶. An `RGN` shift changes this: a
+coefficient may then have up to 292 bit-planes, and one below 2ˢ is not shifted down. A file of about
+175 bytes can so reach values near 2²⁵⁰, and these still run in arbitrary precision.
+
+CPU seconds of `bench --native-pass` with one thread (shared machine, single runs):
+
+| Stream | Bytes | Before | After |
+|---|---|---|---|
+| `_00042.j2k` with byte 296 set to 223, 1920 × 1080 × 3 | 75301 | 3.8 | 0.34 |
+| 4096 × 2048, one coded block, seven guard bits (in the suite) | 131 | 14.9 | 0.8 |
+| 2048 × 2048 × 3 with ICT, the same | 154 | 27.5 | 1.9 |
+| 2048 × 2048 × 3, `RGN` shift 255, value near 2²⁵⁰ (**open**) | 175 | 47.0 | 34.0 |
+| 2048 × 2048 × 3, reversible 5/3 on its wide path (**open**) | 138 | 9.4 | 8.8 |
+
+The wide 5/3 path costs about 0.7 µs per sample; task 9.17 did not change its lifting.
 
 ### A3 after task 9.10
 
@@ -191,7 +218,7 @@ no record could be tied to a class, the table says so instead of guessing.
 | Zero-sized, tiny and very many precincts | none verified that names precincts; the nearest are the position-iterator faults under *Sub-sampling* and *POC* | 6 |
 | Overflowing code-block sizes, `COC` for a missing component | CVE-2014-9029 (`jpc_dec_cp_setfromcox`); CVE-2020-6851, CVE-2020-8112 (`opj_t1_clbl_decode_processor`) | 9 |
 | Malformed tag trees and packet headers | CVE-2016-1924 (`opj_tgt_reset`); CVE-2017-6852 (`jpc_dec_decodepkt`); CVE-2016-9391 (`jpc_bitstream_getbits`) | 10 |
-| Excess coding passes, tier-1 work | CVE-2023-39329 (resource exhaustion in `opj_t1_decode_cblks`); CVE-2017-5503 (`dec_clnpass`) | 6 |
+| Excess coding passes, tier-1 work | CVE-2023-39329 (resource exhaustion in `opj_t1_decode_cblks`); CVE-2017-5503 (`dec_clnpass`) | 9 |
 | Truncated tile-parts, `Psot`/`TPsot`/`TNsot` lies | CVE-2014-7945 (out-of-bounds read, `j2k.c`, `jp2.c`, `t2.c`; the record does not name the field) | 18 |
 | Progression-order-change loops | CVE-2016-1626 (`opj_pi_update_decode_poc`); CVE-2016-7163 (`opj_pi_create_decode`); CVE-2016-1867, CVE-2016-10251 (`jpc_pi_nextcprl`); CVE-2016-9583 (`jpc_pi_nextpcrl`) | 21 |
 | Image, tile and depth overflow in `SIZ` | CVE-2016-5139, CVE-2016-5158 (`opj_tcd_init_tile`); CVE-2016-5152 (`opj_tcd_get_decoded_tile_size`); CVE-2016-5157 (crafted coordinates); CVE-2016-9387 (`jpc_dec_process_siz`); CVE-2016-10249 (`jpc_dec_tiledecode`) | 17 |
@@ -282,7 +309,10 @@ The stage is in parentheses. "Same" means the same outcome as under `Limits.stri
 | passes: no coded bit-plane left | 84 | decodes, 16 × 16, 1 ch. | same |
 | passes: 25 passes over a body of 0xFF | 184 | decodes, 16 × 16, 1 ch. | same |
 | passes: 16 full blocks of 109 passes, no data | 146 | decodes, 256 × 256, 1 ch. | same |
+| passes: 1024 full blocks of 109 passes, no data | 4178 | limit `imageArea` (marker) | decodes, 2048 × 2048, 1 ch. |
+| passes: 64 full blocks of 218 passes at 292 planes | 601 | limit `passesPerCodeBlock` (tier2) | decodes, 512 × 512, 1 ch. |
 | passes: 4096 blocks of 109 passes | 16466 | limit `codingPasses` (tier2) | decodes, 256 × 256, 1 ch. |
+| passes: 9/7 coefficients above 32 bits, 4096x2048 | 131 | limit `imageArea` (marker) | decodes, 4096 × 2048, 1 ch. |
 
 ### Truncated tile-parts, `Psot`/`TPsot`/`TNsot` lies
 

@@ -268,6 +268,15 @@ operands are `b + 12*D + 2` bits for 5/3 and `b + 540*D + 2` for 9/7.
 `retry53_work` and `retry97_work` charge the packed allowance if that path is
 attempted and the wide allowance if the dispatcher retries.
 
+Compiled code runs the wide 9/7, ICT and G.1 steps in 64-bit words where a range check allows it
+(task 9.17: `WideDWT97.synthesize_eq_fast`, `WideICT.colour_eq_fast`,
+`WideOutput.prepare_eq_fast`). These theorems fix the values, not the cost: the word loops have no
+meter, and the bounds above are those of the reference. Read off the definitions, the 9/7 kernel
+copies the component into one 8-byte cell per sample (`A` cells), and a level holds the raster it
+builds (at most `A` cells) and the low-pass raster below it (about a quarter). Each level makes a fixed number of passes over its raster. If a
+range check fails, the reference runs afterwards, so both costs add. Measured peak memory rose from
+127 to 157 MB for a 1920 × 1080 × 3 image and from 989 to 1005 MB for 2048 × 2048 × 3.
+
 ### Native tile colour and placement
 
 `TileColorPlacement.native_tile_work` follows a parsed tile through the native
@@ -572,7 +581,8 @@ metered line kernel (`Wavelet.transform_work`) and its two instances.
   loops; `compact_allocation` prices copies for the reference loops only.
 
 Compiled code without a cost theorem in this section: the Tier-2 body reader
-(`readBodyFast`). The parallel schedules have the next section. The
+(`readBodyFast`), and the word loops of the wide 9/7, ICT and G.1 steps
+(`WideDWT97.synthesizeFast`, `WideICT.colourFast`, `WideOutput.prepareFast`). The parallel schedules have the next section. The
 scalar replacements `satFast` and `rctSampleFast` contain no loop.
 
 ### Parallel windows
