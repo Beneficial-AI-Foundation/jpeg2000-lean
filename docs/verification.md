@@ -108,16 +108,15 @@ These are recorded in `progress.md`:
 * **Speed.** Single-threaded decoding is 3–10× slower than OpenJPEG on the benchmark set
   (Phase 8, in progress).
 * **Hardening (Phase 9) is not finished.** Crafted streams for each known OpenJPEG/JasPer
-  CVE class, a lenient mode with a proof that it agrees with strict mode on valid streams,
-  and an independent re-check of the proofs with a second kernel (lean4lean) are still to
-  do.
+  CVE class and a lenient mode with a proof that it agrees with strict mode on valid streams
+  are still to do.
 * **Scope.** JPEG 2000 Part 1, JP2 and the JPX subset PDF needs. HTJ2K (Part 15) and the
   rest of Part 2 are not supported.
 
 ## What you have to trust
 
-* **The Lean kernel.** It checks every proof. It is small and widely used. An independent
-  re-check with lean4lean is planned (task 9.4).
+* **The Lean kernel.** It checks every proof. It is small and widely used. A second
+  kernel, lean4lean, accepts the same proofs (next section).
 * **The Lean compiler and runtime.** The proofs are about the Lean definitions, but the
   program you run is compiled to C. Compiler bugs, and the runtime's implementations of
   primitives such as `ByteArray` and fixed-width integer operations, are outside the proofs.
@@ -127,11 +126,53 @@ These are recorded in `progress.md`:
 * **The statements.** Each theorem says exactly what is listed above and in `docs/c9.md` and
   `docs/resources.md`. A property not stated there is not claimed.
 
+## The second kernel check
+
+`scripts/lean4lean-check.sh` checks the compiled proofs again with
+[lean4lean](https://github.com/digama0/lean4lean), a Lean 4 kernel written in Lean. It is not
+a dependency of this project. The script fetches it at a commit pinned by full hash into a
+git-ignored directory and builds it there with this project's toolchain.
+
+**What it covers.** Every module of `JPEG2000`, `Spec` and `Encode`. For each one the script
+loads the `.olean` file `lake build` wrote and type-checks all its definitions, theorems and
+inductive types again. It also fails if a module declares an axiom or uses `sorryAx`. On
+2026-12-23 all 261 modules passed: 37,640 declarations, about 2.5 minutes of CPU time and
+1.7 GB of memory at the peak (`Spec.Equiv`). Nothing was rejected, timed out or skipped.
+
+**What it adds.** The proofs no longer rest on the official kernel alone. The check also reads
+the stored files, so it catches a declaration that was stored without being checked, which
+`#print axioms` does not show. Before each run the script tests this: lean4lean must reject a
+stored "proof" of `False` and a stored false equation, and the script must reject an added
+axiom.
+
+**What it does not add.**
+
+* lean4lean is derived from the official kernel. It is a second implementation, not an
+  independent design, so the two could share a mistake.
+* Lean's own library (`Init`) is taken as given. Only this project's modules are re-checked.
+* It says nothing about the program that runs: the compiler, the C compiler, the runtime and
+  the built-in versions of `ByteArray` and fixed-width integers. For a `@[csimp]` swap it
+  re-checks the proof that the fast function equals the reference one. That the compiler then
+  makes the swap correctly is still trusted.
+* 472 constants are not checked. They are `unsafe` helpers the compiler generated
+  (`_unsafe_rec`, `_impl`), and no proof can use them.
+* It does not judge whether the theorems say the right thing.
+
+lean4lean limits its own recursion depth. At its default limit it gives up on two modules,
+`Spec.MQRoundTrip` and `Spec.Tier1Equiv`, so the script raises the limits. This lets it run
+longer; it does not make it accept more.
+
+Results are cached, so a second run only checks what changed. Modules that were rejected,
+timed out, hit a tool error or were skipped are counted separately, and the script succeeds
+only if every selected module was checked. `scripts/lean4lean-check.sh --help` lists the
+options and exit codes.
+
 ## Checking it yourself
 
 ```sh
 lake build                     # builds the decoder and checks every proof
 scripts/check-hygiene.sh       # forbidden constructs + #print axioms on every listed theorem
+scripts/lean4lean-check.sh     # optional: a second kernel checks every proof again (needs git)
 lake build tests && lake exe tests
 python3 -I scripts/fetch-corpus.py      # download the test corpus (verified by SHA-256)
 lake build conformance && .lake/build/bin/conformance
