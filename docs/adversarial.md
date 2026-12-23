@@ -5,7 +5,7 @@ inputs for every class of malformed input that has a CVE history in OpenJPEG or 
 (Plan.md §8.7). It is a regression suite for **this** decoder. It checks the second half of
 milestone M9: every CVE-class stream is rejected or bounded.
 
-* **214 streams**, each decoded by `JPEG2000.decode` and rendered by `interleaved8` under
+* **220 streams**, each decoded by `JPEG2000.decode` and rendered by `interleaved8` under
   `Limits.strict` and under the default limits. The suite asserts the exact outcome: the `Error`
   constructor, its stage and the check that fired (or the `LimitKind` and its bound), or success
   with the exact size and channel count. Where a lie must be harmless, the pixels are also
@@ -21,20 +21,48 @@ milestone M9: every CVE-class stream is rejected or bounded.
 
 ## Findings
 
-These inputs are accepted or rejected correctly, but too slowly. The decoder is unchanged by this
-task. Times are single runs on a shared 8-core arm64 machine; CPU times subtract process start-up.
+These inputs are accepted or rejected correctly, but too slowly. A1 is fixed (task 9.8, next
+section); A2, A3 and A4 are open. Times are single runs on a shared 8-core arm64 machine; CPU times subtract process start-up.
 
 | Id | Input | Measured | Cause |
 |---|---|---|---|
-| A1 | `POC` entries × many components, default limits | CPU: 1.5 s for 2048 components × 32 entries (8.6 KB), 3.0 s for 2048 × 64, 2.9 s for 4096 × 16. Linear in entries, quadratic in `Csiz`: about 3 CPU hours extrapolated for 16384 × 4096 (about 100 KB), and more with several tiles | `Progression.iterationWork` calls `Volume.re`, hence `Layout.maxLevels` (a pass over all components), for every component of every volume. It runs before the `maxPackets` check it feeds, so that limit does not help. Without `POC` one volume remains: 16384 components take about 6 s (wall time, loaded machine) |
+| A1 (fixed) | `POC` entries × many components, default limits | CPU: 1.5 s for 2048 components × 32 entries (8.6 KB), 3.0 s for 2048 × 64, 2.9 s for 4096 × 16. Linear in entries, quadratic in `Csiz`: about 3 CPU hours extrapolated for 16384 × 4096 (about 100 KB), and more with several tiles | `Progression.iterationWork` calls `Volume.re`, hence `Layout.maxLevels` (a pass over all components), for every component of every volume. It runs before the `maxPackets` check it feeds, so that limit does not help. Without `POC` one volume remains: 16384 components take about 6 s (wall time, loaded machine) |
 | A2 | Code-blocks with 37 bit-planes and no data | 0.5 s for 256 × 256 (146 bytes), 2.1 s for 512 × 512 (338 bytes). Linear in the area: about 35 minutes extrapolated at `maxImageArea` | More than 31 bit-planes select the wide tier-1 path, about 30 times slower here than 31 planes (16 ms for 256 × 256). `maxCodingPasses` counts passes without weighting them by code-block area |
 | A3 | `cmap` with 16384 palette channels over 1024 × 1024 | 3.7 s and up to 1 GiB before `limitExceeded workSamples` | `Color.mapSource` checks the running total, so 256 channels are built before the 257th fails. The total is known beforehand |
+| A4 | 256 tiles × 16384 empty tile-components × 33 resolutions (90 KB, tile-components at the `maxCodeBlocks` bound) | CPU: 264 s; 9.0 s with one resolution | Every stage does constant work per tile, component and resolution: about 76 s in `Header.checkWork`; stack samples put the rest at about 3:1 in `initPrecincts` and `Index.build`. `checkGeometry` bounds tiles × components, not × resolutions, and an empty tile-component adds nothing to the other totals |
 
-A1 is the one to fix: `maxPocEntries` and `maxComponents` bound it only at hours of work. Computing `maxLevels` once
-per tile removes the quadratic term. Reproducers: the case `POC: 32 volumes over 1024 components`
-with the two counts raised; `passes: 16 full blocks …` with a larger image; the `palette: 16384
-mapped channels …` case as it stands. `Limits.strict` excludes A1 and A3 (4 components) and bounds
+Reproducers: `passes: 16 full blocks …` with a larger image (A2); the `palette: 16384 mapped
+channels …` case as it stands (A3). `Limits.strict` excludes A1, A3 and A4 (4 components) and bounds
 A2 to about 9 s (2²⁰ samples).
+
+A4 is linear in what the limits allow, so it is bounded, but slow. A further bound needs a decision,
+because it changes which streams are accepted: count tile-component-resolutions (tiles × Σ (`NL` + 1))
+in `Header.checkWork` against `maxCodeBlocks`, as `checkGeometry` does for tile-components.
+
+### A1 after task 9.8
+
+The compiled packet path evaluates each precinct count of a tile once (`Progression.Index`) and skips
+what is empty. `iterationWork_eq_idx`, `forPackets_eq_idx` and `decodeTilePacketsWith_eq_idx` prove
+the results, limit errors and first errors equal to the reference definitions. Removing the repeated
+`maxLevels` alone would not have been enough: the packet iteration had the same fault. Components
+without samples in the tile have no packets, so `maxPackets` never charged for scanning them.
+
+CPU seconds of `bench --native-pass` (serial, default limits); `>` marks a run stopped at that time:
+
+| Stream | Bytes | Before | After |
+|---|---|---|---|
+| 2048 components, 32 `POC` entries | 8562 | 1.40 | 0.01 |
+| 16384 components, no `POC` | 65614 | 2.74 | 0.08 |
+| 16384 components, 4096 `POC` entries (limit `packets`) | 102482 | > 11 | 0.02 |
+| 16384 empty components, 4096 `POC` entries | 86098 | > 57 | 0.05 |
+| 16384 empty components, 65535 layers, no `POC` | 49230 | > 59 | 0.04 |
+| 4000 tiles, 2048 sent and 2048 repeated volumes | 92746 | > 17 | 2.0 |
+| 800 tiles, 100 components, 570 repeated RPCL volumes | 95558 | > 44 | 3.1 |
+| 2500 tiles, 20 components, 1280 repeated RPCL volumes | 94088 | > 44 | 4.3 |
+| 4000 tiles × 1000 empty components | 59064 | not run | 11.5 |
+
+The slowest file of about 100 KB found is A4. Apart from tile-components, the slowest are repeated
+volumes over many tiles: `maxPackets` bounds `iterationWork` per tile, not over the image.
 
 ## Classes and public CVE examples
 
@@ -53,7 +81,7 @@ no record could be tied to a class, the table says so instead of guessing.
 | Malformed tag trees and packet headers | CVE-2016-1924 (`opj_tgt_reset`); CVE-2017-6852 (`jpc_dec_decodepkt`); CVE-2016-9391 (`jpc_bitstream_getbits`) | 10 |
 | Excess coding passes, tier-1 work | CVE-2023-39329 (resource exhaustion in `opj_t1_decode_cblks`); CVE-2017-5503 (`dec_clnpass`) | 6 |
 | Truncated tile-parts, `Psot`/`TPsot`/`TNsot` lies | CVE-2014-7945 (out-of-bounds read, `j2k.c`, `jp2.c`, `t2.c`; the record does not name the field) | 18 |
-| Progression-order-change loops | CVE-2016-1626 (`opj_pi_update_decode_poc`); CVE-2016-7163 (`opj_pi_create_decode`); CVE-2016-1867, CVE-2016-10251 (`jpc_pi_nextcprl`); CVE-2016-9583 (`jpc_pi_nextpcrl`) | 15 |
+| Progression-order-change loops | CVE-2016-1626 (`opj_pi_update_decode_poc`); CVE-2016-7163 (`opj_pi_create_decode`); CVE-2016-1867, CVE-2016-10251 (`jpc_pi_nextcprl`); CVE-2016-9583 (`jpc_pi_nextpcrl`) | 21 |
 | Image, tile and depth overflow in `SIZ` | CVE-2016-5139, CVE-2016-5158 (`opj_tcd_init_tile`); CVE-2016-5152 (`opj_tcd_get_decoded_tile_size`); CVE-2016-5157 (crafted coordinates); CVE-2016-9387 (`jpc_dec_process_siz`); CVE-2016-10249 (`jpc_dec_tiledecode`) | 17 |
 | Zero, huge and unequal sub-sampling | CVE-2016-8691 (`XRsiz`), CVE-2016-8692 (`YRsiz`); CVE-2016-10506, CVE-2016-9112 (division by zero in `opj_pi_next_*`); CVE-2016-3183, CVE-2021-3575 (sYCC conversion) | 9 |
 | `SIZ` against `ihdr`/`bpcc`/`colr` | CVE-2021-3272 (channels against components, `jp2_decode`); CVE-2014-8137, CVE-2016-1577, CVE-2016-2116 (ICC profile) | 12 |
@@ -182,7 +210,13 @@ The stage is in parentheses. "Same" means the same outcome as under `Limits.stri
 | POC: the same volume 4096 times | 28923 | limit `pocEntries` (marker) | limit `packets` (tier2) |
 | POC: 4097 entries | 28930 | limit `pocEntries` (marker) | same |
 | POC: 4097 entries over two segments | 28934 | limit `pocEntries` (marker) | same |
-| POC: 32 volumes over 1024 components | 4466 | limit `components` (marker) | decodes, 16 × 16, 1024 ch. |
+| POC: 32 volumes over 16384 components | 65906 | limit `components` (marker) | decodes, 1 × 1, 16384 ch. |
+| POC: 4096 volumes over 16384 components | 102482 | limit `components` (marker) | limit `packets` (tier2) |
+| POC: 4096 volumes over 16384 empty components | 86098 | limit `components` (marker) | unsupported (color) |
+| POC: 4096 position-driven volumes over 16384 empty components | 86098 | limit `components` (marker) | unsupported (color) |
+| POC: none, 65535 layers over 16384 empty components | 49230 | limit `components` (marker) | unsupported (color) |
+| POC: 2048 volumes sent, 2048 repeated, 2400 tiles | 67146 | limit `pocEntries` (marker) | decodes, 2400 × 1, 1 ch. |
+| POC: 570 repeated position-driven volumes, 100 components, 250 tiles | 32858 | limit `components` (marker) | decodes, 250 × 1, 100 ch. |
 | POC: never reaches the last resolution | 258 | decodes, 16 × 16, 1 ch. | same |
 
 ### Image, tile and depth overflow in `SIZ`

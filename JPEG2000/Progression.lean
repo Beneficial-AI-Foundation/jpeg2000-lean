@@ -42,7 +42,9 @@ set is materialised.
 Work: the iteration visits `Σ_j |volume_j ∩ packet set|` packets and checks each against at
 most `j` earlier volumes; `iterationWork` computes that total so the caller can bound it
 against `Limits` before iterating (the packet count itself is bounded by
-`Header.checkWork`, the number of POC entries by `Limits.maxPocEntries`).
+`Header.checkWork`, the number of POC entries by `Limits.maxPocEntries`). These definitions are
+the reference. They also scan components and resolutions without precincts, which that total does
+not count; the compiled decoder uses the equal versions of `ProgressionIndex` (task 9.8).
 -/
 
 namespace JPEG2000.Progression
@@ -168,6 +170,29 @@ def ofHeader (h : Header) (t : Nat) : Except Error (Layout × Coding) := do
     | none => h.defaults
   let comps ← (Array.range h.siz.csiz).mapM fun c => Tier2.Geometry.ofHeader h t c
   return ({ tile := tileRect h.siz t, layers := coding.layers, comps }, coding)
+
+/-- `ofHeader` with the tile's coding parameters looked up once instead of once per component
+(task 9.8: the search is linear in the tile-parts). The compiled decoder runs this
+(`ofHeader_eq_fast`). -/
+def ofHeaderFast (h : Header) (t : Nat) : Except Error (Layout × Coding) := do
+  if t ≥ numTiles h.siz then throw (.malformed loc s!"tile index {t} out of range")
+  let coding := match h.tiles.find? (·.index == t) with
+    | some tp => tp.coding
+    | none => h.defaults
+  let tile := tileRect h.siz t
+  let comps ← (Array.range h.siz.csiz).mapM fun c => do
+    let some comp := h.siz.components[c]? | throw (.malformed loc s!"component {c} out of range")
+    let some p := coding.comps[c]? | throw (.malformed loc s!"no parameters for component {c}")
+    return tileComp tile comp p
+  return ({ tile, layers := coding.layers, comps }, coding)
+
+/-- The compiled decoder looks up a tile's coding parameters once per layout. -/
+@[csimp] theorem ofHeader_eq_fast : @ofHeader = @ofHeaderFast := by
+  funext h t
+  unfold ofHeader ofHeaderFast
+  by_cases ht : t ≥ numTiles h.siz
+  · simp only [ht, ↓reduceIte]; rfl
+  · simp only [ht, ↓reduceIte, Tier2.Geometry.ofHeader]; rfl
 
 end Layout
 

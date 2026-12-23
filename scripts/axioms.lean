@@ -287,6 +287,14 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.Spec.Progression.packets_noPoc
 #print axioms JPEG2000.Spec.Progression.forVolume_eq_spec
 #print axioms JPEG2000.Spec.Progression.forPackets_eq_spec
+-- Task 9.8: the compiled packet budget and iteration over the precinct index
+#print axioms JPEG2000.Progression.Layout.ofHeader_eq_fast
+#print axioms JPEG2000.Progression.iterationWork_eq_idx
+#print axioms JPEG2000.Progression.activeRefs_perm
+#print axioms JPEG2000.Progression.active_nonempty
+#print axioms JPEG2000.Progression.forVolume_eq_active
+#print axioms JPEG2000.Progression.forPackets_eq_idx
+#print axioms JPEG2000.Tier2.Packet.decodeTilePacketsWith_eq_idx
 
 -- Phase 5, task 5.2: 5/3 DWT, C6 (Spec/DWT53.lean, JPEG2000/DWT53.lean)
 #print axioms JPEG2000.DWT53.idx_lt
@@ -1666,6 +1674,8 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.Spec.Resources.PacketTraversal.visits_tests_le_charge
 #print axioms JPEG2000.Spec.Resources.PacketTraversal.forPackets_schedule
 #print axioms JPEG2000.Spec.Resources.PacketTraversal.schedule_charge
+#print axioms JPEG2000.Spec.Resources.PacketTraversal.active_scan
+#print axioms JPEG2000.Spec.Resources.PacketTraversal.active_layers_le
 #print axioms JPEG2000.Spec.Resources.PacketTraversal.decodePacket_contributions
 #print axioms JPEG2000.Spec.Resources.PacketTraversal.packetStep_passes
 #print axioms JPEG2000.Spec.Resources.PacketTraversal.walk_prefix
