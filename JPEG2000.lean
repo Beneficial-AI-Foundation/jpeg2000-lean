@@ -25,6 +25,7 @@ import JPEG2000.Tier1.WideModes
 import JPEG2000.Tier1.WideSegments
 import JPEG2000.Progression
 import JPEG2000.Tier2.Packet
+import JPEG2000.DWTLines
 import JPEG2000.DWT53
 import JPEG2000.Tier2.Headers
 import JPEG2000.Quant
