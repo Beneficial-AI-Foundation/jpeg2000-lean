@@ -6,7 +6,8 @@ Plan section 6 sets the speed target for the decoder, measured on the 16 streams
 role `benchmark` in the manifest's `files` and `pdf_jpx` lists:
 
 * single-threaded decode within **2x** of OpenJPEG's single-threaded time;
-* faster than OpenJPEG with parallel tasks on a multi-core machine.
+* faster than that single-threaded time with parallel tasks on a multi-core machine (the reading of
+  §6 recorded in the ledger, 8.1b2; eight-threaded OpenJPEG is reported next to it).
 
 For M8 use matched process measurements on the fixed set. The original 15-file baseline,
 its budgets, and the earlier measurements and errors are preserved below.
@@ -342,8 +343,9 @@ is written as `.pgx`, one file per component).
 
 ### Derived targets
 
-Single-thread budget = 2 x the single-thread median; the parallel target is to beat the
-8-thread median of OpenJPEG on the same machine. The last column shows how much OpenJPEG
+Single-thread budget = 2 x the single-thread median. This first version took the parallel target
+to be the 8-thread median of OpenJPEG on the same machine, which is stricter than the reading of
+Plan §6 used for M8 (see Purpose). The last column shows how much OpenJPEG
 itself gains from 8 threads.
 
 | file | OpenJPEG 1-thread ms | Target 1-thread ms (2x) | OpenJPEG 8-thread ms (parallel target: below) | OpenJPEG speed-up |
@@ -1132,3 +1134,60 @@ OpenJPEG's own time on p1_03 was 27 % above the quiet-machine run, so that CPU w
 
 The other 10 files were at most 1.65 in the contended run. Task 8.4 repeats the full one-CPU table on a
 quiet machine.
+
+## 2026-12-23 — M8 check (task 8.4)
+
+At `03bddfa` (decoder sources of `d10d6b3`), aarch64, 8 CPUs, OpenJPEG 2.5.3, whole processes, medians
+of 5 after a warm-up. `taskset -c 7 python3 -I scripts/bench-decode.py compare --runs 5 --no-stages`,
+then the same without `taskset` and with `--lean-threads 8 --threads 8`. Other sessions kept the load
+average between 4 and 10, so the times are slower than in 8.1b2 and only the ratios are of use.
+
+| file | Lean 1 ms | OpenJPEG 1 ms | ratio | Lean 8 ms | OpenJPEG 1 ms | ratio | OpenJPEG 8 ms | ratio |
+|---|---|---|---|---|---|---|---|---|
+| p0_07.j2k | 2919.43 | 2200.57 | 1.33 | 439.49 | 1034.15 | 0.42 | 573.05 | 0.77 |
+| p0_08.j2k | 1228.81 | 706.50 | 1.74 | 235.57 | 502.21 | 0.47 | 135.09 | 1.74 |
+| p1_03.j2k | 470.99 | 253.33 | 1.86 | 137.24 | 194.61 | 0.71 | 68.50 | 2.00 |
+| zoo1.jp2 | 2239.80 | 1284.58 | 1.74 | 780.83 | 794.77 | 0.98 | 367.62 | 2.12 |
+| Bretagne2.j2k | 1686.46 | 1143.70 | 1.47 | 260.81 | 900.13 | 0.29 | 322.92 | 0.81 |
+| kodak_2layers_lrcp.j2c | 953.72 | 576.72 | 1.65 | 289.56 | 459.33 | 0.63 | 168.30 | 1.72 |
+| 123.j2c | 730.70 | 445.58 | 1.64 | 152.56 | 417.06 | 0.37 | 126.68 | 1.20 |
+| movie_00000.j2k | 127.29 | 122.90 | 1.04 | 61.19 | 110.74 | 0.55 | 77.09 | 0.79 |
+| _00042.j2k | 169.65 | 137.82 | 1.23 | 93.24 | 109.13 | 0.85 | 87.05 | 1.07 |
+| test_lossless.j2k | 213.54 | 132.88 | 1.61 | 67.87 | 131.30 | 0.52 | 44.68 | 1.52 |
+| pacs.ge.j2k | 51.85 | 32.40 | 1.60 | 18.98 | 32.99 | 0.58 | 12.99 | 1.46 |
+| buxI.j2k | 42.08 | 26.68 | 1.58 | 17.43 | 26.39 | 0.66 | 11.41 | 1.53 |
+| issue208.jp2 | 103.72 | 54.65 | 1.90 | 41.75 | 45.84 | 0.91 | 61.92 | 0.67 |
+| issue559-eci-090-CIELab.jp2 | 39.87 | 35.96 | 1.11 | 16.40 | 35.89 | 0.46 | 27.77 | 0.59 |
+| cthead1.j2k | 10.86 | 6.47 | 1.68 | 5.56 | 6.66 | 0.83 | 4.45 | 1.25 |
+| issue19517-8.jpx | 5051.31 | 4554.01 | 1.11 | 2185.00 | 4967.90 | 0.44 | 2867.80 | 0.76 |
+
+One thread: at most 1.90× on all 16 files (target 2×). Eight threads: faster than single-threaded
+OpenJPEG on all 16 (at most 0.98×), faster than eight-threaded OpenJPEG on 6 of 16.
+
+Because of the load the closest files were measured again with the two decoders alternating. One CPU,
+median CPU time:
+
+| file | pairs | Lean ms | OpenJPEG ms | ratio |
+|---|---|---|---|---|
+| zoo1.jp2 | 8 | 1743.9 | 906.7 | 1.92 |
+| issue208.jp2 | 30 | 101.7 | 53.1 | 1.91 |
+| p1_03.j2k | 10 | 371.7 | 196.2 | 1.89 |
+| p0_08.j2k | 6 | 947.3 | 567.5 | 1.67 |
+| p0_07.j2k | 4 | 1829.7 | 1180.1 | 1.55 |
+
+Eight threads against one OpenJPEG thread, median wall time. A first alternating run at load 5 to 9
+gave zoo1 1.01, issue208 1.05, _00042 0.84 and cthead1 0.87: eight threads do not get eight cores
+there. The run below was then set up to count a group of pairs only if all other processes together
+used less than one core while it ran (a rule fixed before the run):
+
+| file | pairs | Lean 8 ms | OpenJPEG 1 ms | ratio | pairs slower | ratio in the rejected groups |
+|---|---|---|---|---|---|---|
+| zoo1.jp2 | 10 | 696.0 | 780.6 | 0.89 | 0 | 0.84 (2 pairs) |
+| issue208.jp2 | 24 | 24.7 | 39.5 | 0.62 | 0 | — |
+| _00042.j2k | 24 | 79.2 | 96.9 | 0.82 | 0 | 0.84 (8) |
+| cthead1.j2k | 24 | 4.5 | 5.3 | 0.84 | 1 | 1.08 (16) |
+| movie_00000.j2k | 24 | 46.7 | 92.4 | 0.50 | 0 | 0.51 (40) |
+| p1_03.j2k | 12 | 106.0 | 168.9 | 0.63 | 0 | 0.65 (15) |
+
+So both §6 targets hold, the second one when the cores are free. Margins are small on zoo1, issue208
+and p1_03 (one thread) and on zoo1 (eight threads).

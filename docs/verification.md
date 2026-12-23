@@ -92,24 +92,25 @@ table of the irreversible error bound. Two points matter when reading these resu
 | ISO/IEC 15444-4 (T.803) conformance | Every profile-0 and profile-1 stream passes the class-1 thresholds (52/52), and all 29 lossless components are bit-exact. Class 0 passes 12/26; every failing entry fails the same way with OpenJPEG. | `lake exe conformance` (CI) |
 | JP2 files | All 9 conformance JP2 files match their reference images. The three with ICC profiles are compared after applying the profile with lcms2 in the test harness; the library itself never applies ICC profiles. | `Tests/JP2.lean` (CI) |
 | Images from real PDFs | 42 JPEG 2000 streams extracted from public PDFs, compared with `opj_decompress`. Differences are recorded per file in `corpus/manifest.json`. | `scripts/diff-images.py` (CI) |
-| Fuzzing | About 22,000 mutated inputs showed no crashes and no limit escapes. CI runs a 300-case smoke test. | `lake exe fuzz`, `scripts/fuzz.sh` |
+| Fuzzing | 1,600,000 mutated inputs in strict mode (3.36 CPU-hours, 1.10 of them in this decoder) and 127,342 in lenient mode (campaign paused) showed no crashes, hangs or limit escapes. CI runs a 300-case smoke test. | `lake exe fuzz`, `scripts/fuzz.sh` |
 | Speed | Measured against OpenJPEG on a fixed benchmark set | `lake exe bench`, `docs/performance.md` |
-| Unit and property tests | 36 suites, including 10⁶ random MQ round trips and random code-block, packet and wavelet round trips | `lake exe tests` |
+| Unit and property tests | 42 suites, including 10⁶ random MQ round trips and random code-block, packet and wavelet round trips | `lake exe tests` |
 
 ## Known limitations
 
 These are recorded in `progress.md`:
 
 * **Work is not bounded in time.** S3 bounds memory, output and the number of packets and
-  coding passes, but there is no proved bound on total running time. Fuzzing found a family
-  of corrupted streams that decode correctly but take 20 seconds to several minutes (task
-  9.6, open). Callers that need a time bound should run the decoder under their own timeout,
+  coding passes, but there is no proved bound on total running time. Small
+  files that declare a very large image, and some crafted ones, can take from about 15 seconds
+  to a minute at the default limits (`docs/adversarial.md`). Callers that need a time bound should run the decoder under their own timeout,
   as safe-pdf does in its confined worker.
-* **Speed.** Single-threaded decoding is 3–10× slower than OpenJPEG on the benchmark set
-  (Phase 8, in progress).
-* **Hardening (Phase 9) is not finished.** Crafted streams for each known OpenJPEG/JasPer
-  CVE class and a lenient mode with a proof that it agrees with strict mode on valid streams
-  are still to do.
+* **Speed.** Single-threaded decoding takes up to 1.9 times as long as OpenJPEG on the benchmark
+  set. With 8 threads and free cores it is faster than single-threaded OpenJPEG on all 16 files, but
+  slower than OpenJPEG with 8 threads on most of them.
+* **Hardening (Phase 9) is not finished.** The crafted streams for each known
+  OpenJPEG/JasPer CVE class and the lenient mode, proved to agree with strict mode on valid
+  streams, are done; the long fuzz campaign of the lenient mode is not.
 * **Scope.** JPEG 2000 Part 1, JP2 and the JPX subset PDF needs. HTJ2K (Part 15) and the
   rest of Part 2 are not supported.
 
