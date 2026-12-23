@@ -398,6 +398,18 @@ def passCases : List Case :=
     { name := "passes: 16 full blocks of 109 passes, no data",
       data := build ((deep (plain 256 256 1 0 (times 16 (blk 109 0 .empty)))).precincts 6),
       strict := .image 256 256 1 },
+    -- Finding A2 (docs/adversarial.md, fixed by task 9.9): this stream took longer than
+    -- `timeBoundMs` when blocks above 31 planes ran on boxed coefficients.
+    { name := "passes: 1024 full blocks of 109 passes, no data",
+      data := build ((deep (plain 2048 2048 1 0 (times 1024 (blk 109 0 .empty)))).precincts 6),
+      strict := .limit .marker .imageArea, dflt := .image 2048 2048 1 },
+    -- `RGN` shift 255 and two layers: 292 planes, 218 passes in each block, three limbs.
+    { name := "passes: 64 full blocks of 218 passes at 292 planes",
+      data :=
+        let more := packet ([true, true] ++ Encode.Tier2.passBits 109 ++ rep 10 false)
+        let s := (deep (plain 512 512 1 0 (times 64 (blk 109 0 .empty) ++ times 64 more))).precincts 6
+        build { s with cod := { s.cod with layers := 2 }, extra := [(Code.RGN, ba [0, 0, 255])] },
+      strict := .limit .tier2 .passesPerCodeBlock, dflt := .image 512 512 1 },
     { name := "passes: 4096 blocks of 109 passes",
       data := build (((deep (plain 256 256 1 0 (times 4096 (blk 109 0 .empty)))).precincts 2)),
       strict := .limit .tier2 .codingPasses, dflt := .image 256 256 1 } ]

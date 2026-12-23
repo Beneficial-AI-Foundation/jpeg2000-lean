@@ -171,6 +171,13 @@ column. Their sum fits `passBudget` for the admitted block, including short last
 stripes, zero axes and interrupted runs. Reader decisions and cleanup-prefix
 work use the same bounds as the source column actions.
 
+Compiled code runs a wide block on the compact kernels, with magnitudes in limbs of 31
+planes. `Compiled.WideTier1.limb_work` meters that loop: at most one unit per segment, twice
+`passCharge` per pass, and one zeroed bordered array for each finished limb. A block with `K`
+planes has at most `(K - 1) / 31` finished limbs, so at most 9 for `K ≤ 292`, each of
+`(w + 2) × (h + 2)` words. `raster_work` and `val_work` count the output: each cell is
+computed once and reads each limb at most once.
+
 ### Coefficient assembly
 
 For each component selected by the native tile dispatcher,

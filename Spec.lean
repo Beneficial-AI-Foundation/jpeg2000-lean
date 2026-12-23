@@ -161,6 +161,8 @@ import Spec.Tier1Equiv
 import Spec.Tier1Wide.Plain
 import Spec.Tier1Wide.Modes
 import Spec.Tier1Wide.Segments
+import Spec.Tier1Wide.Shift
+import Spec.Tier1Wide.Limbs
 import Spec.TilePartRoundTrip
 
 import Spec.ReversibleDispatch
@@ -185,6 +187,7 @@ import Spec.ColorResources.DiagnosticImage
 import Spec.Resources.PublicAPI
 import Spec.Resources.Compiled.Tier1Kernel
 import Spec.Resources.Compiled.Tier1
+import Spec.Resources.Compiled.WideTier1
 import Spec.Resources.Compiled.Colour
 import Spec.Resources.Compiled.Placement
 import Spec.Resources.Compiled.Quant
