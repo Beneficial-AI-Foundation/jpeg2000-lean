@@ -4,6 +4,13 @@ The public S2/S3 results for Plan.md §§3–4 are in `Spec/Resources/PublicAPI.
 and `Spec/Resources.lean`. The axiom registry and runtime dependency audit cover
 the proofs and the four production entry points, respectively.
 
+**Which S3 theorem to cite.** For the work of the code that runs, cite
+`Spec.Resources.Compiled.Public.decode_total` (`decode`) and `codestream_total`
+(`decodeCodestream`), with the numbers of `default_total` and `strict_total`. See
+"Totals for the compiled decoder" for the stages that still use a reference price. For
+cumulative storage, and for the interleavers, cite `PublicAPI.decode_resources` and
+`interleaved_resources`, which count the reference definitions.
+
 ## S2 — totality
 
 > `decode` is a total function, accepted by the termination checker, on every byte string.
@@ -160,8 +167,9 @@ stage of one tile. With `R = maxDecompLevels + 1`, `C = maxComponents` and
 - The iteration bound needs a layer in every volume. `parsed_layers` proves this from
   the marker readers. The logarithm comes from `PacketSortWork.sort_levels`, which
   bounds the same sort counter by `4nk + 2n + 1` for `n ≤ 2^k`.
-- The bounds are per tile. Only the index builds are summed over the tile grid. The
-  meters are not yet part of `NativeCost.packetMeter` or the public totals.
+- The bounds are per tile. Only the index builds are summed over the tile grid.
+  `Compiled.Image` uses them in the total for the compiled decoder.
+  `NativeCost.packetMeter` keeps the reference meters.
 - One unit is a loop step, a written cell, an evaluated precinct count, a key
   comparison or a membership test. Pushes are charged one unit, which assumes a uniquely
   referenced array, as for the other compiled loops.
@@ -534,6 +542,8 @@ return the same result, and is bounded below. All names are in
 | 8- and 16-bit packing | `pack_work`, `columns_count` | `2nK + ⌈n/1024⌉(K+1) + n` for `n` pixels of `K` bytes | none besides the returned buffer |
 | Inverse 5/3 and 9/7 word loops | `Wavelet.word_work`, `word_visits`, `word_bytes` | `4 + 8A + D(5D + cA + 13)`, `c = 48` for 5/3 and `176` for 9/7; never more than 3 visits above the reference ceiling | one line buffer of `max w (8h)` entries, 8 bytes each, plus 3 entries for a short 9/7 line: at most `64·max w h + 24` bytes |
 | Dequantisation | `dequant_work` | exactly `h(w+1)` on success | none |
+| Packet body with in-place band updates | `Copies.readBody_work` | `5` per contribution and `2` per piece, whatever the size of the band | none |
+| Row copies of a tile plane | `Copies.blit_work` | `h` rows and `4wh` bytes | none |
 | Zero fill | `zero_fill_work` | `⌊n/4096⌋ + 1` slice copies moving `n` bytes | one shared 4,096-byte constant |
 
 These bounds have the following limits.
@@ -553,8 +563,8 @@ These bounds have the following limits.
 - "None" means that the definition creates no other buffer. Whether an update
   happens in place depends on the runtime finding a unique reference, which
   Lean cannot state. A shared buffer costs a copy.
-- The public totals below still add the reference meters. The theorems here
-  relate each compiled loop to its stage; they are not composed into a new total.
+- `PublicAPI` still adds the reference meters. "Totals for the compiled decoder"
+  composes the theorems here into a second total.
 
 The wavelet row covers the shared loops of `JPEG2000/DWTLines.lean` for any
 metered line kernel (`Wavelet.transform_work`) and its two instances.
@@ -580,8 +590,7 @@ metered line kernel (`Wavelet.transform_work`) and its two instances.
 - In-place updates of the plane and the line buffer are assumed, as for the other
   loops; `compact_allocation` prices copies for the reference loops only.
 
-Compiled code without a cost theorem in this section: the Tier-2 body reader
-(`readBodyFast`), and the word loops of the wide 9/7, ICT and G.1 steps
+Compiled code without a cost theorem in this section: the word loops of the wide 9/7, ICT and G.1 steps
 (`WideDWT97.synthesizeFast`, `WideICT.colourFast`, `WideOutput.prepareFast`). The parallel schedules have the next section. The
 scalar replacements `satFast` and `rctSampleFast` contain no loop.
 
@@ -608,8 +617,9 @@ it has then started items that the serial decoder never reaches.
   ahead, because `geometryBudget` is one figure for the whole grid.
 - `decode_work` states this for `PublicAPI.measure`, and `native_work` for
   `measureNative`. Both cover work and storage allocated over the run.
-- To compose a total for the compiled code, start from `ParallelWork.decode_work`.
-  To use other prices per block, component or tile, apply `take_extra` (at most
+- The total for the compiled code (next section) charges every tile that
+  `ahead_trace` counts, with all its components and blocks, so it needs no separate
+  `extra`. To use other prices per block, component or tile, apply `take_extra` (at most
   `e` items more cost at most `e` ceilings) and `take_all` (never more than the
   whole list) to the counts in `foldReads_le`, `tile_work` and `ahead_trace`.
 
@@ -652,11 +662,85 @@ can hold, each at any moment of its reconstruction. Together they fit
 - Error texts built by a tile read ahead and then dropped. The texts of single
   code-blocks are covered.
 - Elapsed time, and whether the runtime runs the tasks at the same time.
-- The charge per item is that of the S3 reference meters. The compiled loops of
-  the previous section are not yet composed into it.
+- The storage charge per item is that of the S3 reference meters.
 - `window_storage` describes a moment by its parts (`Moment`). That the runtime
   passes only through such moments is read off the code. The proved links are the
   window counts (`tiles_held`, `tier1_storage`).
+
+### Totals for the compiled decoder
+
+`Compiled.Public.codestream_total` bounds the work of `decodeCodestream` and
+`Compiled.Public.decode_total` that of `decode`, on every input, accepted or not. They
+hold for the serial decoder and for the parallel default. The names below are in
+`Spec.Resources.Compiled`.
+
+| Figure, any input up to `maxInputBytes` | `Limits.default` | `Limits.strict` |
+|---|---|---|
+| Whole decoder (`Public.default_total`, `strict_total`) | `2^162` | `2^107` |
+| Stages metered as compiled (`Image.compiledWork`) | `2^67` | `2^47` |
+| Reference total `PublicAPI.budget`, for comparison | above `2^252` | above `2^164` |
+
+These are ceilings for hostile input, not estimates of a normal decode.
+
+The whole is the sum of the stages below. `Image.limit L N s` is the formula of stage `s`
+for `N` input bytes and `Image.stage_work` its theorem. `Public.default_stages` and
+`strict_stages` prove the numbers.
+
+| Stage (`Image.Stage`) | Price | Default | Strict |
+|---|---|---|---|
+| `setup`: input bytes, output planes, returned record | reference | `2^32` | `2^26` |
+| `header`: boxes, markers, packed packet headers | reference | `2^162` | `2^107` |
+| `geometry` | reference | `2^86` | `2^48` |
+| `progression`: packet index, budget and iteration | compiled | `2^47` | `2^31` |
+| `packets`: packet headers and bodies | reference | `2^111` | `2^72` |
+| `store`: gathering tile data, translating ranges | reference | `2^105` | `2^68` |
+| `component .walk`: loops over the code-block records | compiled | `2^42` | `2^26` |
+| `component .gather`: range checks, split codewords | compiled | `2^67` | `2^47` |
+| `component .tier1`: packed and exact block decoding | compiled | `2^57` | `2^41` |
+| `component .dequant`: packed zero fill and dequantiser | compiled | `2^52` | `2^36` |
+| `component .wavelet`: packed 5/3 and 9/7 | compiled | `2^57` | `2^41` |
+| `component .wideDequant`: exact zero fill and dequantiser | reference | `2^58` | `2^42` |
+| `component .wideWavelet`: exact 5/3 and 9/7 | reference | `2^67` | `2^50` |
+| `output`: colour, level shift, placement | reference | `2^81` | `2^61` |
+
+`decode` adds the reference meters of channel mapping and display. Both totals add the
+text and the record of the diagnostics. All of these fit in the same power of two.
+
+**What is counted.**
+
+- Every tile whose packets the decoder reads: the serial tiles and the at most three
+  that the tile window reads ahead, together at most `maxTiles`.
+- In each of these tiles, all components, and in each attempt all code-block records.
+  This reserves the work of the component and block windows. The exact attempt is
+  charged only where the dispatcher makes it.
+- Coding passes over the whole image, at most `maxCodingPasses` (`Image.visit_counts`).
+  `Census.tile_census` bounds the precincts, blocks, segments and ranges of a tile's
+  packet store by summing over the store, not by multiplying the limits.
+
+**What a reference price means.** The meter counts the definition that the theorems are
+about. Where the compiler substitutes another loop, no theorem says that this loop
+costs less. This matters for the 64-bit word loops of the wide 9/7, ICT and G.1 steps
+(task 9.17) in `wideWavelet` and `output`. The packed colour, placement and packing
+loops have theorems in "Compiled loops", which `output` and the display suffix do not use yet.
+
+**What is not covered.**
+
+- Cumulative storage. `PublicAPI` bounds it for the reference definitions,
+  `ParallelWork.decode_work` adds the windows, and `ParallelStorage` bounds what the
+  windows hold at once.
+- The interleavers. Add `DisplayPrefix.interleavingBudget`.
+- Copies of a buffer that is shared at run time, growth of the gather buffer, and
+  task objects. The compiled meters assume in-place updates.
+- Constants of the machine code. A unit is a loop step or a moved byte, as in the
+  theorem of each stage.
+
+The figures add meters of separate stages. Each meter is proved to return the result of
+its step, but there is no single instrumented decoder that runs them all.
+
+**To exchange a price**, change the stage's line in `Component.spendOn` and `tileLimit` and
+its case in `tile_work`, or its line in `Image.spend` and `limit` and its case in
+`stage_work`. Then update `Stage.reference`. The sums need no other change, except
+`Public.limit_mono` if the new formula depends on `N`, and the numbers.
 
 ### Maintenance
 
