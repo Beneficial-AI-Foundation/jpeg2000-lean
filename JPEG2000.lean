@@ -37,6 +37,7 @@ import JPEG2000.MCT
 import JPEG2000.Color
 import JPEG2000.Assemble
 import JPEG2000.Decode
+import JPEG2000.Lenient
 import JPEG2000.CodestreamTraversal
 import JPEG2000.WideAssembly
 import JPEG2000.Image

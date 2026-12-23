@@ -13,6 +13,10 @@ import Spec.Quant
 import Spec.DWT97
 import Spec.MCT
 import Spec.Decode
+import Spec.LenientSteps
+import Spec.LenientTile
+import Spec.Lenient
+import Spec.LenientLocal
 import Spec.Equiv
 import Spec.Tier2
 import Spec.Tier2Equiv.Bits
