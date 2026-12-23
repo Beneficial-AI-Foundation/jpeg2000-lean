@@ -37,10 +37,11 @@ theorem reduce_sides (r : Rect) (k : Nat) :
     (Assemble.reduceRect r k).width ≤ r.width ∧ (Assemble.reduceRect r k).height ≤ r.height :=
   ⟨span _ _ _, span _ _ _⟩
 
-/-- Every constructed component grid fits the two checked reference-grid side bounds. -/
-theorem raw_sides {L : Limits} {data : ByteArray} {reduce : Nat} {d : CodestreamImage}
+/-- Every constructed component grid fits the image rectangle on both axes. -/
+theorem raw_image_sides {L : Limits} {data : ByteArray} {reduce : Nat} {d : CodestreamImage}
     (ok : decodeCodestream L data reduce = .ok d) :
-    ∀ c ∈ rawChannels d, c.plane.width ≤ L.maxImageSide ∧ c.plane.height ≤ L.maxImageSide := by
+    ∀ c ∈ rawChannels d, c.plane.width ≤ (imageRect d.header.siz).width ∧
+      c.plane.height ≤ (imageRect d.header.siz).height := by
   have raw := NativeResources.decodeCodestream_resources ok
   have dims := (Resources.publicCodestream_resources ok).2.2.2.2
   intro c hc
@@ -54,12 +55,29 @@ theorem raw_sides {L : Limits} {data : ByteArray} {reduce : Nat} {d : Codestream
   subst dc'
   have fi : i < d.header.siz.components.size := by simpa [rs, JPEG2000.NativeOutput.layout] using hir
   have red := reduce_sides (compRect (imageRect d.header.siz) (d.header.siz.components[i])) reduce
-  have side := raw.header.2.2.1
   obtain ⟨cw, ch⟩ := dims dc hdc
   dsimp only
   rw [cw, ch, grid.2.2.1, grid.2.2.2.1]
   simp only [JPEG2000.NativeOutput.layout, Fin.getElem_fin, Array.getElem_map]
-  exact ⟨Nat.le_trans red.1 (Nat.le_trans (span _ _ _) side.1), Nat.le_trans red.2 (Nat.le_trans (span _ _ _) side.2.1)⟩
+  exact ⟨Nat.le_trans red.1 (span _ _ _), Nat.le_trans red.2 (span _ _ _)⟩
+
+/-- Every constructed component grid fits the two checked reference-grid side bounds. -/
+theorem raw_sides {L : Limits} {data : ByteArray} {reduce : Nat} {d : CodestreamImage}
+    (ok : decodeCodestream L data reduce = .ok d) :
+    ∀ c ∈ rawChannels d, c.plane.width ≤ L.maxImageSide ∧ c.plane.height ≤ L.maxImageSide := by
+  have side := (NativeResources.decodeCodestream_resources ok).header.2.2.1
+  intro c hc
+  have w := raw_image_sides ok c hc
+  exact ⟨Nat.le_trans w.1 side.1, Nat.le_trans w.2 side.2.1⟩
+
+/-- Every constructed component grid has at most the checked reference-grid area. -/
+theorem raw_areas {L : Limits} {data : ByteArray} {reduce : Nat} {d : CodestreamImage}
+    (ok : decodeCodestream L data reduce = .ok d) :
+    ∀ c ∈ rawChannels d, c.plane.width * c.plane.height ≤ L.maxImageArea := by
+  have area := (NativeResources.decodeCodestream_resources ok).header.2.2.1.2.2.1
+  intro c hc
+  have w := raw_image_sides ok c hc
+  exact Nat.le_trans (Nat.mul_le_mul w.1 w.2) area
 
 /-- Direct and palette channels preserve their source grid on both axes. -/
 theorem mapped_sides {L : Limits} {m : Mapping} {cs mapped : Array Color.Channel}

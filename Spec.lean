@@ -181,6 +181,7 @@ import Spec.ColorResources.EncoderImage
 import Spec.ColorResources.MappingTables
 import Spec.ColorResources.MappingResolve
 import Spec.ColorResources.MappingPrefix
+import Spec.ColorResources.PaletteArea
 import Spec.ColorResources.DisplayPrecision
 import Spec.ColorResources.DisplayReads
 import Spec.ColorResources.DisplayPrefix

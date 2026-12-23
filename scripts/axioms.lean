@@ -1665,6 +1665,15 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.Spec.ColorResources.channel_map_size
 #print axioms JPEG2000.Spec.ColorResources.resolved_layout_size
 #print axioms JPEG2000.Spec.ColorResources.applyMapping_resources
+#print axioms JPEG2000.Spec.ColorResources.paletteArea_eq
+#print axioms JPEG2000.Spec.ColorResources.applyMapping_refused
+#print axioms JPEG2000.Spec.ColorResources.paletteArea_le
+#print axioms JPEG2000.Spec.ColorResources.runningMapping_area
+#print axioms JPEG2000.Spec.ColorResources.raw_image_sides
+#print axioms JPEG2000.Spec.ColorResources.applyMapping_ok_iff
+#print axioms JPEG2000.Spec.ColorResources.applyMapping_eq_running
+#print axioms JPEG2000.Spec.ColorResources.raw_areas
+#print axioms JPEG2000.Spec.ColorResources.MappingPrefix.refused_palette_work
 #print axioms JPEG2000.Spec.ColorResources.mapping_backing
 #print axioms JPEG2000.Spec.ColorResources.retained_palette
 #print axioms JPEG2000.Spec.ColorResources.plane_domain

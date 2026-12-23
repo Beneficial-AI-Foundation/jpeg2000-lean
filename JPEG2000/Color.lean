@@ -310,6 +310,18 @@ def indexedPlane (tbl : Array Int) (src : SamplePlane) : SamplePlane :=
   .view src.width src.height fun i =>
     tbl.getD (min ((src.get? i).getD 0).toNat (tbl.size - 1)) 0
 
+/-- Index samples read by all palette channels of a mapping: the area of the component of
+every palette source. Direct sources share their plane and add nothing, nor does a missing
+component (`mapSource` rejects it). -/
+def paletteArea (m : Mapping) (comps : Array Channel) : Nat :=
+  m.sources.foldl (init := 0) fun total src =>
+    match src with
+    | .direct _ => total
+    | .palette c _ =>
+      match comps[c]? with
+      | some ch => total + ch.plane.width * ch.plane.height
+      | none => total
+
 /-- Apply one validated JP2 source. Check the running palette area and the length
 of its lookup column before constructing the table, including for empty index planes. -/
 def mapSource (L : Limits) (m : Mapping) (comps : Array Channel)
@@ -338,11 +350,13 @@ def mapSource (L : Limits) (m : Mapping) (comps : Array Channel)
 /-- Builds the output channels from the codestream components (`comps`, in component order)
 by a validated mapping. Direct channels share the component's plane. Palette channels with
 compact indices and values use the four-byte kernel. Others borrow the index plane and
-retain exact table entries. Source count, column length and running palette area are checked
-against `maxComponents`, `maxPaletteEntries` and `maxWorkSamples` respectively. -/
+retain exact table entries. The source count and the total palette area are checked against
+`maxComponents` and `maxWorkSamples` before any channel is built, so an excess reports the
+exact total (`paletteArea`); each column length is checked against `maxPaletteEntries`. -/
 def applyMapping (L : Limits) (m : Mapping) (comps : Array Channel) :
     Except Error (Array Channel) := do
   L.check (.at .color) .components m.sources.size
+  L.check (.at .color) .workSamples (paletteArea m comps)
   let fmts := m.formats (comps.map (·.format))
   let (out, _) ← (m.sources.zip fmts).foldlM (init := ((#[] : Array Channel), 0))
     (mapSource L m comps)

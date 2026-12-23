@@ -50,6 +50,8 @@ inductive Expect where
   | unsupported (s : Stage) (what : String)
   /-- `Error.limitExceeded` at a stage for a kind, with the bound of the limits in force. -/
   | limit (s : Stage) (k : LimitKind)
+  /-- As `limit`, with the exact reported value. -/
+  | limitAt (s : Stage) (k : LimitKind) (v : Nat)
   deriving Repr, Inhabited
 
 /-- A successful decode: size, channel count (with alpha) and interleaved 8-bit samples. -/
@@ -81,6 +83,8 @@ def Expect.holds (L : Limits) : Expect → Except Error Decoded → Bool
   | .unsupported s t, .error (.unsupported l w) => l.stage == s && contains w t
   | .limit s k, .error (.limitExceeded l k' v b) =>
     l.stage == s && k' == k && b == L.bound k && b < v
+  | .limitAt s k w, .error (.limitExceeded l k' v b) =>
+    l.stage == s && k' == k && b == L.bound k && b < v && v == w
   | _, _ => false
 
 /-- Rendering of a result for the report. -/
@@ -677,6 +681,9 @@ def paletteCases : List Case :=
   let grey (x : List UInt8) := jp2WithColour 16 16 1 7 (colr 16 ++ x) g
   let rgb (x : List UInt8) := jp2WithColour 16 16 3 7 (colr 16 ++ x) c
   let ok3 := cmap [(0, 1, 0), (0, 1, 1), (0, 1, 2)]
+  -- `n` palette channels over a grey 1024 × 1024 image (task 9.10).
+  let mapped (n : Nat) := jp2WithColour 1024 1024 1 7
+    (colr 16 ++ pclr 2 3 6 ++ cmap (List.replicate n (0, 1, 0))) (build (plain 1024 1024 1 0 (zeros 1)))
   [ { name := "palette: indices past the last entry", data := grey (pclr 2 3 6 ++ ok3),
       strict := .image 16 16 3 },
     { name := "palette: NE = 0", data := grey (pclr 0 3 0 ++ ok3), strict := .malformed .box "NE 0" },
@@ -702,9 +709,13 @@ def paletteCases : List Case :=
     { name := "palette: empty cmap", data := grey (pclr 2 3 6 ++ box "cmap" []),
       strict := .malformed .color "no entries" },
     { name := "palette: 16384 mapped channels of 1024x1024",
-      data := jp2WithColour 1024 1024 1 7 (colr 16 ++ pclr 2 3 6 ++ cmap (List.replicate 16384 (0, 1, 0)))
-        (build (plain 1024 1024 1 0 (zeros 1))),
-      strict := .limit .color .components, dflt := .limit .color .workSamples },
+      data := mapped 16384,
+      strict := .limit .color .components, dflt := .limitAt .color .workSamples (16384 <<< 20) },
+    { name := "palette: 257 mapped channels of 1024x1024, one above the limit", data := mapped 257,
+      strict := .limit .color .components, dflt := .limitAt .color .workSamples (257 <<< 20) },
+    -- 2²² samples: exactly `maxWorkSamples` of the strict limits.
+    { name := "palette: 4 mapped channels of 1024x1024, at the strict limit", data := mapped 4,
+      strict := .image 1024 1024 3 },
     { name := "cdef: N = 0", data := rgb (box "cdef" [0, 0]), strict := .malformed .box "N = 0" },
     { name := "cdef: N = 65535, one entry", data := rgb (box "cdef" ([0xFF, 0xFF] ++ be 6 1)),
       strict := .truncated .box "cdef" },
