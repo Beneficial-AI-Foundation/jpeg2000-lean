@@ -1,9 +1,11 @@
 import JPEG2000.Image
 import Spec.Decode
+import Fuzz.LenientCheck
+import Fuzz.MutateLenient
 import Fuzz.OpenJPEG
 
 /-!
-# Regression streams from the fuzz triage (tasks 9.7, 9.11, 9.24)
+# Regression streams from the fuzz triage (tasks 9.7, 9.11, 9.24, 9.26)
 
 Plan.md §8.6 (fuzzing), §8.7; T.800 Annex H (ROI max-shift), A.6 (COD, COC, QCD, QCC,
 POC), B.12.2 (progression volumes), F.3.6 (signals of length one).
@@ -27,6 +29,11 @@ one sample of OpenJPEG's output is changed.
 
 Every stream is decoded by `decodeCodestream`, `JPEG2000.decode` and `Spec.Decode.decode`, under
 the strict and the default limits.
+
+For the lenient mode of the harness (task 9.26) the suite checks on small damaged streams that each
+repair has the right name, that S5 holds, and that `Fuzz.Lenient.headerEscape` and `passEscape` report
+each count when the limit is one below it. The decoder must refuse the stream under that limit.
+A fixed digest of mutated inputs checks that strict campaigns keep their cases.
 -/
 
 namespace JPEG2000.Tests.FuzzRegressions
@@ -197,9 +204,151 @@ def checkKnown (c : Case) (g : String) (theirs : List Int) : IO Nat := do
       f := f + 1
   return f
 
+/-! ### The lenient mode of the harness (task 9.26) -/
+
+/-- Two 4×4 tiles; `a` and `b` are the tile-parts of tile 0 and tile 1, `main` is added to the main
+header and `tail` ends the stream. -/
+def twoTiles (a : ByteArray := tilePart 0) (b : ByteArray := tilePart 1) (main : ByteArray := .empty)
+    (tail : ByteArray := eoc) : ByteArray :=
+  twoTileHead ++ quirkCod ++ quirkQcd ++ main ++ a ++ b ++ tail
+
+/-- A POC for component 1, which does not exist: lenient decoding leaves its tile out. -/
+def badPoc : ByteArray := ⟨#[0xff, 0x5f, 0x00, 0x09, 0x00, 0x01, 0x00, 0x01, 0x01, 0x02, 0x00]⟩
+
+/-- The COD of a tile without decomposition. -/
+def flatCod : ByteArray := ⟨#[
+  0xff, 0x52, 0x00, 0x0c, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x04, 0x04, 0x00, 0x01]⟩
+
+/-- A PLT with index 0 and one length. -/
+def plt : ByteArray := ⟨#[0xff, 0x58, 0x00, 0x04, 0x00, 0x21]⟩
+
+/-- A PPT with index 0 and three empty packet headers; the tile has two packets. -/
+def ppt : ByteArray := ⟨#[0xff, 0x61, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00]⟩
+
+/-- Damaged streams and the repairs that lenient decoding reports. -/
+def repairs : List (String × ByteArray × List (String × Nat)) :=
+  [ ("intact", twoTiles, []),
+    ("bad POC", twoTiles (b := tilePart 1 badPoc), [("tile: parameters", 1)]),
+    ("flat COD, bad POC", twoTiles (tilePart 0 (flatCod ++ badPoc)) (tilePart 1 (flatCod ++ badPoc)),
+      [("tile: parameters", 2)]),
+    ("Isot = 9", twoTiles (b := tilePart 9), [("tile-part: Isot", 1)]),
+    ("tile-part twice", twoTiles (b := tilePart 1 ++ tilePart 1), [("tile-part: TPsot order", 1)]),
+    ("bad COD length", twoTiles (b := tilePart 1 ⟨#[0xff, 0x52, 0x00, 0x03, 0x00]⟩),
+      [("tile-part: header", 1)]),
+    ("cut in tile 1", twoTiles (b := (tilePart 1).extract 0 40) (tail := .empty),
+      [("tile-part: past the end", 1), ("packets: body", 1)]),
+    ("no EOC", twoTiles (tail := .empty), [("codestream: no EOC", 1)]),
+    ("bytes between tile-parts", twoTiles (b := ⟨#[1, 2]⟩ ++ tilePart 1), [("codestream: no SOT", 1)]),
+    ("two PLT", twoTiles (b := tilePart 1 (plt ++ plt)), [("tile: PLT order", 1)]),
+    ("two PPT", twoTiles (b := tilePart 1 (ppt ++ ppt)), [("tile: PPT order", 1)]),
+    ("long PPT", twoTiles (b := tilePart 1 ppt), [("packets: headers left over", 1)]),
+    -- three chunks of one byte for two tile-parts
+    ("three PPM chunks", twoTiles (main := ⟨#[0xff, 0x60, 0x00, 0x15, 0x00, 0, 0, 0, 2, 0, 0,
+      0, 0, 0, 2, 0, 0, 0, 0, 0, 2, 0, 0]⟩), [("codestream: PPM chunks", 1)]) ]
+
+/-- The samples of an image. -/
+def allSamples (d : CodestreamImage) : List (List (Option Int)) :=
+  d.comps.toList.map fun k => (List.range (k.width * k.height)).map k.get?
+
+/-- The repairs of each stream, S5, and no broken limit. -/
+def checkRepairs : IO Nat := do
+  let mut f := 0
+  for (name, bytes, want) in repairs do
+    for L in [Limits.strict, Limits.default] do
+      match decodeCodestreamLenient L bytes with
+      | .error e =>
+        IO.eprintln s!"fuzz-regressions: lenient, {name}: {e}"
+        f := f + 1
+      | .ok out =>
+        let kinds := Fuzz.Lenient.kindCounts out.damage
+        if kinds != want then
+          IO.eprintln s!"fuzz-regressions: lenient, {name}: {kinds}, expected {want}"
+          f := f + 1
+        let h := out.image.header
+        let bad := Fuzz.Lenient.s5 ((decodeCodestream L bytes).map (hash <| allSamples ·))
+              (.ok (hash (allSamples out.image), out.damage.clean))
+          <|> Fuzz.Lenient.headerEscape L bytes h <|> Fuzz.Lenient.planeEscape L out.image
+          <|> Fuzz.Lenient.passEscape L h bytes
+        if let some why := bad then
+          IO.eprintln s!"fuzz-regressions: lenient, {name}: {why}"
+          f := f + 1
+  return f
+
+/-- Each count: the harness and the decoder accept it as the limit, and both refuse one less. -/
+def checkCounts : IO Nat := do
+  let D := Limits.default
+  let mut f := 0
+  let long := twoTiles (tilePart 0 (poc 2 ++ plt)) (tilePart 1 (flatCod ++ badPoc)) (main := poc 2)
+  -- as in task 9.22: three resolutions are declared, and four are used
+  let fallback := twoTiles (b := tilePart 1 (flatCod ++ badPoc))
+  let skipped := twoTiles (b := tilePart 9 (plt ++ plt) ++ tilePart 1)
+  let cases : List (String × ByteArray × Nat × (Nat → Limits)) :=
+    [ ("input bytes", long, long.size, fun n => { D with maxInputBytes := n }),
+      ("image side", long, 8, fun n => { D with maxImageSide := n }),
+      ("image area", long, 32, fun n => { D with maxImageArea := n }),
+      ("tiles", long, 2, fun n => { D with maxTiles := n }),
+      ("code-blocks", long, 8, fun n => { D with maxCodeBlocks := n }),
+      ("precincts", long, 4, fun n => { D with maxPrecincts := n }),
+      ("packets", long, 4, fun n => { D with maxPackets := n }),
+      ("decomposition levels", long, 1, fun n => { D with maxDecompLevels := n }),
+      ("tile-parts", long, 2, fun n => { D with maxTileParts := n }),
+      ("tile-parts", skipped, 3, fun n => { D with maxTileParts := n }),
+      ("markers", skipped, 12, fun n => { D with maxMarkerSegments := n }),
+      ("POC entries", twoTiles (tilePart 0 (poc 2)) (tilePart 1 (poc 2)) (main := poc 2), 3, fun n => { D with maxPocEntries := n }),
+      ("passes of a code-block", twoTiles, 25, fun n => { D with maxPassesPerCodeBlock := n }),
+      ("coding passes", twoTiles, 158, fun n => { D with maxCodingPasses := n }) ]
+  for (name, bytes, n, limits) in cases do
+    let .ok out := decodeCodestreamLenient D bytes
+      | IO.eprintln s!"fuzz-regressions: counts, {name}: refused"; f := f + 1
+    let h := out.image.header
+    let escape := fun L => Fuzz.Lenient.headerEscape L bytes h <|> Fuzz.Lenient.passEscape L h bytes
+    if let some why := escape (limits n) then
+      IO.eprintln s!"fuzz-regressions: counts, {name}: {why} at the limit"
+      f := f + 1
+    unless ((escape (limits (n - 1))).getD "").startsWith name do
+      IO.eprintln s!"fuzz-regressions: counts, {name}: {escape (limits (n - 1))} below {n}"
+      f := f + 1
+    if let .error e := decodeCodestreamLenient (limits n) bytes then
+      IO.eprintln s!"fuzz-regressions: counts, {name}: {e}"
+      f := f + 1
+    unless decodeCodestreamLenient (limits (n - 1)) bytes matches .error (.limitExceeded ..) do
+      IO.eprintln s!"fuzz-regressions: counts, {name}: the decoder accepts {n} above the limit"
+      f := f + 1
+  -- 3 is what the headers declare; the code-blocks do not hide the resolutions
+  let .ok out := decodeCodestreamLenient D fallback | return f + 1
+  let why := Fuzz.Lenient.headerEscape { D with maxCodeBlocks := 3 } fallback out.image.header
+  if why != some "tile-component-resolutions 4 > 3" then
+    IO.eprintln s!"fuzz-regressions: counts, resolutions after a fallback: {why}"
+    f := f + 1
+  return f
+
+/-- S5 broken in each way is reported. -/
+def checkS5 : IO Nat := do
+  let limit : Error := .limitExceeded (.at .marker) .tiles 2 1
+  let other : Error := .malformed (.at .marker) "x"
+  let bad : List (Except Error UInt64 × Except Error (UInt64 × Bool)) :=
+    [ (.ok 1, .ok (2, true)), (.ok 1, .ok (1, false)), (.ok 1, .error other),
+      (.error limit, .ok (1, false)), (.error other, .ok (1, true)) ]
+  let good : List (Except Error UInt64 × Except Error (UInt64 × Bool)) :=
+    [ (.ok 1, .ok (1, true)), (.error other, .ok (1, false)), (.error limit, .error other) ]
+  if bad.all (fun (a, b) => (Fuzz.Lenient.s5 a b).isSome) &&
+      good.all (fun (a, b) => (Fuzz.Lenient.s5 a b).isNone) then return 0
+  IO.eprintln "fuzz-regressions: s5"
+  return 1
+
+/-- The mutations of strict campaigns do not change: a digest of 300 mutated inputs. -/
+def checkStrictCases : IO Nat := do
+  let mut d : UInt64 := 0
+  for i in [0:300] do
+    let ((desc, out), _) := Id.run ((Fuzz.mutate twoTiles cocBeforeCod).run (Fuzz.Rng.ofCase 700 i))
+    d := mixHash d (mixHash (hash desc) (hash out))
+  if d == 8933440582054865405 then return 0
+  IO.eprintln s!"fuzz-regressions: the cases of strict campaigns changed ({d})"
+  return 1
+
 /-- Runs the suite; returns the number of failures. -/
 def run : IO Nat := do
-  let mut f := 0
+  let mut f := (← checkRepairs) + (← checkCounts) + (← checkS5) + (← checkStrictCases)
   for c in cases do
     if c.bytes.size != c.size then
       IO.eprintln s!"fuzz-regressions: {c.name}: {c.bytes.size} bytes, expected {c.size}"

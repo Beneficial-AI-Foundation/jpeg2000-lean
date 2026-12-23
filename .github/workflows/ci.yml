@@ -150,6 +150,14 @@ jobs:
         if: runner.os == 'Linux'
         run: scripts/fuzz.sh --iters 300 --limits tight
 
+      # The same for the lenient decoder (task 9.26), with tight and with default limits. Fails also
+      # when lenient and strict decoding do not agree as theorem S5 says.
+      - name: Fuzz smoke (lenient)
+        if: runner.os == 'Linux'
+        run: |
+          scripts/fuzz.sh --lenient --iters 300 --limits tight
+          scripts/fuzz.sh --lenient --iters 100 --limits default --seed 20260102
+
       - name: Proof hygiene guard
         run: scripts/check-hygiene.sh
 

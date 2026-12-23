@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
-# Fuzz harness (task 9.1, Plan.md 8.6): builds `fuzz` and runs a deterministic mutation campaign
-# through `JPEG2000.decode` (corpus seeds: T.803 / JP2 / benchmark / PDF-JPX streams).
+# Fuzz harness (tasks 9.1 and 9.26, Plan.md 8.6): builds `fuzz` and runs a deterministic mutation
+# campaign through `JPEG2000.decode`, or with --lenient through the lenient decoder (corpus seeds:
+# T.803 / JP2 / benchmark / PDF-JPX streams).
 #
 # Usage: scripts/fuzz.sh [--iters N] [--seed S] [--limits tight|default] [--opj] [--jobs J] [...]
 #   --iters N        cases per job (default 2000)
 #   --seed S         campaign seed (default 20260101; job j uses S+j)
 #   --limits L       tight (Limits.strict, default) or default
+#   --lenient        lenient decoder: limits, agreement with strict decoding (S5), CPU time
 #   --opj            differential against opj_decompress on accepted inputs
 #   --jobs J         J parallel processes with seeds S, S+1, ... (default 1)
 # Any other flag is passed to `fuzz` (see Fuzz/Main.lean: --start, --replay, --slow-factor, ...).
 # Findings (limit escapes, slow / disagreeing inputs, crash inputs) go to Fuzz/findings/
-# (git-ignored). Exit status is non-zero on a limit escape or a crash.
+# (git-ignored). Exit status is non-zero on a crash, a hang, a limit escape, a
+# new disagreement with OpenJPEG or a broken promise of S5.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 iters=2000; seed=20260101; jobs=1; pass=()
