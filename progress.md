@@ -18,7 +18,7 @@ Design document: Plan.md
 
 ## Current wave
 
-Wave 47 (started 2026-12-23, all in worktrees; integration checkout `/home/agent/orca/workspaces/jpeg2000-lean/sablefish`): 8.2h2 (integrated), 8.2m (integrated), 8.2n, 9.8.
+Wave 47 (started 2026-12-23, all in worktrees; integration checkout `/home/agent/orca/workspaces/jpeg2000-lean/sablefish`): 8.2h2 (integrated), 8.2m (integrated), 8.2n (integrated), 9.8.
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -319,7 +319,7 @@ Plan.md §7 row 8, §6. Exit: **M8**: the §6 targets met on the benchmark set, 
 | 8.2k | Tier-1 is the top cost on most files (92 % of test_lossless, 71 % of p1_03, 62 % of zoo1, 54 % of kodak). Profile the compiled passes and MQ loop at instruction level, then land what measures faster (candidates: MQ state in registers across a stripe, skipping insignificant stripe columns, `USize` indexing, `fillRow` through `storeCell`); keep C2/C3 statements | 8.2d3, 8.2f | `JPEG2000/MQ.lean`, `JPEG2000/Tier1/*`, `Spec/MQEquiv.lean`, `Spec/Tier1Equiv/*` | wt | done (2026-12-23) |
 | 8.2l | Output packing and placement: `Image.interleaved8` takes 1290 of 5092 ms on issue19517-8 r1 and 196 of 2021 ms on zoo1; `NativeOutput.writeTile` reads `planes[i]` while the array holds it, so each component plane is copied once more. Write interleaved bytes with unboxed loops and take planes out of the array first; keep the public API and resource statements | 8.2f | `JPEG2000/Image.lean`, `JPEG2000/NativeOutput.lean`, matching `Spec/*` | wt | done (2026-12-23) |
 | 8.2m | `TileDispatch.sources` keeps the plane array while `colour` writes in place, so `map3Cells` first copies the planes (about 5 % of the remaining movie_00000 instructions): hand the planes over uniquely. 8.2l found that the finished task and the later `saturated out` still hold the tile, so this may need a change in `withTilesPar` too; drop the task if uniqueness cannot be had cheaply | 8.2j, 8.2l | `JPEG2000/TileDispatch.lean`, matching `Spec/*` | wt | done (2026-12-23: peak memory gain; the 5 % was a callgrind artefact) |
-| 8.2n | Clean-up after 8.2i: `JPEG2000/DWT97.lean` reaches private lemmas of `DWT53.lean` through the local macro `dwt53%` and repeats its row/column closed-form proofs. Move the shared loads, stores and closed forms to one module with public lemmas; no behaviour change, timings unchanged | 8.2i | `JPEG2000/DWT53.lean`, `JPEG2000/DWT97.lean`, new shared module, registry lines | wt | doing (2026-12-23) |
+| 8.2n | Clean-up after 8.2i: `JPEG2000/DWT97.lean` reaches private lemmas of `DWT53.lean` through the local macro `dwt53%` and repeats its row/column closed-form proofs. Move the shared loads, stores and closed forms to one module with public lemmas; no behaviour change, timings unchanged | 8.2i | `JPEG2000/DWT53.lean`, `JPEG2000/DWT97.lean`, new shared module, registry lines | wt | done (2026-12-23) |
 | 8.4 | M8 check | 8.1b2, 8.1c, 8.2a, 8.2d3, 8.2b1, 8.2b2, 8.2c, 8.2e, 8.2f, 8.2g, 8.2h–8.2n, 8.3b, 8.3c | — | solo | todo |
 The phase 8 base commit `ab81f99` passed both hosted CI runs (45823440639 and 45823448402), including both Linux, macOS and corpus jobs.
 
@@ -653,6 +653,8 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 
 * 8.2h2: "(kernel) excessive memory consumption" after unfolding two structurally recursive loops over planes: use `fun_induction` on the meter and `rw` only the real loop. "maximum recursion depth" near `zeroBlock` or `decK` terms: `generalize` the term, or name it with `obtain ⟨t, e⟩ : ∃ t, … = t`, before `simp` or `rw`. For `do` blocks with guards, `by_cases` with `rw [ite_eq_left h, ite_eq_left h]`; `repeat' split` misses the `if` under `Except.map`.
 
+* 8.2n: moving a hot loop to another module can cost speed with identical Lean code, because the C compiler no longer inlines it across files (+2.3 % on issue19517-8 r2): an otherwise unused `@[specialize K]` parameter puts a copy in the caller's C file. Small files hide it; check a large one. State "compiled = reference" as one closed-form relation with an `agree` lemma, so each reference side needs only a few lines.
+
 ## Decisions and deviations from the design document
 * 2026-12-12 — Recovered the parked wave 41 (local only, never pushed): commits for 8.1b1, 8.2b1, 8.2d1 and the uncommitted 8.3a merge, plus its ledger. Completed the merge, registered `Spec.Parallel` and 8 unlisted theorems, merged `origin/main` (Phases 0–7, 10 and docs, all merged). Gate green. PR #7 had merged empty, so Phase 8 gets a new PR.
 
@@ -777,6 +779,8 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 
 * 8.2h2: `Spec/Resources/Compiled/*` meters the compiled Tier-1, colour, placement, packing, dequantisation and fill loops, each meter proved to return the loop's result (docs/resources.md, "Compiled loops"). Tier-1 is at most twice the reference meter's proved ceiling (not its count on the same block) on the `(w+2)×(h+2)` flag raster; the others have exact or explicit linear counts. Not covered: wavelet kernels (8.2h1), parallel schedules (8.2h3), a composed public total and `readBodyFast` (9.12). In-place updates cannot be stated in Lean.
 
+* 8.2n: `JPEG2000/DWTLines.lean` holds the word loads, stores and level loops for both transforms, parameterised by the line kernel (`idwtWord_eq` for any kernel); `dwt53%` is gone. Instructions: 5/3 unchanged (+0.02 %), 9/7 −2.5 %. The older reference loops stay once per transform, since `Spec/Resources` and `Spec/DWTPlane` unfold them by name.
+
 ## Blocked / questions for the human
 
 * (2026-12-23, from 9.7) Should strict mode reject codestreams with missing tiles? Today they decode, with the missing area at the DC offset (OpenJPEG leaves zeros). Kept as is until answered.
@@ -865,3 +869,4 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 * 2026-12-23 — wave 46 (phase 8, PR #11, end): 8.2k integrated (Tier-1 −33 to −41 %); wave complete (8.2i, 8.2j, 8.2k, 8.2l done; new tasks 8.2m, 8.2n). Benchmark set 1.07×–1.85× OpenJPEG, one thread. Gate: 38 suites, hygiene OK (1943 theorems), class 1 52/52, jp2 9/9, segments/coefficients 32/32
 * 2026-12-23 — wave 47 (phases 8 and 9, PR #11, partial): 8.2m integrated (peak memory; no time gain). Gate: 38 suites, hygiene OK, class 1 52/52, jp2 9/9, segments/coefficients 32/32. 8.2h2, 8.2n, 9.8 still running
 * 2026-12-23 — wave 47 (phases 8 and 9, PR #11, cont.): 8.2h2 integrated (cost bounds for the compiled loops, five groups); new task 9.12. Gate: 38 suites, hygiene OK, class 1 52/52, jp2 9/9, segments/coefficients 32/32. 8.2n, 9.8 still running
+* 2026-12-23 — wave 47 (phases 8 and 9, PR #11, cont.): 8.2n integrated (shared line loops). Gate: 38 suites, hygiene OK, class 1 52/52, jp2 9/9, segments/coefficients 32/32. 9.8 still running
