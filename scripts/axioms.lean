@@ -2157,3 +2157,6 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.Tier1.Kernel.rawSpK_eq
 #print axioms JPEG2000.Tier1.Kernel.rawMrK_eq
 #print axioms JPEG2000.Tier1.Kernel.RawFits.good
+
+-- Phase 8, task 8.2m: component planes handed over to the colour step
+#print axioms JPEG2000.TileDispatch.sources_eq_fast
