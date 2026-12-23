@@ -188,6 +188,7 @@ import Spec.Resources.Compiled.Tier1
 import Spec.Resources.Compiled.Colour
 import Spec.Resources.Compiled.Placement
 import Spec.Resources.Compiled.Quant
+import Spec.Resources.Compiled.Wavelet
 import Spec.Parallel
 
 /-!
