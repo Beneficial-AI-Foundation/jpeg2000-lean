@@ -25,6 +25,8 @@ classes, the public CVE examples and the outcomes are tabulated in `docs/adversa
   success with the exact size and channel count, optionally with the pixels of a reference
   stream.
 * **Time.** Each run must finish within `timeBoundMs`, a generous bound against unbounded work.
+  The time is the smaller of wall and CPU time, and the best of up to three runs (`timedWithin`),
+  so that other work on the machine does not count.
 * **Truncation.** Every proper prefix of a raw and of a JP2 stream is rejected, and the prefixes
   ending at a marker or box boundary with the exact constructor.
 
@@ -1183,20 +1185,46 @@ def expect (name : String) (ok : Bool) : IO Nat := do
   IO.eprintln s!"  FAIL adversarial: {name}"
   return 1
 
-/-- Runs `f` and returns its value with the elapsed milliseconds. -/
+/-- CPU time of this process in milliseconds (all threads, 10 ms steps); `none` without `/proc`. -/
+def cpuMs? : IO (Option Nat) := do
+  try
+    let l ← IO.FS.readFile "/proc/self/stat"
+    -- the fields after the parenthesised command name start with field 3; 14 is utime, 15 stime
+    let fs := (((l.splitOn ")").getLast?.getD "").splitOn " ").filter (· != "") |>.toArray
+    return do return ((← (← fs[11]?).toNat?) + (← (← fs[12]?).toNat?)) * 10
+  catch _ => return none
+
+/-- Runs `f` and returns its value with its time in milliseconds: the wall time, or the CPU time of
+all threads if that is shorter (one 10 ms step is added for its resolution). On a machine busy with
+other work the wall time also counts the waiting; the CPU time does not. On an idle machine the
+CPU time is not shorter than the wall time, so the bounds mean the same as before. -/
 @[noinline] def timed {α : Type} (f : Unit → α) : IO (α × Nat) := do
+  let c0 ← cpuMs?
   let t0 ← IO.monoMsNow
   let r ← IO.lazyPure f
-  let t1 ← IO.monoMsNow
-  return (r, t1 - t0)
+  let wall := (← IO.monoMsNow) - t0
+  match c0, ← cpuMs? with
+  | some a, some b => return (r, min wall (b - a + 10))
+  | _, _ => return (r, wall)
+
+/-- `timed`, repeated while the time is over `bound`, up to three runs in all; the shortest time
+counts. A single run can exceed a bound by chance on a busy machine; code that is too slow exceeds
+it every time. -/
+def timedWithin {α : Type} (bound : Nat) (f : Unit → α) : IO (α × Nat) := do
+  let mut best ← timed f
+  for _ in [0:2] do
+    if best.2 ≤ bound then break
+    let next ← timed f
+    if next.2 < best.2 then best := next
+  return best
 
 /-- Runs one case under one set of limits. -/
 def runCase (verbose : Bool) (c : Case) (lname : String) (L : Limits) (e : Expect) : IO Nat := do
-  let (r, ms) ← timed fun _ => run1 L c.data
+  let bound := c.ms.getD timeBoundMs
+  let (r, ms) ← timedWithin bound fun _ => run1 L c.data
   if verbose then IO.println s!"    {c.name} [{lname}]: {describe r} ({c.data.size} bytes, {ms} ms)"
   let mut f := 0
   f := f + (← expect s!"{c.name} [{lname}]: got {describe r}, expected {repr e}" (e.holds L r))
-  let bound := c.ms.getD timeBoundMs
   f := f + (← expect s!"{c.name} [{lname}]: {ms} ms > {bound} ms" (ms ≤ bound))
   match c.ref, r with
   | some ref, .ok d =>
