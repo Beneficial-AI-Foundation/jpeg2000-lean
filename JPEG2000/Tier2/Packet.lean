@@ -1,4 +1,4 @@
-import JPEG2000.Progression
+import JPEG2000.ProgressionIndex
 import JPEG2000.TagTree
 
 /-!
@@ -81,7 +81,8 @@ against `Limits.maxPrecincts` (each precinct's code-block count is checked by
 `maxPassesPerCodeBlock` per code-block and `maxCodingPasses` per tile (`decodeAllTiles`:
 over the whole image). Every loop is a `for` over a bounded range, structural recursion
 (`commaCode` with fuel 33 — `Lblock` beyond 32 cannot give a valid length field), or
-`Progression.forPackets`.
+`Progression.forPackets`. The compiled decoder runs `decodeTilePacketsIdx`, which evaluates the
+tile's precinct counts once and scans no empty tile-component (task 9.8).
 -/
 
 namespace JPEG2000.Tier2.Packet
@@ -673,6 +674,52 @@ def decodeTilePacketsWith (L : Limits) (h : Header) (data : ByteArray) (tp : Til
            sopPackets := s.sops, headerBytes := s.hdrBytes, bodyBytes := s.bodyBytes,
            dataLength := buf.size, consumed := s.body.pos,
            headerStreamConsumed := if same then 0 else s.hdr.pos, passes := s.passes }
+
+/-- `decodeTilePacketsWith` with the tile's precinct counts evaluated once (`Index`, task 9.8):
+the packet budget and the packet iteration no longer scan empty tile-components, whose number
+no limit relates to the packets. The compiled decoder runs this definition
+(`decodeTilePacketsWith_eq_idx`). -/
+def decodeTilePacketsIdx (L : Limits) (h : Header) (data : ByteArray) (tp : TileParams)
+    (hdrStream : Option ByteArray) (passesBefore : Nat := 0) : Except Error TileCodeBlocks := do
+  let (g, coding) ← Layout.ofHeader h tp.index
+  let T := Index.build g
+  let vs := volumes g coding.progression coding.poc
+  L.check loc .packets (T.work g vs)
+  let (precs, base, spans) ← initPrecincts L g
+  let (buf, parts) ← tileData data tp.tile
+  let body := Reader.ofByteArray buf .tier2
+  let same := hdrStream.isNone
+  let hdr := match hdrStream with
+    | some hs => Reader.ofByteArray hs .tier2
+    | none => body
+  let step (s : LoopState) (p : PacketId) : Except Error LoopState := do
+    let idx := ((base.getD p.comp #[]).getD p.res 0) + p.prec
+    let some st := s.precs[idx]? | throw (.malformed loc "precinct index out of range")
+    let precs := s.precs.setIfInBounds idx default
+    let (st, info, hdr, body) ←
+      decodePacket L coding.sop coding.eph s.seq p.layer st same s.hdr s.body
+    let passes := s.passes + info.newPasses
+    L.check loc .codingPasses (passesBefore + passes)
+    return { precs := precs.setIfInBounds idx st, hdr, body, seq := s.seq + 1,
+             empty := s.empty + (if info.empty then 1 else 0),
+             sops := s.sops + (if info.sop then 1 else 0),
+             hdrBytes := s.hdrBytes + info.headerBytes,
+             bodyBytes := s.bodyBytes + info.bodyBytes, passes }
+  let s ← forVolumesIdx (m := Except Error) T g #[] vs step
+    { precs, hdr, body }
+  let comps := spans.map fun si => si.map fun (start, n) =>
+    (Array.range n).map fun k => (s.precs.getD (start + k) default).out parts k
+  return { tile := tp.index, comps, packets := s.seq, emptyPackets := s.empty,
+           sopPackets := s.sops, headerBytes := s.hdrBytes, bodyBytes := s.bodyBytes,
+           dataLength := buf.size, consumed := s.body.pos,
+           headerStreamConsumed := if same then 0 else s.hdr.pos, passes := s.passes }
+
+/-- The compiled decoder evaluates every precinct count of a tile once. -/
+@[csimp] theorem decodeTilePacketsWith_eq_idx :
+    @decodeTilePacketsWith = @decodeTilePacketsIdx := by
+  funext L h data tp hdrStream passesBefore
+  unfold decodeTilePacketsWith decodeTilePacketsIdx
+  simp only [iterationWork_eq_idx, iterationWorkIdx, forPackets_eq_idx]
 
 /-- `decodeTilePacketsWith` with the headers in the tile data. Tiles with packed packet
 headers (`PPM` in the main header or `PPT` in the tile) are `unsupported` here: task 4.5

@@ -455,12 +455,27 @@ def tilePartCases : List Case :=
 /-- A `POC` segment for one component. -/
 def poc (es : List PocEntry) : ByteArray := Encode.Marker.serializePOC 1 ⟨es.toArray⟩
 
+/-- `nc` components without samples in a 1 × 1 image (`XRsiz` = 255, image and tile at column 1). -/
+def hollow (nc : Nat) : Stream :=
+  let s := plain 2 1 nc 0 .empty
+  let comps := s.siz.components.map ({ · with dx := 255 })
+  { s with siz := { s.siz with xosiz := 1, components := comps } }
+
+/-- `n` tiles of one column with `nc` components, one packet of one zero byte per component and
+resolution, and a main-header `POC`. -/
+def columns (n nc nl : Nat) (es : Array PocEntry) : ByteArray :=
+  let s := (plain n 1 nc nl .empty).tiles 1 1
+  build { s.add Code.POC (Encode.Marker.serializePOC nc ⟨es⟩) with
+    parts := (List.range n).map fun t => { isot := t, data := zeros (nc * (nl + 1)) } }
+
 /-- Class 7: progression-order-change loops. -/
 def pocCases : List Case :=
   let g := baseStream 1
   let all : PocEntry := { resStart := 0, compStart := 0, layerEnd := 1, resEnd := 3,
                           compEndRaw := 1, order := .lrcp }
   let withPoc (es : List PocEntry) := build (g.add Code.POC (poc es))
+  let wide (n : Nat) (o : Progression := .lrcp) := Encode.Marker.serializePOC 16384
+    ⟨Array.replicate n { all with resEnd := 1, compEndRaw := 0, order := o }⟩
   [ { name := "POC: resolution end = start", data := withPoc [{ all with resEnd := 0 }],
       strict := .malformed .marker "POC resolutions" },
     { name := "POC: resolution end 255", data := withPoc [{ all with resEnd := 255 }],
@@ -492,11 +507,31 @@ def pocCases : List Case :=
     { name := "POC: 4097 entries over two segments",
       data := build ((g.add Code.POC (poc (List.replicate 4096 all))).add Code.POC (poc [all])),
       strict := .limit .marker .pocEntries },
-    -- Scaled down: the work grows with entries × Csiz² (docs/adversarial.md, finding A1).
-    { name := "POC: 32 volumes over 1024 components",
-      data := build ((plain 16 16 1024 0 (zeros 1024)).add Code.POC
-        (Encode.Marker.serializePOC 1024 ⟨Array.replicate 32 { all with resEnd := 1, compEndRaw := 0 }⟩)),
-      strict := .limit .marker .components, dflt := .image 16 16 1024 },
+    -- Finding A1 (docs/adversarial.md, fixed by task 9.8): each of the next seven streams took
+    -- longer than `timeBoundMs` when the packet path scanned all components per volume or layer.
+    { name := "POC: 32 volumes over 16384 components",
+      data := build ((plain 1 1 16384 0 (zeros 16384)).add Code.POC (wide 32)),
+      strict := .limit .marker .components, dflt := .image 1 1 16384 },
+    { name := "POC: 4096 volumes over 16384 components",
+      data := build ((plain 1 1 16384 0 (zeros 16384)).add Code.POC (wide 4096)),
+      strict := .limit .marker .components, dflt := .limit .tier2 .packets },
+    { name := "POC: 4096 volumes over 16384 empty components",
+      data := build ((hollow 16384).add Code.POC (wide 4096)),
+      strict := .limit .marker .components, dflt := .unsupported .color "no samples" },
+    { name := "POC: 4096 position-driven volumes over 16384 empty components",
+      data := build ((hollow 16384).add Code.POC (wide 4096 .rpcl)),
+      strict := .limit .marker .components, dflt := .unsupported .color "no samples" },
+    { name := "POC: none, 65535 layers over 16384 empty components",
+      data := build { hollow 16384 with cod := { (hollow 16384).cod with layers := 65535 } },
+      strict := .limit .marker .components, dflt := .unsupported .color "no samples" },
+    { name := "POC: 2048 volumes sent, 2048 repeated, 2400 tiles",
+      data := columns 2400 1 1 (Array.replicate 2048 { all with resEnd := 1 } ++
+        Array.replicate 2048 { all with resStart := 1, resEnd := 2 }),
+      strict := .limit .marker .pocEntries, dflt := .image 2400 1 1 },
+    { name := "POC: 570 repeated position-driven volumes, 100 components, 250 tiles",
+      data := columns 250 100 0 (Array.replicate 570
+        { all with resEnd := 1, compEndRaw := 100, order := .rpcl }),
+      strict := .limit .marker .components, dflt := .image 250 1 100 },
     { name := "POC: never reaches the last resolution", data := withPoc [{ all with resEnd := 2 }],
       strict := .image 16 16 1 } ]
 
