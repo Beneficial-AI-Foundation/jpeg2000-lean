@@ -1087,3 +1087,48 @@ eight-threaded Lean time):
 
 issue19517-8 at reduction 1 with 2 and 4 threads: Lean 2207.52 and 1501.52 ms (peak 1741856 and
 1748000 KiB), OpenJPEG 2396.80 and 1835.70 ms (921248 and 921760 KiB).
+
+## 2026-12-23 — sliding Tier-1 and tile windows (task 8.3d)
+
+One window of at most 16 records per tile-component crosses bands and resolutions, small records share
+a task, and the calling thread runs the first component. Whole processes, medians of 5, base commit
+f1cd52a, `scripts/bench-decode.py compare --runs 5 --lean-threads 8 --threads 8` (load average 2 to 3
+from another session, so the ratios carry some noise):
+
+| file | Lean 8 threads ms | OpenJPEG 1 thread ms | ratio | OpenJPEG 8 threads ms | ratio |
+|---|---|---|---|---|---|
+| p0_07.j2k | 245.77 | 849.19 | 0.29 | 442.66 | 0.56 |
+| p0_08.j2k | 151.09 | 407.64 | 0.37 | 93.72 | 1.61 |
+| p1_03.j2k | 95.06 | 141.21 | 0.67 | 50.60 | 1.88 |
+| zoo1.jp2 | 548.55 | 641.62 | 0.85 | 281.33 | 1.95 |
+| Bretagne2.j2k | 232.08 | 695.79 | 0.33 | 244.76 | 0.95 |
+| kodak_2layers_lrcp.j2c | 212.65 | 346.83 | 0.61 | 122.18 | 1.74 |
+| 123.j2c | 100.57 | 274.22 | 0.37 | 66.50 | 1.51 |
+| movie_00000.j2k | 37.30 | 73.86 | 0.50 | 51.00 | 0.73 |
+| _00042.j2k | 57.62 | 73.26 | 0.79 | 58.06 | 0.99 |
+| test_lossless.j2k | 35.61 | 92.53 | 0.38 | 24.78 | 1.44 |
+| pacs.ge.j2k | 11.13 | 22.42 | 0.50 | 7.90 | 1.41 |
+| buxI.j2k | 10.25 | 21.02 | 0.49 | 8.10 | 1.27 |
+| issue208.jp2 | 27.74 | 33.59 | 0.83 | 53.04 | 0.52 |
+| issue559-eci-090-CIELab.jp2 | 8.83 | 24.00 | 0.37 | 20.51 | 0.43 |
+| cthead1.j2k | 3.93 | 4.45 | 0.88 | 3.16 | 1.24 |
+| issue19517-8.jpx | 1357.85 | 3248.72 | 0.42 | 1781.17 | 0.76 |
+
+All 16 files are below single-threaded OpenJPEG (cthead1 was 1.61); 7 of 16 are below OpenJPEG with 8
+threads.
+
+One CPU: a full run pinned to CPU 3 read 2.15 on p1_03 and 2.14 on zoo1, above the 2.0 target, but
+OpenJPEG's own time on p1_03 was 27 % above the quiet-machine run, so that CPU was contended. The old
+(7ca0191) and new binaries and OpenJPEG alternated on CPU 5 (8 rounds; cthead1 40, issue208 30), median CPU time:
+
+| file | base ms | new ms | new/base | new/OpenJPEG |
+|---|---|---|---|---|
+| p1_03 | 255.9 | 249.8 | 0.976 | 1.89 |
+| zoo1 | 1197.5 | 1212.8 | 1.013 | 1.89 |
+| p0_07 | 1397.3 | 1424.1 | 1.019 | 1.63 |
+| kodak_2layers_lrcp | 566.4 | 567.5 | 1.002 | 1.65 |
+| issue208 | 68.7 | 69.4 | 1.010 | 1.78 |
+| cthead1 | 7.0 | 7.1 | 1.019 | 1.63 |
+
+The other 10 files were at most 1.65 in the contended run. Task 8.4 repeats the full one-CPU table on a
+quiet machine.
