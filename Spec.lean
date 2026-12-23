@@ -60,6 +60,7 @@ import Spec.C9
 import Spec.CodestreamDispatch
 import Spec.WideAssembly
 import Spec.WideHeaderBounds
+import Spec.RoiMaxShift
 import Spec.RoundTrip.Tier1
 import Spec.RoundTrip.Tier2Bits
 import Spec.RoundTrip.Tier2
@@ -110,6 +111,7 @@ import Spec.WideOutput
 import Spec.NativeOutput
 import Spec.NativeSample
 import Spec.WideQuant
+import Spec.WideQuantBound
 import Spec.WideReversible
 import Spec.WideICT
 import Spec.WideDWT97

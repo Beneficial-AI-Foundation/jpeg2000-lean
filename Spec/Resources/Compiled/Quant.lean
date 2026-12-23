@@ -160,12 +160,18 @@ def dequantMeter (dst : Plane) (tc : Rect) (nl r : Nat) (b : Band) (cb : Rect) (
   let px := ox + (cb.x0 - band.x0)
   let py := oy + (cb.y0 - band.y0)
   let s := q.roiShift
+  let mb := q.Mb
   if q.reversible then
-    return quantRowsMeter (revCoeff s) o (lastPlane o) (missedPlane o) px py o.plane.height 0 dst true
+    if s = 0 then
+      return quantRowsMeter revPlain o (lastPlane o) (missedPlane o) px py o.plane.height 0 dst true
+    return quantRowsMeter (revCoeff mb s) o (lastPlane o) (missedPlane o) px py o.plane.height 0 dst true
   else
     let k := irrevConsts q F
-    return quantRowsMeter (irrevCoeff k s) o (lastPlane o) (missedPlane o) px py o.plane.height 0 dst
-      true
+    if s = 0 then
+      return quantRowsMeter (irrevPlain k) o (lastPlane o) (missedPlane o) px py o.plane.height 0
+        dst true
+    return quantRowsMeter (irrevCoeff k mb s) o (lastPlane o) (missedPlane o) px py o.plane.height 0
+      dst true
 
 /-- **The compiled dequantiser** has the outcome of `dequantBlock`, errors included, and a
 successful call on a `w × h` code-block makes exactly `h · (w + 1)` row and cell visits. The
@@ -192,8 +198,14 @@ theorem dequant_work (dst : Plane) (tc : Rect) (nl r : Nat) (b : Band) (cb : Rec
   · rw [ite_eq_left h4, ite_eq_left h4]; rfl
   rw [ite_eq_right h4, ite_eq_right h4]
   by_cases h5 : q.reversible = true
-  · rw [ite_eq_left h5, ite_eq_left h5]; rfl
-  · rw [ite_eq_right h5, ite_eq_right h5]; rfl
+  · rw [ite_eq_left h5, ite_eq_left h5]
+    by_cases h6 : q.roiShift = 0
+    · rw [ite_eq_left h6, ite_eq_left h6]; rfl
+    · rw [ite_eq_right h6, ite_eq_right h6]; rfl
+  · rw [ite_eq_right h5, ite_eq_right h5]
+    by_cases h6 : q.roiShift = 0
+    · rw [ite_eq_left h6, ite_eq_left h6]; rfl
+    · rw [ite_eq_right h6, ite_eq_right h6]; rfl
 
 /-! ## Zero fill -/
 

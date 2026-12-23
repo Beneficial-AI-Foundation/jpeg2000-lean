@@ -148,7 +148,7 @@ private theorem grid_at_block {p : CompParams} {depth : Nat} {rs : SpecPrecs}
       · cases he'
     · cases he'
   change (match es.find? test with
-    | some e => Spec.Quant.dequantRev e.q.roiShift (e.coeff u v)
+    | some e => Spec.Quant.dequantRev e.q.Mb e.q.roiShift (e.coeff u v)
     | none => 0) = _
   cases hf : es.find? test with
   | none =>
@@ -164,7 +164,7 @@ private theorem grid_at_block {p : CompParams} {depth : Nat} {rs : SpecPrecs}
   | some e =>
     have he := unique e (List.mem_of_find?_eq_some hf) (List.find?_some hf)
     rw [he]
-    change Spec.Quant.dequantRev p.roiShift (cs.getD _ {}) = _
+    change Spec.Quant.dequantRev (Tier2.Packet.bandMb p r b) p.roiShift (cs.getD _ {}) = _
     rw [← hdeq]
     simp only [target, ← Int.ofNat_sub (show cb.geom.rect.y0 ≤ v from hxy.2.2.1),
       ← Int.ofNat_sub hxy.1, Int.toNat_natCast, Spec.Quant.dequantBlockRev,

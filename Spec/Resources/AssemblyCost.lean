@@ -218,8 +218,8 @@ def compactPlacement (dst : Plane) (tc : Rect) (nl r : Nat) (b : Band)
       (.error (.malformed JPEG2000.Quant.loc "dequantisation: code-block outside its band"),0)
     else
       let (ox,oy) := JPEG2000.Quant.bandOrigin tc nl r b
-      let f := if q.reversible then JPEG2000.Quant.revCoeff q.roiShift else
-        JPEG2000.Quant.irrevCoeff (JPEG2000.Quant.irrevConsts q F) q.roiShift
+      let f := if q.reversible then JPEG2000.Quant.revCoeff q.Mb q.roiShift else
+        JPEG2000.Quant.irrevCoeff (JPEG2000.Quant.irrevConsts q F) q.Mb q.roiShift
       let v := rows f o (ox + (cb.x0-band.x0)) (oy + (cb.y0-band.y0)) o.plane.height 0 dst true
       (.ok v.1, (if r = 0 then 0 else bandLevel nl r) + v.2)
 

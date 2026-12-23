@@ -25,7 +25,7 @@ crash or limit escape, but two kinds of input that decode much too slowly
 * *Interpretation*: what T.800 requires. **The text of T.800 was not available** for this
   triage. Clause numbers come from this repository's module docs where they cite them, and
   otherwise from memory (marked "from memory"). Check them against the standard before
-  reporting anything upstream.
+  reporting anything upstream. Task 9.18 has since checked group A against the text.
 * `Spec.Decode.decode` agreeing with the fast decoder is evidence that our code implements our
   reading. It is not independent evidence that the reading is right. It also shares the fast
   header parser, so it says nothing about group D.
@@ -76,10 +76,21 @@ Example: seed 700 case 155, `p0_15.j2k`, `setbyte@411=255`. All cases are mutant
   `2m + 2^L`, where `L` is the lowest decoded bit-plane. A background coefficient with
   `m ≥ 2^(s−1)` is therefore taken for ROI and shifted down to almost nothing.
 * **Evidence of cause**: with OpenJPEG's threshold changed to `2^(s+1)`, which is equivalent to
-  `m ≥ 2^s`, its output equals ours on all 45 cases.
+  `m ≥ 2^s`, its output equals ours on all 45 cases (before the correction of task 9.18 below).
 * **Reading of T.800** (H.1 and H.2): the block has `Mb + s` bit-planes, and a coefficient is
-  background when its first `Mb` bits are all zero, that is when `m < 2^s`. The encoder must
-  choose `s ≥ max Mb`, so background magnitudes up to `2^s − 1` are legal.
+  background when its first `Mb` bits are all zero, that is when `m < 2^s`. An encoder that
+  follows H.2.2 chooses `s ≥ max Mb`, so background magnitudes up to `2^Mb − 1` are legal.
+* **Checked against the text** (task 9.18, T.800 06/2019, H.1 steps 2 to 4): the threshold is as
+  stated above, so OpenJPEG deviates. The text also showed an error of ours. Step 4 discards the
+  first `s` bits of a background coefficient, so its planes from `Mb` to `s − 1` are dropped; we
+  kept them. In a conforming stream they are zero. `roiUnshift` is corrected, and proved equal to a
+  transcription of H.1 (`Spec.RoiMaxShift.roiUnshift_eq_H1`).
+* **Other decoders** (source read): JasPer (`jpc_undo_roi`, `jpc_dec.c`) uses the threshold
+  `m ≥ 2^s` and masks a background magnitude to its band's bit-planes, as we do now. OpenJPEG 2.5.3
+  has no mask, and sets every coefficient of the component to 0 when `s ≥ 31`.
+* **After the correction**: seeds 700 and 1004 give the same counts as before (18 A, 2 B, 1 D and
+  the 2 cases of group C). Our samples changed in 20 of the 8000 cases, all mutants of `p0_03`,
+  `p0_06` and `p0_15`. All 86 corpus files decode to the same bytes.
 
 The mutations mostly corrupt codeword data and so produce larger background coefficients, but the
 deviation does not need corruption. This 93-byte stream was made with our encoder and a header
@@ -168,7 +179,7 @@ our output unchanged. OpenJPEG then decodes `p0_06` differently and rejects the 
 
 Both decode correctly, stay within `Limits` and take time linear in the image, but far too much of
 it. The first is fixed (task 9.16: 1.7 CPU s for the 334-byte stream, A6 in `docs/adversarial.md`); the
-second too, except for very large region-of-interest shifts (task 9.17: 0.34 s, A7). The times below are from before the fixes. With `Limits.strict` the first costs at most about 0.03 s and the second about
+second too (tasks 9.17 and 9.18: 0.34 s, A7). The times below are from before the fixes. With `Limits.strict` the first costs at most about 0.03 s and the second about
 2.5 s (calculated from the costs per unit below). Times are from a shared 8-core arm64 machine.
 
 **Many small tiles.** Tiles with one sample per component cost about 13 µs of wall time and
@@ -264,4 +275,5 @@ this exercises the parallel paths only lightly.
 1. Reduce the cost of a small tile-component (first slow input above).
 2. Give the wide 9/7 and ICT path a fixed-width kernel (second slow input above).
 3. Decide whether strict mode should reject codestreams with missing tiles (group B).
-4. After checking the clauses against the text of T.800, report groups A and D to OpenJPEG.
+4. Report group A to OpenJPEG (checked against the text of T.800 by task 9.18), and group D after the
+   same check.

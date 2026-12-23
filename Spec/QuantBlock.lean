@@ -44,8 +44,8 @@ theorem dequantBlock_ok (dst : Plane) (rect : Rect) (nl r : Nat) (b : Band) (cb 
     (hx1 : cb.x1 ≤ (bandRect rect (bandLevel nl r) b).x1)
     (hy1 : cb.y1 ≤ (bandRect rect (bandLevel nl r) b).y1) :
     Quant.dequantBlock dst rect nl r b cb q F o =
-      .ok (blockRows (if q.reversible then revCoeff q.roiShift
-          else irrevCoeff (irrevConsts q F) q.roiShift) o
+      .ok (blockRows (if q.reversible then revCoeff q.Mb q.roiShift
+          else irrevCoeff (irrevConsts q F) q.Mb q.roiShift) o
         ((bandOrigin rect nl r b).1 + (cb.x0 - (bandRect rect (bandLevel nl r) b).x0))
         ((bandOrigin rect nl r b).2 + (cb.y0 - (bandRect rect (bandLevel nl r) b).y0))
         o.plane.height 0 dst true) := by
@@ -143,11 +143,11 @@ theorem step_rel (F : Nat) (rev : Bool) (pl : Plane) (rect : Rect) (nl n : Nat) 
     (hy1 : cb.geom.rect.y1 ≤ (bandRect rect (bandLevel nl r) b).y1)
     (hnx : cb.geom.rect.x0 < cb.geom.rect.x1) (hny : cb.geom.rect.y0 < cb.geom.rect.y1) :
     LoopRel F rev
-      (blockRows (if q.reversible then revCoeff q.roiShift else irrevCoeff (irrevConsts q F) q.roiShift) o
+      (blockRows (if q.reversible then revCoeff q.Mb q.roiShift else irrevCoeff (irrevConsts q F) q.Mb q.roiShift) o
         ((bandOrigin rect nl r b).1 + (cb.geom.rect.x0 - (bandRect rect (bandLevel nl r) b).x0))
         ((bandOrigin rect nl r b).2 + (cb.geom.rect.y0 - (bandRect rect (bandLevel nl r) b).y0))
         o.plane.height 0 pl true).1 rect nl
-      (if (!(blockRows (if q.reversible then revCoeff q.roiShift else irrevCoeff (irrevConsts q F) q.roiShift) o
+      (if (!(blockRows (if q.reversible then revCoeff q.Mb q.roiShift else irrevCoeff (irrevConsts q F) q.Mb q.roiShift) o
         ((bandOrigin rect nl r b).1 + (cb.geom.rect.x0 - (bandRect rect (bandLevel nl r) b).x0))
         ((bandOrigin rect nl r b).2 + (cb.geom.rect.y0 - (bandRect rect (bandLevel nl r) b).y0))
         o.plane.height 0 pl true).2) = true then n + 1 else n)
@@ -156,9 +156,9 @@ theorem step_rel (F : Nat) (rev : Bool) (pl : Plane) (rect : Rect) (nl n : Nat) 
   have ow := hag.1
   have oh := hag.2.1
   obtain ⟨w1, w2, w3, w4⟩ := write_hit rect nl r b cb.geom.rect o
-    (if q.reversible then revCoeff q.roiShift else irrevCoeff (irrevConsts q F) q.roiShift) pl true
+    (if q.reversible then revCoeff q.Mb q.roiShift else irrevCoeff (irrevConsts q F) q.Mb q.roiShift) pl true
     hw hh hr hb ow oh hx0 hy0 hx1 hy1 hnx hny
-  generalize blockRows (if q.reversible then revCoeff q.roiShift else irrevCoeff (irrevConsts q F) q.roiShift) o
+  generalize blockRows (if q.reversible then revCoeff q.Mb q.roiShift else irrevCoeff (irrevConsts q F) q.Mb q.roiShift) o
         ((bandOrigin rect nl r b).1 + (cb.geom.rect.x0 - (bandRect rect (bandLevel nl r) b).x0))
         ((bandOrigin rect nl r b).2 + (cb.geom.rect.y0 - (bandRect rect (bandLevel nl r) b).y0))
         o.plane.height 0 pl true = res at w1 w2 w3 w4
@@ -195,7 +195,7 @@ theorem step_rel (F : Nat) (rev : Bool) (pl : Plane) (rect : Rect) (nl n : Nat) 
       obtain ⟨bv, bl⟩ := bval_agree cb o cs hag _ _ (by rw [← ow]; exact hx) (by rw [← oh]; exact hy)
       have hf := hall _ _ hx hy
       rw [if_t hq, bl] at hf ⊢
-      obtain ⟨e1, e2⟩ := Quant.revCoeff_eq q.roiShift _ _ bv
+      obtain ⟨e1, e2⟩ := Quant.revCoeff_eq q.Mb q.roiShift _ _ bv
       have := e2.mp hf
       rw [e1, Quant.sat32_toInt _ this.1 this.2]
     · rw [if_f hm, if_f hm]
@@ -218,12 +218,12 @@ theorem step_rel (F : Nat) (rev : Bool) (pl : Plane) (rect : Rect) (nl n : Nat) 
       have hf := hall _ _ hx hy
       have hq' : ¬ q.reversible = true := by rw [hq]; decide
       rw [if_f hq', bl] at hf ⊢
-      obtain ⟨e1, e2⟩ := Quant.irrevCoeff_bound q F q.roiShift _ _ bv hmu hf
+      obtain ⟨e1, e2⟩ := Quant.irrevCoeff_bound q F q.Mb q.roiShift _ _ bv hmu hf
       unfold Spec.Quant.dequantIrrevScaled at e1 e2
-      generalize (((irrevCoeff (irrevConsts q F) q.roiShift (bval o (u - ↑cb.geom.rect.x0).toNat
+      generalize (((irrevCoeff (irrevConsts q F) q.Mb q.roiShift (bval o (u - ↑cb.geom.rect.x0).toNat
         (v - ↑cb.geom.rect.y0).toNat) (cs.getD ((v - ↑cb.geom.rect.y0).toNat * cb.geom.rect.width +
           (u - ↑cb.geom.rect.x0).toNat) {}).lsbPlane).1.toInt : Int) : Rat) = a at e1 e2 ⊢
-      generalize Spec.Quant.dequantIrrev q.roiShift q.delta (cs.getD ((v - ↑cb.geom.rect.y0).toNat *
+      generalize Spec.Quant.dequantIrrev q.Mb q.roiShift q.delta (cs.getD ((v - ↑cb.geom.rect.y0).toNat *
         cb.geom.rect.width + (u - ↑cb.geom.rect.x0).toNat) {}) = d at e1 e2 ⊢
       generalize ((2 ^ F : Nat) : Rat) = P at e1 e2 ⊢
       apply Spec.DWT97.abs_le_iff.mpr

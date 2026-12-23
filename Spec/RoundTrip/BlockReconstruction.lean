@@ -53,7 +53,7 @@ block. The skipped zero-pass case also gives the source array explicitly. -/
 def ReconstructsBlock (params : Header.CompParams) (r : Nat) (b : Band)
     (sb : BlockSt) (src : Array Int) : Prop :=
   ∃ cs, Spec.Decode.decodeBlockSt params r b sb = .ok cs ∧ cs.map Coeff.value = src ∧
-    (∀ c ∈ cs, c.lsbPlane = 0) ∧ Spec.Quant.dequantBlockRev params.roiShift cs = src ∧
+    (∀ c ∈ cs, c.lsbPlane = 0) ∧ Spec.Quant.dequantBlockRev (bandMb params r b) params.roiShift cs = src ∧
     (sb.passes = 0 → src = Array.replicate (sb.geom.rect.width * sb.geom.rect.height) 0)
 
 private theorem reconstruct_packetBlock {params : Header.CompParams}
@@ -100,7 +100,7 @@ private theorem reconstruct_packetBlock {params : Header.CompParams}
       · rw [← hcs, decodeState_plain cb rfl o.bytes o.numPasses
           (by simp [cb, CodeBlock.ofData, Segment.single, h0]), hk]
         exact fullPasses_plane b o.bytes hn (by omega)
-    have hdeq : Spec.Quant.dequantBlockRev params.roiShift cs = src := by
+    have hdeq : Spec.Quant.dequantBlockRev (bandMb params r b) params.roiShift cs = src := by
       rw [← hvalues, hroi]
       apply Array.map_congr_left
       intro c hc

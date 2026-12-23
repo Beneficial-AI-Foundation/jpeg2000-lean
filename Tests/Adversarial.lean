@@ -399,6 +399,21 @@ def tagTreeCases : List Case :=
       data := oneBlock (packet (start ++ [false, false] ++ Encode.Tier2.natBits 3 3) (ba [1, 2])),
       strict := .truncated .tier2 "packet body" } ]
 
+/-- An `n × n` image of three components with ICT and `nl` levels of 9/7, seven guard bits and `ε = 8`
+(`Mb = 14`), `RGN` shift 255 in each component. One block of component 0 is coded, with one pass and
+`zbp` zero bit-planes: its first bit is in plane `268 − zbp`. -/
+def roiPlane (n nl zbp : Nat) : ByteArray :=
+  let blk := packet ([true, true] ++ rep zbp false ++ [true] ++ Encode.Tier2.passBits 1 ++
+    rep (Encode.Tier2.lblockInc 1 6) true ++ [false] ++
+    Encode.Tier2.natBits 6 (3 + Encode.Tier2.lblockInc 1 6)) (zeros 6)
+  let s := plain n n 3 nl (blk ++ zeros (3 * nl + 2))
+  build { s with
+    cod := { s.cod with mct := true, style := { s.cod.style with transform := .irreversible97 } }
+    qcd := { guardBits := 7,
+             quant := .expounded (Array.replicate (3 * nl + 1) { exponent := 8, mantissa := 0 }) }
+    extra := (List.range 3).map fun c =>
+      (Code.RGN, Encode.Marker.serializeRGN 3 { component := c.toUInt16, shift := 255 }) }
+
 /-- Class 5: excess coding passes and tier-1 work. Passes beyond `3K − 2` code nothing and are
 dropped (ledger decision 5.8, as OpenJPEG), so an excess is bounded, not rejected; more than 109
 passes are read as two codeword segments (decision 4.9). -/
@@ -447,7 +462,13 @@ def passCases : List Case :=
         let s := plain 4096 2048 1 6 (blk 1 0 (zeros 6) ++ zeros 6)
         build { s.style ({ · with transform := .irreversible97 }) with
           qcd := { guardBits := 7, quant := .expounded (Array.replicate 19 { exponent := 8, mantissa := 0 }) } },
-      strict := .limit .marker .imageArea, dflt := .image 4096 2048 1 } ]
+      strict := .limit .marker .imageArea, dflt := .image 4096 2048 1 },
+    -- Task 9.18 (docs/adversarial.md, A7): `RGN` shift 255 and a first bit in plane 250, far above
+    -- `Mb = 14`. H.1 discards that bit. When it was kept, the 2048 x 2048 x 3 image went through
+    -- big-integer lifting, ICT and rounding for more than 30 s.
+    { name := "passes: background bit in plane 250 under RGN shift 255, 2048x2048x3",
+      data := roiPlane 2048 6 18, ms := some 6000,
+      strict := .limit .marker .imageArea, dflt := .image 2048 2048 3 } ]
 
 /-- Class 6: truncated tile-parts and `Psot`/`TNsot` lies. -/
 def tilePartCases : List Case :=
