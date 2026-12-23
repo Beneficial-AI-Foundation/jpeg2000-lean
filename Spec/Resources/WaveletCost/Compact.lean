@@ -12,6 +12,10 @@ structural visits. The price of copying a non-unique buffer can be applied separ
 every write. The production 9/7 loops (`DWT97.levelLines`) load each row or column of a
 level straight from the plane into an unboxed line, which is allocated per line and freed
 before the next; they are metered separately (`compactRun97`).
+
+The 5/3 meter follows `DWT53.idwt53Fast`, the reference form. Compiled code runs the equal
+function `DWT53.idwt53Word` (`idwt53Fast_eq_word`), whose own visits are not metered here;
+its line buffer has `scratchCells` entries of 8 bytes, twice the packed bytes.
 -/
 
 namespace JPEG2000.Spec.Resources.WaveletCost

@@ -288,6 +288,7 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.DWT53.narrow_exact
 #print axioms JPEG2000.DWT53.Buf.get_set
 #print axioms JPEG2000.DWT53.liftPass_step
+#print axioms JPEG2000.DWT53.idwt53Fast_eq_word
 #print axioms JPEG2000.DWT53.liftPass_ok
 #print axioms JPEG2000.DWT53.liftPass_spec
 #print axioms JPEG2000.DWT53.unupdate_sym

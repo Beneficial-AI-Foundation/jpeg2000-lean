@@ -19,6 +19,8 @@ Plan.md §4 (C6), §5.2 "DWT", §8; T.800 Annex F.3/F.4, B.5/B.15.
    must give the image back (fast path); (b) random Mallat planes: `idwt53Fast` = the spec
    slow path `idwt53Spec`; (c) values near `±2^31` force the fast path to refuse, and `idwt53`
    then equals `idwt53Spec`.
+6. The compiled word loops (`idwt53Word`, swapped in for `idwt53Fast`) = the reference loops
+   (`levels`), planes and refusals, for every width and height 1–19 around the batch width.
 -/
 
 namespace JPEG2000.Tests.DWT53
@@ -360,6 +362,38 @@ private def batchChecks : IO Nat := do
   failures := failures + (← expect "vertical overflow in last partial batch and exact retry" ok)
   return failures
 
+/-- The reference loops (`levels`), which compiled `idwt53Fast` no longer runs. -/
+def reference (p : Plane) (tc : Rect) (nl : Nat) : Option Plane :=
+  let N := p.width * p.height
+  let T := max p.width (batch * p.height)
+  if h : N = p.width * (N / p.width) ∧ tc.x1 - tc.x0 ≤ p.width ∧ tc.y1 - tc.y0 ≤ N / p.width ∧
+      batch * (tc.y1 - tc.y0) ≤ T ∧ tc.x1 - tc.x0 ≤ T then
+    let (q, ok) := levels tc p.width h.1 h.2.1 h.2.2.1 h.2.2.2.1 h.2.2.2.2 nl ⟨p, rfl⟩
+      ⟨Plane.zero T 1, Nat.mul_one T⟩ true
+    if ok then some q.1 else none
+  else none
+
+/-- Word loops against reference loops: every size 1–19 × 1–19, all start parities, 0–3 levels;
+half of the planes hold extreme values, so both outcomes of the flag occur. -/
+def wordChecks : IO Nat := do
+  let mut s : UInt64 := 0x8262
+  let mut bad := 0
+  let mut refused := 0
+  let mut kept := 0
+  for w in [1:20] do
+    for h in [1:20] do
+      for v in [0:8] do
+        let (x0, y0, nl) := (v % 2, v / 2 % 2, (w + h + v) % 4)
+        let (p, s') := randPlane s w h (if v < 4 then 12 else 29) (v ≥ 4 && (w + v) % 2 == 0)
+        s := s'
+        let tc : Rect := ⟨x0, y0, x0 + w, y0 + h⟩
+        match idwt53Word p tc nl, reference p tc nl with
+        | some a, some b => kept := kept + 1; if !planeEq a b then bad := bad + 1
+        | none, none => refused := refused + 1
+        | _, _ => bad := bad + 1
+  expect s!"word loops = reference loops ({bad} differ, {kept} kept, {refused} refused)"
+    (bad == 0 && kept > 500 && refused > 100)
+
 /-- Reads a case count from the environment, with a default. -/
 def envNat (name : String) (dflt : Nat) : IO Nat := do
   match (← IO.getEnv name) with
@@ -374,6 +408,7 @@ def run : IO Nat := do
   f := f + (← handChecks)
   f := f + (← random1d n1)
   f := f + (← batchChecks)
+  f := f + (← wordChecks)
   f := f + (← layoutChecks 300)
   f := f + (← random2d n2)
   return f
