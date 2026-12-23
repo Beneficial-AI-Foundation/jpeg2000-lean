@@ -7,6 +7,9 @@ import JPEG2000.IrreversibleDispatch
 The effective tile-component coding determines the wavelet and the precision required
 for lifting. Keep the irreversible component's scale until the optional colour transform.
 
+The compiled colour step takes the first three planes out of the component array first
+(`sourcesFast`, task 8.2m); `sources_eq_fast` proves it equal to `sources`.
+
 The compiled decoder reconstructs the components of a tile with bounded pure tasks
 (`tilePar`, Plan.md §6 item 6, task 8.3b); `tile_eq_par` proves it equal to `tile`.
 -/
@@ -48,6 +51,57 @@ def sources (L : Limits) (mct : Bool) (ps : Array Spatial) : Except Error (Array
       pure (r.source,g.source,b.source)
     | _, _, _ => throw (.malformed (.at .mct) "inconsistent colour transform components")
   return (((ps.map Spatial.source).setIfInBounds 0 rgb.1).setIfInBounds 1 rgb.2.1).setIfInBounds 2 rgb.2.2
+
+/-! ### Component planes handed over to the colour step (task 8.2m)
+
+`sources` reads the first three components while the array `ps` still holds them, so the
+in-place inverse RCT (`MCT.map3Cells`) first copies all three planes with the originals alive.
+`sourcesFast` overwrites those three entries before the colour step. In a serial decode the
+planes are then uniquely held and transformed in place. Planes that come out of a `Task` are
+marked shared between threads and are still copied, but no longer kept alive by `ps`: once the
+task object is gone, each original is freed as soon as its copy exists. -/
+
+/-- `ReversibleDispatch.colour` followed by the replacement of the first three entries of `rest`.
+It stays out of line so that `rest` exists, and the tile's component array is released, before
+the colour step starts. -/
+@[noinline] def colourInto (L : Limits) (rest : Array Source) (y cb cr : Source) :
+    Except Error (Array Source) := do
+  let rgb ← ReversibleDispatch.colour L y cb cr
+  return ((rest.setIfInBounds 0 rgb.1).setIfInBounds 1 rgb.2.1).setIfInBounds 2 rgb.2.2
+
+/-- `sources` that empties the first three array entries before the reversible colour step. -/
+def sourcesFast (L : Limits) (mct : Bool) (ps : Array Spatial) : Except Error (Array Source) :=
+  if mct then
+    match ps[0]?, ps[1]?, ps[2]? with
+    | some (Spatial.rev y), some (Spatial.rev cb), some (Spatial.rev cr) =>
+      let hole := Spatial.rev (.exact 0 0 fun _ => 0)
+      colourInto L ((((ps.setIfInBounds 0 hole).setIfInBounds 1 hole).setIfInBounds 2 hole).map
+        Spatial.source) y cb cr
+    | _, _, _ => sources L mct ps
+  else return ps.map Spatial.source
+
+/-- Entries overwritten after the map may be overwritten before it as well. -/
+private theorem refill (ps : Array Spatial) (hole : Spatial) (r g b : Source) :
+    ((((((ps.setIfInBounds 0 hole).setIfInBounds 1 hole).setIfInBounds 2 hole).map
+      Spatial.source).setIfInBounds 0 r).setIfInBounds 1 g).setIfInBounds 2 b =
+    (((ps.map Spatial.source).setIfInBounds 0 r).setIfInBounds 1 g).setIfInBounds 2 b := by
+  rcases ps with ⟨_ | ⟨_, _ | ⟨_, _ | ⟨_, _⟩⟩⟩⟩ <;> simp
+
+/-- The compiled decoder runs `sourcesFast`; every proof about `sources` is unchanged. -/
+@[csimp] theorem sources_eq_fast : @sources = @sourcesFast := by
+  funext L mct ps
+  unfold sourcesFast
+  cases mct with
+  | false => simp [sources]
+  | true =>
+    simp only [↓reduceIte]
+    split
+    · rename_i y cb cr h0 h1 h2
+      simp only [sources, Bool.not_true, Bool.false_eq_true, ↓reduceIte, h0, h1, h2, colourInto]
+      cases ReversibleDispatch.colour L y cb cr with
+      | error => rfl
+      | ok rgb => exact congrArg Except.ok (refill ..).symm
+    · rfl
 
 /-- Check the combined tile work before allocating the first spatial component. -/
 def tile (L : Limits) (h : Header) (data : ByteArray) (g : Progression.Layout) (coding : Coding)
