@@ -20,6 +20,7 @@ import Spec.LenientLocal
 import Spec.LenientWork
 import Spec.LenientImage
 import Spec.LenientHeader
+import Spec.LenientResolutions
 import Spec.LenientTileWork
 import Spec.LenientReads
 import Spec.LenientStages

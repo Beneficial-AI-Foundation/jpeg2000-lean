@@ -43,7 +43,8 @@ OpenJPEG does, so lenient mode does not report one.) `blockError` evaluates thes
 failing blocks. So each tile is reconstructed once, as in strict mode.
 
 **Resources.** Header, packet, tile and output limits are checked by the strict code on the data
-that is kept. Skipped tile-parts count towards `maxTileParts`. The packet loop stops at its
+that is kept. Skipped tile-parts count towards `maxTileParts`. A tile that is left out falls back to
+the main header's coding, so the resolutions are counted again after that (`checkMerged`). The packet loop stops at its
 first error. The only additional storage is the report (at most `maxRegions` entries, with a
 count of all of them) and, for a truncated `jp2c` box, one copy of the input while the boxes are
 read.
@@ -371,7 +372,16 @@ def mergeTiles (ppm : Bool) (f : Tile → Except Error TileParams) :
     attempt (.tile t.index) (f t) (fun tp => mergeTiles ppm f ts (acc.push tp)) fun e =>
       if ppm then throw e else mergeTiles ppm f ts acc
 
-/-- `Header.parse` with recovery in the container and the tile-parts. -/
+/-- The bound of `checkResolutions` for the tiles that were merged, `tps` out of `present` (task
+9.22). A tile that `mergeTiles` left out uses the main header's coding, which may have more
+resolutions than its own headers declared. If no tile was left out, the first check has already
+counted these tiles. -/
+def checkMerged (L : Limits) (s : SIZ) (defaults : Coding) (present : Nat) (tps : Array TileParams) :
+    Except Error Unit :=
+  if tps.size = present then .ok () else checkResolutions L s defaults (tps.map (·.tile))
+
+/-- `Header.parse` with recovery in the container and the tile-parts. The resolutions are counted
+before the merge, which bounds its work, and again after it if it left out a tile. -/
 def parseHeader (L : Limits) (data : ByteArray) : LM Header := do
   let c ← locate L data
   let r ← rangeReader data { offset := c.codestream.start, length := c.codestream.len }
@@ -383,6 +393,7 @@ def parseHeader (L : Limits) (data : ByteArray) : LM Header := do
   checkResolutions L mh.siz defaults tiles
   let mainOv ← mkOverrides mh.endPos mh.siz.csiz mh.coc mh.qcc mh.rgn
   let tps ← mergeTiles (!ppm.segments.isEmpty) (tileParams mh mainOv defaults) tiles.toList #[]
+  checkMerged L mh.siz defaults tiles.size tps
   let _ ← checkWork L mh.siz defaults tps
   return { siz := mh.siz, numTilesX := numTilesX mh.siz, numTilesY := numTilesY mh.siz,
            defaults, tiles := tps, tlm, ppm, main := mh, codestream := c.codestream,

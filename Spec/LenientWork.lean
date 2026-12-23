@@ -71,6 +71,7 @@ theorem parseHeader_within {L : Limits} {data : ByteArray} {r r' : Report} {h : 
   obtain ⟨_, _, _, ok⟩ := run_ok ok
   obtain ⟨_, _, _, ok⟩ := run_ok ok
   obtain ⟨_, _, _, ok⟩ := run_ok ok
+  obtain ⟨_, _, _, ok⟩ := run_ok ok
   obtain ⟨tot, _, hw, ok⟩ := run_ok ok
   cases ok
   have work := lift_ok hw
