@@ -139,20 +139,25 @@ private theorem rows_spec (L : Limits) (m : Mapping) (cs : Array Color.Channel)
       omega
 
 /-- Apply the production mapping with its original checks, one source lookup
-per visited row, conditional column construction and compact raster writes. -/
+per visited row, conditional column construction and compact raster writes. The
+total palette area costs one source visit and one component lookup per source and
+is checked before formats, columns or rasters exist. -/
 def measuredMapping (L : Limits) (m : Mapping) (cs : Array Color.Channel) :
     Except Error (Array Color.Channel) × Nat :=
   match L.check (.at .color) .components m.sources.size with
   | .error e => (.error e,1)
   | .ok _ =>
-    let fmts := m.formats (cs.map (·.format))
-    let out := rows L m cs (m.sources.zip fmts).toList (#[],0)
-    (out.1.map Prod.fst, 1 + 2*cs.size + 5*m.sources.size + out.2)
+    match L.check (.at .color) .workSamples (paletteArea m cs) with
+    | .error e => (.error e,1 + 2*m.sources.size)
+    | .ok _ =>
+      let fmts := m.formats (cs.map (·.format))
+      let out := rows L m cs (m.sources.zip fmts).toList (#[],0)
+      (out.1.map Prod.fst, 1 + 2*cs.size + 7*m.sources.size + out.2)
 
 /-- Source slots and table work are bounded per admitted source. The raster
 term is aggregate over the fold, including a prefix followed by rejection. -/
 def mappingBudget (L : Limits) (c : Nat) :=
-  1+2*c+5*L.maxComponents + L.maxComponents*(2+9*L.maxPaletteEntries) + 17*L.maxWorkSamples
+  1+2*c+7*L.maxComponents + L.maxComponents*(2+9*L.maxPaletteEntries) + 17*L.maxWorkSamples
 
 /-- Exact erasure and a success-or-error bound for any input channel array. -/
 theorem mapping_work (L : Limits) (m : Mapping) (cs : Array Color.Channel) :
@@ -163,19 +168,34 @@ theorem mapping_work (L : Limits) (m : Mapping) (cs : Array Color.Channel) :
   | error e => exact ⟨rfl,by dsimp only; omega⟩
   | ok u =>
     have hc : m.sources.size ≤ L.maxComponents := (Limits.check_eq_ok_iff ..).mp h
-    let es := (m.sources.zip (m.formats (cs.map (·.format)))).toList
-    have len : es.length = m.sources.size := by simp [es,Mapping.formats]
-    obtain ⟨eq,hw⟩ := rows_spec L m cs es (#[],0) (Nat.zero_le _)
-    simp only [Nat.sub_zero,len] at hw
-    refine ⟨?_,?_⟩
-    · change ((rows L m cs es (#[],0)).1.map Prod.fst) = _
-      rw [eq,Array.foldlM_toList]
-      simp only [bind,Except.bind]
-      cases (m.sources.zip (m.formats (cs.map (·.format)))).foldlM (mapSource L m cs) (#[],0) <;> rfl
-    · change 1+2*cs.size+5*m.sources.size + (rows L m cs es (#[],0)).2 ≤ _
-      have := Nat.mul_le_mul_right (2+9*L.maxPaletteEntries) hc
-      omega
+    cases ha : L.check (.at .color) .workSamples (paletteArea m cs) with
+    | error e => exact ⟨rfl,by dsimp only; omega⟩
+    | ok v =>
+      let es := (m.sources.zip (m.formats (cs.map (·.format)))).toList
+      have len : es.length = m.sources.size := by simp [es,Mapping.formats]
+      obtain ⟨eq,hw⟩ := rows_spec L m cs es (#[],0) (Nat.zero_le _)
+      simp only [Nat.sub_zero,len] at hw
+      refine ⟨?_,?_⟩
+      · change ((rows L m cs es (#[],0)).1.map Prod.fst) = _
+        rw [eq,Array.foldlM_toList]
+        simp only [bind,Except.bind]
+        cases (m.sources.zip (m.formats (cs.map (·.format)))).foldlM (mapSource L m cs) (#[],0) <;> rfl
+      · change 1+2*cs.size+7*m.sources.size + (rows L m cs es (#[],0)).2 ≤ _
+        have := Nat.mul_le_mul_right (2+9*L.maxPaletteEntries) hc
+        omega
 
+/-- A palette over the area limit is refused with its exact total for the area scan
+alone: the charge has no term for a format, lookup column, channel or raster cell. -/
+theorem refused_palette_work {L : Limits} {m : Mapping} {cs : Array Color.Channel}
+    (count : m.sources.size ≤ L.maxComponents) (over : L.maxWorkSamples < paletteArea m cs) :
+    measuredMapping L m cs = (.error (.limitExceeded (.at .color) .workSamples
+      (paletteArea m cs) L.maxWorkSamples), 1 + 2*m.sources.size) := by
+  have ck : L.check (.at .color) .components m.sources.size = .ok () :=
+    (Limits.check_eq_ok_iff ..).2 count
+  have bad : L.check (.at .color) .workSamples (paletteArea m cs) =
+      .error (.limitExceeded (.at .color) .workSamples (paletteArea m cs) L.maxWorkSamples) := by
+    simp [Limits.check,Limits.checkLe,Limits.bound,Nat.not_le.mpr over]
+  simp only [measuredMapping,ck,bad]
 
 /-- Select the same mapping and layout as the public decoder. When palette
 expansion is disabled, it constructs both the identity sources and colour indices. -/

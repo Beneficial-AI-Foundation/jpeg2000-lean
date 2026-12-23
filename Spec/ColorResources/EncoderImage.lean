@@ -44,12 +44,21 @@ private theorem apply_identity (L : Limits) (cs : Array Color.Channel)
       simp [entry, mapSource, Array.getElem?_eq_getElem lt, Array.push_extract_getElem lt]
   have componentsOK := (Limits.check_eq_ok_iff L (.at .color) .components cs.size).2 bound
   have size : m.sources.size = cs.size := by simp [m, identityMapping]
+  have noArea : paletteArea m cs = 0 := by
+    rw [ColorResources.paletteArea_eq]
+    have zeros (k : Nat) : ((List.range k).map fun _ => 0).sum = 0 := by
+      induction k with
+      | zero => rfl
+      | succ k ih => simp [List.range_succ, ih]
+    simp [m, identityMapping, ColorResources.sourceArea, Function.comp_def, zeros]
+  have areaOK := (Limits.check_eq_ok_iff L (.at .color) .workSamples 0).2 (Nat.zero_le _)
   change (do
     L.check (.at .color) .components m.sources.size
+    L.check (.at .color) .workSamples (paletteArea m cs)
     let (out, _) ← (m.sources.zip (m.formats (cs.map Color.Channel.format))).foldlM
       (mapSource L m cs) (#[], 0)
     return out) = _
-  rw [size, componentsOK, zipped]
+  rw [size, componentsOK, noArea, areaOK, zipped]
   simp [firstChannels cs.size (Nat.le_refl _)]
 
 private theorem pick_range (cs : Array JPEG2000.Channel) :

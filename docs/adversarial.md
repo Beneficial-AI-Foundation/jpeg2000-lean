@@ -5,7 +5,7 @@ inputs for every class of malformed input that has a CVE history in OpenJPEG or 
 (Plan.md §8.7). It is a regression suite for **this** decoder. It checks the second half of
 milestone M9: every CVE-class stream is rejected or bounded.
 
-* **225 streams**, each decoded by `JPEG2000.decode` and rendered by `interleaved8` under
+* **229 streams**, each decoded by `JPEG2000.decode` and rendered by `interleaved8` under
   `Limits.strict` and under the default limits. The suite asserts the exact outcome: the `Error`
   constructor, its stage and the check that fired (or the `LimitKind` and its bound), or success
   with the exact size and channel count. Where a lie must be harmless, the pixels are also
@@ -21,19 +21,39 @@ milestone M9: every CVE-class stream is rejected or bounded.
 
 ## Findings
 
-These inputs are accepted or rejected correctly, but too slowly. A1 (task 9.8), A2 (task 9.9)
-and A4 (task 9.13) are fixed, see the table and the next sections; A3 is open. Times are single runs on a shared 8-core arm64 machine; CPU times subtract process start-up.
+These inputs are accepted or rejected correctly, but too slowly. A1 (task 9.8), A2 (task 9.9),
+A3 (task 9.10) and A4 (task 9.13) are fixed, see the table and the next sections; A5 is open. Times are single runs on a shared 8-core arm64 machine; CPU times subtract process start-up.
 
 | Id | Input | Measured | Cause |
 |---|---|---|---|
 | A1 (fixed) | `POC` entries × many components, default limits | CPU: 1.5 s for 2048 components × 32 entries (8.6 KB), 3.0 s for 2048 × 64, 2.9 s for 4096 × 16. Linear in entries, quadratic in `Csiz`: about 3 CPU hours extrapolated for 16384 × 4096 (about 100 KB), and more with several tiles | `Progression.iterationWork` calls `Volume.re`, hence `Layout.maxLevels` (a pass over all components), for every component of every volume. It runs before the `maxPackets` check it feeds, so that limit does not help. Without `POC` one volume remains: 16384 components take about 6 s (wall time, loaded machine) |
 | A2 (fixed) | Code-blocks with 37 bit-planes and no data | Before: 0.5 s for 256 × 256 (146 bytes), 2.1 s for 512 × 512 (338 bytes), 21.6 s for 2048 × 2048 (4178 bytes); about 35 minutes extrapolated at `maxImageArea`. After (task 9.9): 39 ms for 512 × 512, about 0.7 s for 2048 × 2048, about 40 s extrapolated at `maxImageArea` | More than 31 bit-planes selected a wide tier-1 path on boxed coefficients. The compiled path now runs the compact kernels with magnitudes in limbs of 31 planes (`WideSegments.decodeCodeBlockSegs_eq_limbs`), about 2 times the time of a 31-plane block. `maxCodingPasses` still does not weight passes by code-block area |
-| A3 | `cmap` with 16384 palette channels over 1024 × 1024 | 3.7 s and up to 1 GiB before `limitExceeded workSamples` | `Color.mapSource` checks the running total, so 256 channels are built before the 257th fails. The total is known beforehand |
+| A3 (fixed) | `cmap` with 16384 palette channels over 1024 × 1024 | 3.7 s and up to 1 GiB before `limitExceeded workSamples` | `Color.mapSource` checks the running total, so 256 channels were built before the 257th failed. The total is known beforehand and is now checked first |
 | A4 (fixed) | 256 tiles × 16384 empty tile-components × 33 resolutions (90 KB, tile-components at the `maxCodeBlocks` bound) | CPU: 264 s; 9.0 s with one resolution | Every stage does constant work per tile, component and resolution: about 76 s in `Header.checkWork`; stack samples put the rest at about 3:1 in `initPrecincts` and `Index.build`. `checkGeometry` bounds tiles × components, not × resolutions, and an empty tile-component adds nothing to the other totals |
+| A5 | 256 palette channels over a 1024 × 1024 component with `XRsiz` = `YRsiz` = 2 | CPU: about 2.1 s and 1.1 GB before `limitExceeded workSamples` | The palette area is exactly at the limit, so all channels are built. `decode` (`JPEG2000/Image.lean`) computes the up-sampled cells and the output bytes only after mapping and sYCC conversion. The late work is bounded by `maxWorkSamples` |
 
-Reproducers: `passes: 1024 full blocks …` (A2); the `palette: 16384 mapped
-channels …` case as it stands (A3). `Limits.strict` excludes A1, A3 and A4 (4 components) and bounds
-A2 to about 0.2 s (2²⁰ samples).
+Reproducers: `passes: 1024 full blocks …` (A2); `palette: 16384 mapped channels …` and `palette: 257
+mapped channels …` (A3). A5 has no case in the suite yet. `Limits.strict` admits at most 4 components
+or channels. That excludes the streams of A1, A3 and A4 and bounds A5 to 4 channels. It bounds A2 to
+about 0.2 s (2²⁰ samples).
+
+### A3 after task 9.10
+
+`Color.applyMapping` sums the areas of all palette channels (`Color.paletteArea`) and checks the
+total against `maxWorkSamples` before it builds a format, a lookup column or a channel. The error is
+the same `limitExceeded workSamples`, now with the exact total instead of the first running total
+over the limit. `applyMapping_ok_iff` proves that the same mappings are accepted with the same
+channels; `applyMapping_refused` and `MappingPrefix.refused_palette_work` prove the exact error and
+that a refusal costs only the scan of the sources.
+
+CPU seconds and peak memory of `image-dump` (process start-up included, `LEAN_NUM_THREADS=1`, three
+interleaved runs on a shared machine), 1024 × 1024 index component:
+
+| Palette channels | Outcome | Before | After |
+|---|---|---|---|
+| 16384 | limit `workSamples` | 2.0–2.2 s, 1121 MB | 0.03–0.04 s, 90 MB |
+| 257 | limit `workSamples` | 1.9–2.0 s, 1114 MB | 0.03 s, 87 MB |
+| 256 | decodes, same output | 3.8–3.9 s, 1116 MB | 3.7–4.7 s, 1116 MB |
 
 ### A4 after task 9.13
 
@@ -314,6 +334,8 @@ The stage is in parentheses. "Same" means the same outcome as under `Limits.stri
 | palette: cmap of 5 bytes | 365 | malformed (box) | same |
 | palette: empty cmap | 360 | malformed (color) | same |
 | palette: 16384 mapped channels of 1024x1024 | 65731 | limit `components` (color) | limit `workSamples` (color) |
+| palette: 257 mapped channels of 1024x1024, one above the limit | 1223 | limit `components` (color) | limit `workSamples` (color) |
+| palette: 4 mapped channels of 1024x1024, at the strict limit | 211 | decodes, 1024 × 1024, 3 ch. | same |
 | cdef: N = 0 | 790 | malformed (box) | same |
 | cdef: N = 65535, one entry | 796 | truncated (box) | same |
 | cdef: channel 3 of 3 | 808 | malformed (color) | same |

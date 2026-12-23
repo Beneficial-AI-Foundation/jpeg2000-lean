@@ -306,7 +306,7 @@ and the total charged replication area is at most `W`. Axis bounds also apply at
 area. For example, replication on a 7 × 0 grid builds seven column entries, and a
 0 × 5 grid can retain five row entries. An empty palette index raster can still capture
 a full lookup column. The standalone mapping entry point checks source count before
-building output formats and column length before constructing each lookup table.
+building output formats, the total palette area before the first channel, and column length before constructing each lookup table.
 
 For every colour, alpha and other channel, `Channel.get? i` succeeds exactly when
 `i < width × height`. Outside the raster it returns `none` and a zero-default read yields
@@ -322,7 +322,11 @@ through JP2 metadata resolution and channel mapping. It returns the same first e
 bounds this stage by `metadataBudget L data.size`. The single-component CMAP repair can
 restart a scan for each palette column. The bound counts those scans and the lookup that
 rejects a source. Palette raster visits accumulate across channels. For `c` raw channels,
-`mappingBudget L c = 1 + 2c + 5C + C(2 + 9P) + 17W`.
+`mappingBudget L c = 1 + 2c + 7C + C(2 + 9P) + 17W`. Two of the seven visits per source sum
+the palette area before anything is built. `MappingPrefix.refused_palette_work` shows that a total
+over `W` costs `1 + 2 × sources` and no format, column, channel or raster. The error carries the
+exact total (`applyMapping_refused`), and `applyMapping_ok_iff` shows that the early check accepts
+exactly what the running check accepts, with the same channels.
 
 `DisplayPrefix.display_work` covers the subsequent conversion, replication, channel
 selection and ICC copy, bounded by `displayBudget L data.size`. An earlier mapping
