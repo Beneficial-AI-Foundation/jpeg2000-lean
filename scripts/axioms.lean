@@ -66,6 +66,15 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.Bytes.Plane.get_set_self
 #print axioms JPEG2000.Bytes.Plane.get_set_ne
 #print axioms JPEG2000.Bytes.Plane.get_zero
+#print axioms JPEG2000.Bytes.pushZeros_eq_fast
+#print axioms JPEG2000.Bytes.offset_add
+#print axioms JPEG2000.Bytes.offset_next
+#print axioms JPEG2000.Bytes.index_next
+#print axioms JPEG2000.Bytes.size_storeCell
+#print axioms JPEG2000.Bytes.load_eq_get
+#print axioms JPEG2000.Bytes.store_eq_set
+#print axioms JPEG2000.Bytes.addressable
+#print axioms JPEG2000.Bytes.Plane.ext_data
 
 -- Phase 1, task 1.2: boxes (JPEG2000/Box.lean)
 #print axioms JPEG2000.Box.parseFile_range
@@ -490,6 +499,14 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.Quant.mul_div_mul_right'
 #print axioms JPEG2000.Quant.scaled_value
 #print axioms JPEG2000.Quant.irrevCoeff_bound
+#print axioms JPEG2000.Quant.lsbOf_eq
+#print axioms JPEG2000.Quant.size_rowCells
+#print axioms JPEG2000.Quant.rowCells_eq
+#print axioms JPEG2000.Quant.rowFast_eq
+#print axioms JPEG2000.Quant.rowsFast_eq
+#print axioms JPEG2000.Quant.revCoeff_zero
+#print axioms JPEG2000.Quant.irrevCoeff_zero
+#print axioms JPEG2000.Quant.dequantBlock_eq_fast
 #print axioms JPEG2000.Spec.Quant.stepSize_mul_pow
 #print axioms JPEG2000.Spec.Quant.stepSize_unit
 #print axioms JPEG2000.Spec.Quant.bandSteps_derived_exponent
@@ -577,6 +594,8 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.MCT.DcShift.irrev_eq
 #print axioms JPEG2000.MCT.map1_get
 #print axioms JPEG2000.MCT.map3_get
+#print axioms JPEG2000.MCT.map1Cells_eq
+#print axioms JPEG2000.MCT.map1_eq_fast
 #print axioms JPEG2000.Spec.MCT.rctInv_rctFwd
 #print axioms JPEG2000.Spec.MCT.rctFwd_rctInv
 #print axioms JPEG2000.Spec.MCT.ictInv_ictFwd
