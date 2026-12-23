@@ -647,6 +647,97 @@ termination_by N - i
   if hi : i < N then map1 f (b.set i (f (b.get i hi)) hi) (i + 1) else b
 termination_by N - i
 
+/-! ### `map1` at machine-word offsets (task 8.2f)
+
+`map1` indexes the plane with a `Nat`, so every cell pays for boxed index arithmetic on each of
+its eight byte accesses. The compiled loop `map1Cells` keeps only a `USize` byte offset;
+`map1_eq_fast` proves it equal and swaps it in (`@[csimp]`). -/
+
+/-- `f` on every cell from byte offset `o` to the end `e` of the buffer, in place. -/
+@[specialize] def map1Cells (f : Int32 → Int32) (e : USize) (a : ByteArray) (o : USize)
+    (hz : a.size < USize.size) (he : e.toNat = a.size) (h4 : a.size % 4 = 0)
+    (o4 : o.toNat % 4 = 0) : ByteArray :=
+  if lt : o < e then
+    have h : o.toNat + 4 ≤ a.size := by have := USize.lt_iff_toNat_lt.mp lt; omega
+    have hs := size_storeCell a o (f (loadCell a o h hz)) h hz
+    map1Cells f e (storeCell a o (f (loadCell a o h hz)) h hz) (o + 4)
+      (hs ▸ hz) (hs ▸ he) (hs ▸ h4) (by rw [offset_next h hz]; omega)
+  else a
+termination_by e.toNat - o.toNat
+decreasing_by
+  have := USize.lt_iff_toNat_lt.mp lt
+  rw [offset_next h hz]; omega
+
+/-- `map1Cells` computes the bytes of `map1`. -/
+theorem map1Cells_eq {N : Nat} (f : Int32 → Int32) (e : USize) (b : Buf N) (i : Nat) (o : USize)
+    (ho : o.toNat = 4 * i) (hz : b.1.data.size < USize.size) (he : e.toNat = b.1.data.size)
+    (h4 : b.1.data.size % 4 = 0) (o4 : o.toNat % 4 = 0) :
+    map1Cells f e b.1.data o hz he h4 o4 = (map1 f b i).1.data := by
+  have hs : b.1.data.size = 4 * N := by rw [b.1.size_eq, b.2]
+  unfold map1Cells map1
+  by_cases hi : i < N
+  · have lt : o < e := USize.lt_iff_toNat_lt.mpr (by omega)
+    have h : o.toNat + 4 ≤ b.1.data.size := by omega
+    have hi' : i < b.1.width * b.1.height := by rw [b.2]; exact hi
+    simp only [lt, hi, ↓reduceDIte]
+    rw [← map1Cells_eq f e (b.set i (f (b.get i hi)) hi) (i + 1) (o + 4)
+      (by rw [offset_next h hz]; omega)
+      (by rw [Plane.size_eq, (b.set i (f (b.get i hi)) hi).2, ← hs]; exact hz)
+      (by rw [Plane.size_eq, (b.set i (f (b.get i hi)) hi).2, ← hs]; exact he)
+      (by rw [Plane.size_eq, (b.set i (f (b.get i hi)) hi).2, ← hs]; exact h4)
+      (by rw [offset_next h hz]; omega)]
+    congr 1
+    rw [load_eq_get b.1 i hi' o ho h hz, store_eq_set b.1 i _ hi' o ho h hz]
+    rfl
+  · have lt : ¬ o < e := fun c => by have := USize.lt_iff_toNat_lt.mp c; omega
+    simp only [lt, hi, ↓reduceDIte]
+termination_by N - i
+
+/-- The byte offset of cell `i` of a buffer of `N` cells, as a machine word. -/
+private theorem cellOffset {n N i : Nat} (hs : n = 4 * N) (h : n ≤ 4294967295 ∧ i ≤ N) :
+    (4 * i).toUSize.toNat = 4 * i :=
+  USize.toNat_ofNat_of_lt' (Nat.lt_of_le_of_lt (by omega) (addressable h.1))
+
+/-- `map1` through `map1Cells` when the plane has less than 4 GiB. -/
+@[specialize] def map1Fast {N : Nat} (f : Int32 → Int32) (b : Buf N) (i : Nat) : Buf N :=
+  if h : b.1.data.size ≤ 4294967295 ∧ i ≤ N then
+    match b, h with
+    | ⟨⟨w, ht, d, e⟩, p⟩, h =>
+      have hz := addressable h.1
+      have hs : d.size = 4 * N := by rw [e, p]
+      have hi := cellOffset hs h
+      have he : d.size.toUSize.toNat = d.size := USize.toNat_ofNat_of_lt' hz
+      ⟨⟨w, ht, map1Cells f d.size.toUSize d (4 * i).toUSize hz he (by omega) (by omega), by
+        rw [map1Cells_eq f _ ⟨⟨w, ht, d, e⟩, p⟩ i _ hi hz he (by dsimp only; omega) (by omega),
+          Plane.size_eq, (map1 f ⟨⟨w, ht, d, e⟩, p⟩ i).2, p]⟩, p⟩
+  else map1 f b i
+
+/-- `map1` keeps the plane's shape. -/
+private theorem map1_shape {N : Nat} (f : Int32 → Int32) (b : Buf N) (i : Nat) :
+    (map1 f b i).1.width = b.1.width ∧ (map1 f b i).1.height = b.1.height := by
+  unfold map1
+  split
+  · rename_i hi
+    exact map1_shape f (b.set i (f (b.get i hi)) hi) (i + 1)
+  · exact ⟨rfl, rfl⟩
+termination_by N - i
+
+/-- The compiled decoder runs `map1Fast`; every proof about `map1` applies unchanged. -/
+@[csimp] theorem map1_eq_fast : @map1 = @map1Fast := by
+  funext N f b i
+  unfold map1Fast
+  split
+  · rename_i h
+    obtain ⟨⟨w, ht, d, e⟩, p⟩ := b
+    apply Subtype.ext
+    obtain ⟨hw, hh⟩ := map1_shape f ⟨⟨w, ht, d, e⟩, p⟩ i
+    have hz := addressable h.1
+    have hs : d.size = 4 * N := by rw [e, p]
+    have hi := cellOffset hs h
+    exact Plane.ext_data hw hh (map1Cells_eq f _ ⟨⟨w, ht, d, e⟩, p⟩ i _ hi hz
+      (USize.toNat_ofNat_of_lt' hz) (by dsimp only; omega) (by omega)).symm
+  · rfl
+
 /-- Each output cell of `map1` is `f` of the input cell (cells before `i` unchanged). -/
 theorem map1_get {N : Nat} (f : Int32 → Int32) (b : Buf N) (i j : Nat) (hj : j < N) :
     (map1 f b i).get j hj = if j < i then b.get j hj else f (b.get j hj) := by
