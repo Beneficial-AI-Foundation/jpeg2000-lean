@@ -76,7 +76,8 @@ def measured(command, env, verbose):
 
 def process_runs(codec, args, entry, path, reduce, threads, expected):
     rows = []
-    env = dict(os.environ, LC_ALL="C", LEAN_NUM_THREADS="1")
+    lean = threads if codec == "Lean" else 1
+    env = dict(os.environ, LC_ALL="C", LEAN_NUM_THREADS=str(lean))
     for i in range(args.runs + 1):
         with tempfile.TemporaryDirectory(prefix="bench-j2k-") as d:
             if codec == "Lean":
@@ -251,6 +252,8 @@ def main():
     p.add_argument("--root", type=Path, default=Path("corpus/files"))
     p.add_argument("--reduce", type=int, help="override the benchmark's per-file reduction")
     p.add_argument("--threads", type=positive, help="additional OpenJPEG thread count")
+    p.add_argument("--lean-threads", type=positive, default=1,
+                   help="LEAN_NUM_THREADS of the Lean process (default 1)")
     p.add_argument("--lean-only", action="store_true", help="omit OpenJPEG from a comparison")
     p.add_argument("--no-stages", action="store_true", help="only time the public image process")
     p.add_argument("--csv", action="store_true")
@@ -266,7 +269,7 @@ def main():
         p.error("--lean-only requires compare mode")
     cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
     many = args.threads or (cpus if args.mode == "openjpeg" else 1)
-    codecs = [("Lean", 1)] if args.mode == "compare" else []
+    codecs = [("Lean", args.lean_threads)] if args.mode == "compare" else []
     if args.stage_table:
         if args.mode != "compare" or set(args.modes.split(",")) - {"serial", "default"}:
             p.error("--stage-table needs compare mode and --modes from serial,default")
