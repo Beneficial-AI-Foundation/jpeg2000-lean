@@ -22,6 +22,8 @@ import JPEG2000.Tier1.Kernel
 import JPEG2000.Tier1.Modes
 import JPEG2000.Tier1.WidePlain
 import JPEG2000.Tier1.WideModes
+import JPEG2000.Tier1.WideLimbs
+import JPEG2000.Tier1.WideSegmentsRef
 import JPEG2000.Tier1.WideSegments
 import JPEG2000.Progression
 import JPEG2000.ProgressionIndex

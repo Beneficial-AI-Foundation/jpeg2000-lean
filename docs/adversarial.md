@@ -22,18 +22,18 @@ milestone M9: every CVE-class stream is rejected or bounded.
 ## Findings
 
 These inputs are accepted or rejected correctly, but too slowly. A1 is fixed (task 9.8, next
-section); A2, A3 and A4 are open. Times are single runs on a shared 8-core arm64 machine; CPU times subtract process start-up.
+section) and A2 is fixed (task 9.9); A3 and A4 are open. Times are single runs on a shared 8-core arm64 machine; CPU times subtract process start-up.
 
 | Id | Input | Measured | Cause |
 |---|---|---|---|
 | A1 (fixed) | `POC` entries × many components, default limits | CPU: 1.5 s for 2048 components × 32 entries (8.6 KB), 3.0 s for 2048 × 64, 2.9 s for 4096 × 16. Linear in entries, quadratic in `Csiz`: about 3 CPU hours extrapolated for 16384 × 4096 (about 100 KB), and more with several tiles | `Progression.iterationWork` calls `Volume.re`, hence `Layout.maxLevels` (a pass over all components), for every component of every volume. It runs before the `maxPackets` check it feeds, so that limit does not help. Without `POC` one volume remains: 16384 components take about 6 s (wall time, loaded machine) |
-| A2 | Code-blocks with 37 bit-planes and no data | 0.5 s for 256 × 256 (146 bytes), 2.1 s for 512 × 512 (338 bytes). Linear in the area: about 35 minutes extrapolated at `maxImageArea` | More than 31 bit-planes select the wide tier-1 path, about 30 times slower here than 31 planes (16 ms for 256 × 256). `maxCodingPasses` counts passes without weighting them by code-block area |
+| A2 (fixed) | Code-blocks with 37 bit-planes and no data | Before: 0.5 s for 256 × 256 (146 bytes), 2.1 s for 512 × 512 (338 bytes), 21.6 s for 2048 × 2048 (4178 bytes); about 35 minutes extrapolated at `maxImageArea`. After (task 9.9): 39 ms for 512 × 512, about 0.7 s for 2048 × 2048, about 40 s extrapolated at `maxImageArea` | More than 31 bit-planes selected a wide tier-1 path on boxed coefficients. The compiled path now runs the compact kernels with magnitudes in limbs of 31 planes (`WideSegments.decodeCodeBlockSegs_eq_limbs`), about 2 times the time of a 31-plane block. `maxCodingPasses` still does not weight passes by code-block area |
 | A3 | `cmap` with 16384 palette channels over 1024 × 1024 | 3.7 s and up to 1 GiB before `limitExceeded workSamples` | `Color.mapSource` checks the running total, so 256 channels are built before the 257th fails. The total is known beforehand |
 | A4 | 256 tiles × 16384 empty tile-components × 33 resolutions (90 KB, tile-components at the `maxCodeBlocks` bound) | CPU: 264 s; 9.0 s with one resolution | Every stage does constant work per tile, component and resolution: about 76 s in `Header.checkWork`; stack samples put the rest at about 3:1 in `initPrecincts` and `Index.build`. `checkGeometry` bounds tiles × components, not × resolutions, and an empty tile-component adds nothing to the other totals |
 
-Reproducers: `passes: 16 full blocks …` with a larger image (A2); the `palette: 16384 mapped
+Reproducers: `passes: 1024 full blocks …` (A2); the `palette: 16384 mapped
 channels …` case as it stands (A3). `Limits.strict` excludes A1, A3 and A4 (4 components) and bounds
-A2 to about 9 s (2²⁰ samples).
+A2 to about 0.2 s (2²⁰ samples).
 
 A4 is linear in what the limits allow, so it is bounded, but slow. A further bound needs a decision,
 because it changes which streams are accepted: count tile-component-resolutions (tiles × Σ (`NL` + 1))

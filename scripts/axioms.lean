@@ -2251,3 +2251,14 @@ end AxiomsSelfCheck
 
 -- Phase 8, task 8.2m: component planes handed over to the colour step
 #print axioms JPEG2000.TileDispatch.sources_eq_fast
+
+-- Phase 9, task 9.9: wide blocks on the compact kernels (finding A2)
+#print axioms JPEG2000.Spec.Tier1Wide.segments_sim
+#print axioms JPEG2000.Spec.Tier1Wide.Segments.segments_sim
+#print axioms JPEG2000.Spec.Tier1Wide.Shift.runPassM_shift
+#print axioms JPEG2000.Spec.Tier1Wide.Shift.startSegment_shift
+#print axioms JPEG2000.Spec.Tier1Wide.Limbs.decode_equiv
+#print axioms JPEG2000.Tier1.WideSegments.decodeCodeBlockSegs_eq_limbs
+#print axioms JPEG2000.Spec.Resources.Compiled.WideTier1.limb_work
+#print axioms JPEG2000.Spec.Resources.Compiled.WideTier1.val_work
+#print axioms JPEG2000.Spec.Resources.Compiled.WideTier1.raster_work

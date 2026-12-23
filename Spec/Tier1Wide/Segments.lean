@@ -1,4 +1,4 @@
-import JPEG2000.Tier1.WideSegments
+import JPEG2000.Tier1.WideSegmentsRef
 import Spec.Tier1Wide.Modes
 
 /-!
@@ -16,7 +16,8 @@ open JPEG2000.Tier1
 open Spec.Tier1 (CodeBlock DecState Mode)
 open Tier1EquivM (gV specBlockM)
 
-private theorem segments_sim {m : Style} {md : Mode} (hm : Tier1EquivM.StyleRel m md)
+/-- The wide segment loop simulates the Annex D one: same coefficients, same D.5 count. -/
+theorem segments_sim {m : Style} {md : Mode} (hm : Tier1EquivM.StyleRel m md)
     (data : ByteArray) (w h : Nat) (b : Band) (K : Nat) (segs : List Seg) (first : Nat)
     (s : WideModes.State) (d : DecState) (partition : Tier1EquivM.Homog md (segs.map (·.passes)) first)
     (hx : MQEquiv.CxRel s.block.mq.cx d.cxs) (hc : s.block.cells = d.coeffs.map cellOf)
