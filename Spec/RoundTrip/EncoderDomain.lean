@@ -56,6 +56,7 @@ theorem headerFits_encoderLimits {p : Params} {img : Encode.Image} {e : Encoded}
     (by decide : 1 ≤ Limits.default.maxLayers), hc.width_le,
     hc.height_le, imageArea_of_check checked, (by decide : 1 ≤ Limits.default.maxTiles),
     (by decide : 1 ≤ Limits.default.maxTileParts), (by decide : 1 ≤ Limits.default.maxTilePartsPerTile),
+    (by decide : 6 ≤ Limits.default.maxMarkerSegments),
     Nat.le_trans hc.comps_le (Nat.le_trans (by decide : 16384 ≤ Limits.default.maxCodeBlocks)
       (Nat.le_max_left ..)), ?_, prec, Nat.le_trans prec (by decide : Limits.default.maxPrecincts ≤ Limits.default.maxPackets),
     Nat.le_trans (Nat.mul_le_mul hc.comps_le (Nat.succ_le_succ hc.levels_le))

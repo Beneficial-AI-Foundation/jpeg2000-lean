@@ -142,6 +142,7 @@ private theorem tile_header {L : Limits} {c first ppm n} (fuel : Nat) {r t : Rea
     split at ok <;> try contradiction
     rename_i m r1 read
     have hb : r1.data.size ≤ n := by rw [(Reader.u16be_pos read).2.2.1]; exact bound
+    split at ok <;> try contradiction
     split at ok
     · cases ok; exact old
     split at ok <;> try contradiction

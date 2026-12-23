@@ -594,9 +594,27 @@ private def propagated {α β : Type} {cap k : Nat} {x : Except Error α} {e : E
     (t : Trace cap x k) (h : x = .error e) : Trace cap (Except.error e : Except Error β) k :=
   ⟨t.messages, t.countBound, by intro _ he; cases he; exact t.origin _ h⟩
 
+/-- The refusal of one more marker formats nothing: it keeps the reader's position and the count. -/
+def limitTrace {α : Type} {cap k : Nat} (L : Limits) (r : Reader) (n : Nat) (hl : r.pos ≤ cap)
+    (hv : n + 1 ≤ cap) : Trace cap (Except.error (markerLimit L r n) : Except Error α) k :=
+  ⟨[], by simp, by intro e he; cases he; exact ⟨hl, hv⟩⟩
+
+private theorem addMarkers {L : Limits} {c : Nat} {a z : Acc} {m : UInt16} {r : Reader}
+    (ok : addSegment L c a m r = .ok z) : z.markers = a.markers := by
+  unfold addSegment at ok
+  by_cases hm : m == Code.COD
+  · rw [ite_eq_left hm] at ok
+    iterate 2 obtain ⟨_,_,ok⟩ := Tier2Equiv.bind_ok ok
+    cases ok
+    rfl
+  rw [ite_eq_right hm] at ok
+  repeat' first | (split at ok <;> try contradiction) | (obtain ⟨_,_,ok⟩ := Tier2Equiv.bind_ok ok)
+  all_goals cases ok; rfl
+
 private def loopTrace {cap : Nat} (wire : 65535 ≤ cap) (L : Limits) (total : 2*L.maxPocEntries ≤ cap)
     (c : Nat) (hc : c ≤ cap) (cl : c ≤ L.maxComponents) (fuel : Nat) (a : Acc)
-    (ha : a.pocEntries ≤ L.maxPocEntries) (r : Reader) (hr : r.data.size ≤ cap) :
+    (ha : a.pocEntries ≤ L.maxPocEntries) (r : Reader) (hr : r.data.size ≤ cap)
+    (seen : a.markers.size ≤ r.pos) :
     Trace cap (segmentLoop L c fuel a r) (fuel*(segmentBudget L+4)+1) := by
   induction fuel generalizing a r with
   | zero =>
@@ -610,13 +628,18 @@ private def loopTrace {cap : Nat} (wire : 65535 ≤ cap) (L : Limits) (total : 2
       exact widen (propagated read h) (by omega)
     · rename_i m t h
       have ht : t.data.size ≤ cap := (Reader.u16be_pos h).2.2.1 ▸ hr
+      have at_ := (Reader.u16be_pos h).1
+      have inside := t.pos_le_size
       split
       · exact doneTrace _
+      split
+      · exact limitTrace L r _ (pos hr) (by omega)
       split
       · exact widen (bad r hr (closeExpr (catExpr (litExpr _ "expected a marker, found ")
           (hexExpr (word wire m))) (by decide) (by decide))) (by omega)
       split
-      · exact widen (ih {a with markers := a.markers.push ⟨m,r.pos,2⟩} ha t ht) (by omega)
+      · exact widen (ih {a with markers := a.markers.push ⟨m,r.pos,2⟩} ha t ht
+          (by simp only [Array.size_push]; omega)) (by omega)
       split
       · exact widen (bad r hr (closeExpr
           (catExpr (catExpr (litExpr _ "marker ") (hexExpr (word wire m)))
@@ -637,7 +660,8 @@ private def loopTrace {cap : Nat} (wire : 65535 ≤ cap) (L : Limits) (total : 2
             (by omega)
         · rename_i z hz
           let payload := addTrace wire L total c hc cl indexed ha m body hb
-          exact widen (includeTrace frame (includeTrace payload (ih z (addCount (a := indexed) ha hz) next hn))) (by omega)
+          exact widen (includeTrace frame (includeTrace payload (ih z (addCount (a := indexed) ha hz) next hn
+            (by rw [addMarkers hz]; simp only [Array.size_push]; omega)))) (by omega)
 
 /-- Hex operands are the original 16-bit fields. Every word in the marker range has
 four digits; an invalid short word uses just the digits that `Marker.hex` renders. -/
@@ -686,7 +710,9 @@ def mainTrace {cap bytes : Nat} (wire : 65535 ≤ cap) (L : Limits) (total : 2*L
     exact h
   let initial : Acc := { markers := #[⟨Code.SOC,r.pos,2⟩, ⟨Code.SIZ,r1.pos,len+2⟩] }
   let loop := loopTrace wire L total siz.csiz (by have := counts.1; omega) counts.2 r3.remaining initial
-    (Nat.zero_le _) r3 (b3 ▸ hr)
+    (Nat.zero_le _) r3 (b3 ▸ hr) (by
+      have := (Reader.u16be_pos h1).1; have := (Reader.u16be_pos h2).1
+      have := ext.2.2.2.2.2.1; simp [initial]; omega)
   have fuel := Nat.mul_le_mul_right (segmentBudget L+4) (rem (b3 ▸ source))
   apply widen (bindTrace (j := 1) loop ?_) (by omega)
   rintro ⟨a,t⟩ hl

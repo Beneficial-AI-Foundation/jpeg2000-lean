@@ -332,12 +332,51 @@ CPU time of `Header.parse` per input megabyte (10⁶ bytes) and the peak memory 
 * **Tiles × `POC` entries (time).** `maxPackets` bounds the volumes of one tile, not of the image. Fixed
   by task 9.21, next section.
 * **Memory.** Header records take 20 to 30 bytes for each input byte in several rows above. At the
-  default `maxInputBytes` of 1 GiB that is 20 to 30 GiB (extrapolated). No limit counts marker
-  segments.
+  default `maxInputBytes` of 1 GiB that is 20 to 30 GiB (extrapolated). Task 9.23 bounds the records
+  per marker, see the next section. The lengths inside `PLT` segments remain.
 * **`cdef`.** `Color.channelLayout` searches all definitions for each colour. `maxComponents` bounds this
   at 16384 × 16384 steps: 0.15 s for a file of 164 KB.
 
 The suite holds 40000 repeated segments of each of the four kinds with a bound of 1 s.
+
+### Marker segments after task 9.23
+
+`Limits.maxMarkerSegments` bounds the markers of the main header and of all tile-part headers together.
+Every marker counts, also `SOC`, `SOT`, `SOD` and those without a body. The parsers check the count
+before they look at the next marker, and the lenient parser also counts the headers of tile-parts that
+it skips. Peak memory of `Header.parse` without the limit, less the size of the input; the process alone
+takes about 28 MiB:
+
+| Record | Input bytes a marker | Memory a marker | Bytes per input byte |
+|---|---|---|---|
+| marker without a body | 2 | 53 B | 27 |
+| unknown segment, `PLM`, empty `COM` | 4 to 6 | 102 to 125 B | 20 to 28 |
+| `RGN`, `TLM`, `PPT`, `PLT` with one length | 6 to 8 | 151 to 182 B | 19 to 30 |
+| `COC` with 33 precincts | 44 | 1.1 kB | 24 |
+| `QCC` with 97 steps | 200 | 2.6 kB | 13 |
+| `COM` of 1000 bytes | 1006 | 1.2 kB | 1.2 |
+| `PLT` with 65532 lengths of one byte | 65537 | 1.7 to 2.3 MB | 26 to 35 |
+
+* **Default: 2²⁰.** The largest count in the 86 codestreams of the corpus is 778 (`p0_07.j2k`, 257
+  tile-parts). 2²⁰ gives each of 65535 tiles 16 markers, that is 14 segments besides `SOT` and `SOD`, or
+  4 to each of `maxTileParts` tile-parts. The records then take at most about 190 MB for ordinary small
+  segments and 2.7 GB if all are `QCC` with 97 steps, which needs 210 MB of input (extrapolated from
+  half as many).
+* **`Limits.strict`: 4096.** This is the same ratio, 4 for each tile-part and 16 for each tile.
+* **Before and after**, 8 million empty unknown segments in one tile-part (34 MB): 871 MiB and accepted;
+  now 133 MiB, of which 32 are the input, and `limitExceeded markerSegments`.
+
+What segments contain is bounded by other limits: `POC` entries by `maxPocEntries`, `TLM` entries and
+`PPM` chunks by `maxTileParts`. The bytes of comments are copied once.
+
+**Open: `PLT` lengths.** `maxPackets` counts them, but only when the tiles are assembled, after all
+tile-parts were read. 19.7 million lengths (19.7 MB) take 505 MiB before the refusal, and 1 GiB of them
+would take 26 to 35 GiB (extrapolated). A running count while reading would stop at about 0.5 GiB. In
+strict mode it would refuse nothing new, since the sum over all tiles is checked anyway. In lenient mode
+it would: a tile whose tile-parts do not fit together loses its `PLT` data and its lengths are not
+counted, so that 300 full `PLT` segments with repeated `Zplt` decode today.
+
+The suite `marker-limit` checks the limit exactly at and one over the count of each stream.
 
 ### Tiles × `POC` entries after task 9.21
 
@@ -726,10 +765,10 @@ The stage is in parentheses. "Same" means the same outcome as under `Limits.stri
 | segment: length 65535 past the end | 251 | truncated (marker) | same |
 | segment: COM without Rcom | 251 | truncated (marker) | same |
 | segment: Part 2 MCT, MCC and MCO | 271 | decodes, 16 × 16, 1 ch. | same |
-| TLM: 40000 segments, repeated indices | 240090 | malformed (marker) | same |
-| PPM: 40000 segments, repeated indices | 240090 | malformed (marker) | same |
-| PPT: 40000 segments, repeated indices | 240090 | malformed (marker) | same |
-| PLT: 40000 segments, repeated indices | 240090 | malformed (marker) | same |
+| TLM: 40000 segments, repeated indices | 240090 | limit `markerSegments` (marker) | malformed (marker) |
+| PPM: 40000 segments, repeated indices | 240090 | limit `markerSegments` (marker) | malformed (marker) |
+| PPT: 40000 segments, repeated indices | 240090 | limit `markerSegments` (marker) | malformed (marker) |
+| PLT: 40000 segments, repeated indices | 240090 | limit `markerSegments` (marker) | malformed (marker) |
 
 ### Excess levels and layers, step-size count
 

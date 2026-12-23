@@ -20,6 +20,7 @@ import Spec.LenientLocal
 import Spec.LenientWork
 import Spec.LenientImage
 import Spec.LenientHeader
+import Spec.LenientMarkers
 import Spec.LenientResolutions
 import Spec.LenientTileWork
 import Spec.LenientReads
@@ -141,6 +142,7 @@ import Spec.Resources.WaveletCost.Wide
 import Spec.Resources.WaveletCost
 import Spec.Resources.HeaderSort
 import Spec.Resources.HeaderWork
+import Spec.Resources.MarkerCount
 import Spec.Resources.CodingBounds
 import Spec.Resources.HeaderFacts
 import Spec.Resources.HeaderPayload

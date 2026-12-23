@@ -2694,3 +2694,30 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.Spec.Resources.SegmentHistory.store_bounds_of
 #print axioms JPEG2000.Spec.Resources.SegmentHistory.packet_prefix_counts_of
 #print axioms JPEG2000.Spec.Resources.SegmentHistory.reached_translation
+
+-- Task 9.23: the limit on marker segments.
+#print axioms JPEG2000.Spec.Resources.HeaderWork.main_add
+#print axioms JPEG2000.Spec.Resources.HeaderWork.tile_add
+#print axioms JPEG2000.Spec.Resources.DiagnosticTileMarkers.prefix_markers
+#print axioms JPEG2000.Spec.Resources.MarkerCount.main_markers
+#print axioms JPEG2000.Spec.Resources.MarkerCount.main_position
+#print axioms JPEG2000.Spec.Resources.MarkerCount.tile_kept
+#print axioms JPEG2000.Spec.Resources.MarkerCount.header_markers
+#print axioms JPEG2000.Spec.Resources.MarkerCount.read_markers
+#print axioms JPEG2000.Spec.Resources.MarkerCount.read_position
+#print axioms JPEG2000.Spec.Resources.MarkerCount.Counted.push
+#print axioms JPEG2000.Spec.Resources.MarkerCount.counted_start
+#print axioms JPEG2000.Spec.Resources.MarkerCount.row_step
+#print axioms JPEG2000.Spec.Resources.MarkerCount.row_indexed
+#print axioms JPEG2000.Spec.Resources.MarkerCount.tileMarkers_push
+#print axioms JPEG2000.Spec.Resources.MarkerCount.assemble_parts
+#print axioms JPEG2000.Spec.Resources.MarkerCount.tileParts_markers
+#print axioms JPEG2000.Spec.Resources.MarkerCount.records_le
+#print axioms JPEG2000.Spec.Resources.MarkerCount.headerRecords_le
+#print axioms JPEG2000.Spec.Resources.MarkerCount.parse_markers
+#print axioms JPEG2000.Spec.Resources.MarkerCount.parse_records
+#print axioms JPEG2000.Spec.Lenient.countMarkers_ge
+#print axioms JPEG2000.Spec.Lenient.salvage_counted
+#print axioms JPEG2000.Spec.Lenient.partLoop_counted
+#print axioms JPEG2000.Spec.Lenient.parseHeader_markers
+#print axioms JPEG2000.Spec.Lenient.parseHeader_records

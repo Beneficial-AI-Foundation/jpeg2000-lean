@@ -43,7 +43,8 @@ OpenJPEG does, so lenient mode does not report one.) `blockError` evaluates thes
 failing blocks. So each tile is reconstructed once, as in strict mode.
 
 **Resources.** Header, packet, tile and output limits are checked by the strict code on the data
-that is kept. Skipped tile-parts count towards `maxTileParts`. A tile that is left out falls back to
+that is kept. Skipped tile-parts count towards `maxTileParts`, and the markers in
+their headers towards `maxMarkerSegments` (`countMarkers`). A tile that is left out falls back to
 the main header's coding, so the resolutions are counted again after that (`checkMerged`). The packet loop stops at its
 first error. The only additional storage is the report (at most `maxRegions` entries, with a
 count of all of them) and, for a truncated `jp2c` box, one copy of the input while the boxes are
@@ -160,6 +161,23 @@ def locate (L : Limits) (data : ByteArray) : LM Box.Container :=
     | some d => liftM (Box.parseFile L d)
     | none => throw e
 
+/-- The number of markers from `r` up to `SOD`, or up to the point where the marker structure of the
+tile-part header breaks, added to `count`. Nothing is stored. Fuel: the remaining bytes, of which
+every marker takes at least 2. -/
+def countMarkers : Nat → Nat → Reader → Nat
+  | 0, count, _ => count
+  | fuel + 1, count, r =>
+    match r.u16be with
+    | .error _ => count
+    | .ok (m, r1) =>
+      if m < 0xFF01 then count
+      else if 0xFF30 ≤ m ∧ m ≤ 0xFF3F then countMarkers fuel (count + 1) r1
+      else if m == Code.SOD || forbiddenInTile m then count + 1
+      else
+        match readSegment r1 with
+        | .error _ => count + 1
+        | .ok (_, _, r2) => countMarkers fuel (count + 1) r2
+
 /-- After an error in the tile-part at `r`: the state and the reader for the next tile-part
 (`none` ends the codestream). A tile-part inside the data is skipped, which needs its `SOT`
 only. A tile-part that runs past the end is read again with the bytes that are there. -/
@@ -172,8 +190,11 @@ def salvagePart (c : Ctx) (st : TilePart.State) (r : Reader) :
   let loc : Location := .atOffset r.stage r.pos
   c.limits.check loc .tileParts (st.total + 1)
   if sot.psot ≠ 0 ∧ r.pos + sot.psot.toNat ≤ r.stop then
+    let (tp, _) ← r2.take (r.pos + sot.psot.toNat - r2.pos)
+    let markers := countMarkers tp.remaining (st.markers + 1) tp
+    c.limits.check loc .markerSegments markers
     if c.ppm then return (st, none)
-    return ({ st with total := st.total + 1 }, some (← r.skip sot.psot.toNat))
+    return ({ st with total := st.total + 1, markers }, some (← r.skip sot.psot.toNat))
   require r (i < c.numTiles) s!"Isot = {i} ≥ number of tiles {c.numTiles}"
   let prev := st.parts[i]?.getD #[]
   c.limits.check loc .tilePartsPerTile (prev.size + 1)
@@ -181,13 +202,14 @@ def salvagePart (c : Ctx) (st : TilePart.State) (r : Reader) :
   let stop := if endsWithEOC r then r.stop - 2 else r.stop
   let (tp, _) ← r2.take (stop - r2.pos)
   let acc : TPAcc := { markers := #[{ code := Code.SOT, pos := r.pos, len := len + 2 }],
-                       pocEntries := st.pocEntries }
+                       pocEntries := st.pocEntries, before := st.markers }
   let (acc, rest) ← headerLoop c.limits c.csiz (sot.tpsot = 0) c.ppm tp.remaining acc tp
   let part : TilePartHeader :=
     { sot, pos := r.pos, segments := acc.segments, markers := acc.markers,
       data := { offset := rest.pos, length := rest.remaining } }
   return ({ st with parts := st.parts.modify i (·.push part), total := st.total + 1,
-                    pocEntries := acc.pocEntries }, none)
+                    pocEntries := acc.pocEntries,
+                    markers := st.markers + acc.markers.size }, none)
 
 /-- `TilePart.tilePartLoop` with recovery. The fuel is the strict one: a skipped tile-part also
 consumes at least 14 bytes. -/
@@ -225,14 +247,16 @@ structure PartRead where
   part : TilePartHeader
   /-- POC entries read so far. -/
   pocEntries : Nat
+  /-- Markers of the headers read so far. -/
+  markers : Nat
   /-- The first completion so far. -/
   firstDone : Option (Nat × Nat)
 
 /-- The state with one more tile-part. -/
 @[inline] def addPart (st : TilePart.State) (x : PartRead) : TilePart.State :=
   match st, x with
-  | ⟨parts, total, _, _⟩, ⟨i, part, pocEntries, firstDone⟩ =>
-    ⟨parts.modify i (·.push part), total + 1, pocEntries, firstDone⟩
+  | ⟨parts, total, _, _, _⟩, ⟨i, part, pocEntries, markers, firstDone⟩ =>
+    ⟨parts.modify i (·.push part), total + 1, pocEntries, markers, firstDone⟩
 
 /-- `readTilePart` without the change of state. -/
 def readPart (c : Ctx) (st : TilePart.State) (r : Reader) : Except Error (PartRead × Reader) := do
@@ -260,7 +284,7 @@ def readPart (c : Ctx) (st : TilePart.State) (r : Reader) : Except Error (PartRe
       else throw (r.truncErr s!"tile-part of Psot = {sot.psot} extends past the end of data")
   let (tp, rNext) ← r2.take (stop - r2.pos)
   let acc : TPAcc := { markers := #[{ code := Code.SOT, pos := start, len := len + 2 }],
-                       pocEntries := st.pocEntries }
+                       pocEntries := st.pocEntries, before := st.markers }
   let (acc, rData) ← headerLoop c.limits c.csiz (sot.tpsot = 0) c.ppm tp.remaining acc tp
   let part : TilePartHeader :=
     { sot, pos := start, segments := acc.segments, markers := acc.markers,
@@ -270,7 +294,7 @@ def readPart (c : Ctx) (st : TilePart.State) (r : Reader) : Except Error (PartRe
   let firstDone := match st.firstDone with
     | some d => some d
     | none => if tn ≠ 0 ∧ sot.tpsot.toNat + 1 = tn then some (i, tn) else none
-  return (⟨i, part, acc.pocEntries, firstDone⟩, rNext)
+  return (⟨i, part, acc.pocEntries, st.markers + acc.markers.size, firstDone⟩, rNext)
 
 /-- `readTilePart` is `readPart`, then `addPart`. -/
 theorem readTilePart_eq (c : Ctx) (st : TilePart.State) (r : Reader) :
@@ -350,7 +374,8 @@ def tileParts (L : Limits) (mh : MainHeader) (r : Reader) : LM (Array Tile) := d
   let c : Ctx := { limits := L, csiz := mh.siz.csiz, numTiles := n,
                    ppm := mh.pointers.any (·.code == Code.PPM) }
   let st0 : TilePart.State := { parts := Array.replicate n #[], total := 0,
-                                pocEntries := mh.poc.foldl (fun a p => a + p.entries.size) 0 }
+                                pocEntries := mh.poc.foldl (fun a p => a + p.entries.size) 0,
+                                markers := mh.markers.size }
   let st ← partLoop c r.remaining st0 r
   tileLoop L (tnsotCorrection st.parts st.firstDone) st.parts n 0 0 #[]
 

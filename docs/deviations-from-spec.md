@@ -61,7 +61,7 @@ A missing tile decodes from zero coefficients, so it is mid-grey for unsigned co
 ## What is proved
 
 For every input (`Spec/Lenient.lean`, `Spec/LenientLocal.lean`, `Spec/LenientImage.lean`,
-`Spec/LenientWork.lean`):
+`Spec/LenientWork.lean`, `Spec/LenientMarkers.lean`):
 
 | Theorem | Statement |
 |---|---|
@@ -80,6 +80,7 @@ For every input (`Spec/Lenient.lean`, `Spec/LenientLocal.lean`, `Spec/LenientIma
 | `decodeLenient_limit` | If `decode` exceeds a limit, `decodeLenient` fails |
 | `decodeLenient_output` | The display image and its planes stay within the limits, as for `decode` |
 | `parseHeader_within` | The header that lenient decoding uses is within the limits of strict parsing |
+| `parseHeader_markers` | That header has at most `maxMarkerSegments` markers; skipped tile-parts count too |
 | `lenient_work` | An image has at most `maxTiles` tiles. Each tile whose packets were read passed the check against `maxPackets`, and all tiles together have at most `maxCodingPasses` coding passes |
 
 `lenient_work` is about decodes that return an image. The step counts of `Spec/Resources` for the

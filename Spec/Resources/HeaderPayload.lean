@@ -624,6 +624,8 @@ def mainHeaderPayload (L : Limits) (c : Nat) :
       split
       · exact free _ _
       split
+      · exact free _ _
+      split
       · apply widen (mainHeaderPayload L c f _ _)
         rw [hd]; omega
       split
@@ -656,6 +658,8 @@ def tileHeaderPayload (L : Limits) (c : Nat) (first ppm : Bool) :
     · exact free _ _
     · rename_i m r1 hr
       have hd := (Reader.u16be_pos hr).2.2.1
+      split
+      · exact free _ _
       split
       · exact free _ _
       split
@@ -1305,6 +1309,7 @@ private theorem lengths_loop {L : Limits} {c f : Nat} {first ppm : Bool} {a z : 
     split at h <;> try contradiction
     rename_i m r1 hr
     have hd := (Reader.u16be_pos hr).2.2.1
+    split at h <;> try contradiction
     split at h
     · cases h; exact ha
     split at h <;> try contradiction
@@ -1828,6 +1833,7 @@ private theorem main_entries {L : Limits} {c f : Nat} {a z : Acc} {r t : Reader}
     have hd := (Reader.u16be_pos h1).2.2.1
     split at ok
     · cases ok; exact ha
+    split at ok <;> try contradiction
     split at ok <;> try contradiction
     split at ok
     · rw [← hd]; apply ih _ ok; simpa only [hd] using ha

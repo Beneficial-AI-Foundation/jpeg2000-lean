@@ -51,6 +51,7 @@ actual data structures. The principal quantities are listed below.
 | input length | `maxInputBytes` | `parse_within`, `decode_size` |
 | declared image side, area, tiles, `tiles × Csiz` (full resolution) | `maxImageSide`, `maxImageArea`, `maxTiles`, `maxCodeBlocks` | `checkGeometry_ok_iff` (`GeometryWithin`), `parse_within` |
 | tile-component-resolutions Σ (`NL` + 1) over the tile grid, empty ones included (exact total, `Header.checkResolutions`, before the tiles' parameters are merged) | `maxCodeBlocks` | `HeaderResolutions.parse_resolutions`, `tileResolutions_eq`, `checkResolutions_error` |
+| markers of the main header and all tile-part headers; the parsed header keeps at most two top-level records for each | `maxMarkerSegments`, `2 × maxMarkerSegments` | `MarkerCount.parse_markers`, `parse_records`; lenient: `Lenient.parseHeader_markers`, `parseHeader_records` |
 | code-blocks, precincts, packets of the whole tile grid (exact totals, `Header.checkWork`) | `maxCodeBlocks`, `maxPrecincts`, `maxPackets` | `checkWork_within` |
 | `reduce` | `maxDecompLevels` | `decodeCodestream_resources` |
 | output component planes at the requested `reduce` (cells `outputCells` / bytes `outputBytes` at `bytesPerSample`); each plane exactly `width × height` | `maxWorkSamples` / `maxDecodedBytes` | `allocOutput_ok`, `allocOutput_ok_iff`, `decodeCodestream_resources` |
@@ -85,6 +86,13 @@ segment-reference entries by the codestream length. The box, marker and
 tile-part loop fuel theorems preserve the error on a rejecting prefix. A
 completed box advances by at least eight bytes, a marker visit by at least two,
 and a completed tile-part edge by at least four.
+
+`Limits.maxMarkerSegments` bounds the header records independently of `N`
+(`MarkerCount.parse_markers`, `parse_records`). A record may hold an array of its own:
+at most 97 steps for `QCC`, 33 precincts for `COC`, `maxPocEntries` for `POC`, and one byte per
+input byte for `COM`. The lengths of `PLT` segments have no such bound while the tile-parts are
+read, only the check against `maxPackets` when the tiles are assembled
+([adversarial.md](adversarial.md), "Marker segments after task 9.23").
 
 `HeaderWork.sortUnique_work` covers sorting the TLM, PPM, PPT and PLT byte keys
 before checking for duplicates. For `n` records, the pinned insertion sort calls
@@ -930,6 +938,9 @@ This is not a total for the lenient decoder. These parts have no meter: the leni
 header parser with its search for the next tile-part, the scan for damaged
 code-blocks and their removal, the output planes with colour and placement, the
 display stages, the damage report and the text of its errors.
+
+The limit on marker segments holds for a lenient header too (`parseHeader_markers`). The markers of
+a tile-part that is skipped are counted as well (`salvage_counted`), although nothing of it is kept.
 
 The bound of the tile-component-resolutions of a whole image by `maxCodeBlocks` holds for a
 lenient header as well (`parseHeader_resolutions`, the counterpart of `parse_resolutions`).

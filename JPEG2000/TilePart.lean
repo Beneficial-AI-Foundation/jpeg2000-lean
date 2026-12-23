@@ -24,7 +24,7 @@ data) up to `EOC` — grouped into tiles, and the pointer marker segments `TLM`,
   (B.3: `⌈(Xsiz−XTOsiz)/XTsiz⌉·⌈(Ysiz−YTOsiz)/YTsiz⌉`) is checked against
   `Limits.maxTiles` before the per-tile array is allocated; tile-part counts against
   `maxTileParts` and `maxTilePartsPerTile`; POC entries (main + tile headers) against
-  `maxPocEntries`; PLT packet lengths against `maxPackets`.
+  `maxPocEntries`; markers (main + tile-part headers) against `maxMarkerSegments`; PLT packet lengths against `maxPackets`.
 * `parsePointers`: the main header's raw `TLM` and `PPM` segments (task 1.3 keeps them as
   `RawSegment`s). `TLM`s are returned sorted by `Ztlm`; `PPM`s sorted by `Zppm`, and their
   concatenated data split into the `Nppm`/`Ippm` chunks, one per tile-part in codestream
@@ -436,6 +436,8 @@ structure TPAcc where
   qcd : Bool := false
   /-- POC entries so far over the main header and all tile-part headers. -/
   pocEntries : Nat := 0
+  /-- Markers of the main header and of the earlier tile-part headers. -/
+  before : Nat := 0
 
 /-- Markers that may not appear in a tile-part header (T.800 Table A.4). -/
 def forbiddenInTile (m : UInt16) : Bool :=
@@ -485,7 +487,7 @@ def addTileSegment (L : Limits) (csiz : Nat) (first ppm : Bool) (acc : TPAcc) (m
 
 /-- The tile-part header loop after `SOT`: reads segments until `SOD` and returns the
 reader after `SOD`. `fuel` starts at the remaining byte count; every iteration consumes
-≥ 2 bytes. -/
+≥ 2 bytes. Every marker needs room under `maxMarkerSegments` before it is looked at. -/
 def headerLoop (L : Limits) (csiz : Nat) (first ppm : Bool) :
     Nat → TPAcc → Reader → Except Error (TPAcc × Reader)
   | 0, _, r => .error (r.truncErr "tile-part header: no SOD")
@@ -493,7 +495,9 @@ def headerLoop (L : Limits) (csiz : Nat) (first ppm : Bool) :
     match r.u16be with
     | .error _ => .error (r.truncErr "tile-part header: no SOD")
     | .ok (m, r1) =>
-      if m == Code.SOD then
+      if L.maxMarkerSegments ≤ acc.before + acc.markers.size then
+        .error (markerLimit L r (acc.before + acc.markers.size))
+      else if m == Code.SOD then
         .ok ({ acc with markers := acc.markers.push { code := m, pos := r.pos, len := 2 } }, r1)
       else if m < 0xFF01 then .error (malformedAt r s!"expected a marker, found {hex m.toNat}")
       else if 0xFF30 ≤ m ∧ m ≤ 0xFF3F then
@@ -533,6 +537,8 @@ structure State where
   total : Nat
   /-- POC entries over the main header and the tile-part headers read so far. -/
   pocEntries : Nat
+  /-- Markers of the main header and of the tile-part headers read so far. -/
+  markers : Nat
   /-- The first completion (module doc, `TNsot` correction): the tile index and its
   `TNsot` at the first tile-part with `TPsot + 1 = TNsot`, if one was read. -/
   firstDone : Option (Nat × Nat) := none
@@ -570,7 +576,7 @@ def readTilePart (c : Ctx) (st : State) (r : Reader) : Except Error (State × Re
       else throw (r.truncErr s!"tile-part of Psot = {sot.psot} extends past the end of data")
   let (tp, rNext) ← r2.take (stop - r2.pos)
   let acc : TPAcc := { markers := #[{ code := Code.SOT, pos := start, len := len + 2 }],
-                       pocEntries := st.pocEntries }
+                       pocEntries := st.pocEntries, before := st.markers }
   let (acc, rData) ← headerLoop c.limits c.csiz (sot.tpsot = 0) c.ppm tp.remaining acc tp
   let part : TilePartHeader :=
     { sot, pos := start, segments := acc.segments, markers := acc.markers,
@@ -582,7 +588,7 @@ def readTilePart (c : Ctx) (st : State) (r : Reader) : Except Error (State × Re
     | some d => some d
     | none => if tn ≠ 0 ∧ sot.tpsot.toNat + 1 = tn then some (i, tn) else none
   return ({ parts := st.parts.modify i (·.push part), total := st.total + 1,
-            pocEntries := acc.pocEntries, firstDone }, rNext)
+            pocEntries := acc.pocEntries, markers := st.markers + acc.markers.size, firstDone }, rNext)
 
 /-- The tile-part loop: tile-parts until `EOC` (bytes after `EOC` are ignored). `fuel`
 starts at the remaining byte count; every tile-part consumes ≥ 12 bytes. -/
@@ -658,7 +664,8 @@ def parseTileParts (L : Limits) (mh : MainHeader) (r : Reader) : Except Error (A
   let c : Ctx := { limits := L, csiz := mh.siz.csiz, numTiles := n,
                    ppm := mh.pointers.any (·.code == Code.PPM) }
   let st0 : State := { parts := Array.replicate n #[], total := 0,
-                       pocEntries := mh.poc.foldl (fun a p => a + p.entries.size) 0 }
+                       pocEntries := mh.poc.foldl (fun a p => a + p.entries.size) 0,
+                       markers := mh.markers.size }
   let st ← tilePartLoop c r.remaining st0 r
   assembleTiles L (tnsotCorrection st.parts st.firstDone) st.parts n 0 0 #[]
 

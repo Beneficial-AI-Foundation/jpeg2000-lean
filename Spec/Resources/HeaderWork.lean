@@ -88,6 +88,7 @@ theorem segmentLoop_fuel (L : Limits) (csiz f g : Nat) (a : Acc) (r : Reader)
         have h1 := more16 e
         split <;> first | rfl | skip
         split <;> first | rfl | skip
+        split <;> first | rfl | skip
         split
         · apply ih <;> omega
         · split <;> first | rfl | skip
@@ -115,6 +116,7 @@ theorem tileHeaderLoop_fuel (L : Limits) (csiz : Nat) (first ppm : Bool) (f g : 
       · rfl
       · rename_i m r1 e
         have h1 := more16 e
+        split <;> first | rfl | skip
         split <;> first | rfl | skip
         split <;> first | rfl | skip
         split
@@ -441,7 +443,8 @@ def mainSlots (a : Acc) : Nat :=
   a.markers.size + a.coc.size + a.qcc.size + a.rgn.size + a.poc.size + a.com.size +
     a.pointers.size + a.unknown.size
 
-private theorem main_add {L : Limits} {c : Nat} {a z : Acc} {m : UInt16} {b : Reader}
+/-- One marker adds at most one main-header record besides its index entry. -/
+theorem main_add {L : Limits} {c : Nat} {a z : Acc} {m : UInt16} {b : Reader}
     (h : addSegment L c a m b = .ok z) : mainSlots z ≤ mainSlots a + 1 := by
   unfold addSegment at h
   generalize (m == Code.COD) = k0 at h
@@ -502,6 +505,7 @@ theorem segmentLoop_storage {L : Limits} {c f : Nat} {a z : Acc} {r t : Reader}
     split at h
     · cases h; exact ⟨Nat.le_refl _,rfl,rfl⟩
     split at h <;> try contradiction
+    split at h <;> try contradiction
     split at h
     · obtain ⟨sz,dt,st⟩ := ih h
       simp only [mainSlots, Array.size_push] at sz ⊢
@@ -518,7 +522,8 @@ theorem segmentLoop_storage {L : Limits} {c f : Nat} {a z : Acc} {r t : Reader}
     simp only [mainSlots, Array.size_push] at ha' sz ⊢
     exact ⟨by omega, dt.trans (p2.2.1.trans p1.2.2.1), st.trans (p2.2.2.2.2.1.trans p1.2.1)⟩
 
-private theorem tile_add {L : Limits} {c : Nat} {first ppm : Bool} {a z : TPAcc}
+/-- One marker adds one tile-part record besides its index entry. -/
+theorem tile_add {L : Limits} {c : Nat} {first ppm : Bool} {a z : TPAcc}
     {m : UInt16} {b : Reader} (h : addTileSegment L c first ppm a m b = .ok z) :
     z.segments.size = a.segments.size + 1 ∧ z.markers = a.markers := by
   unfold addTileSegment at h
@@ -539,6 +544,7 @@ theorem tileHeaderLoop_storage {L : Limits} {c f : Nat} {first ppm : Bool} {a z 
     rename_i m r1 e
     have h1 := more16 e
     have p1 := Reader.u16be_pos e
+    split at h <;> try contradiction
     split at h
     · cases h; simp only [Array.size_push]; exact ⟨by omega, p1.2.2.1, p1.2.1⟩
     split at h <;> try contradiction

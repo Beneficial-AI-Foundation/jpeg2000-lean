@@ -16,7 +16,8 @@ Two kinds of field:
   so the default limits reject no conforming stream on these grounds; a caller may tighten
   them.
 * **Resource caps** (`maxInputBytes`, `maxImageSide`, `maxImageArea`, `maxDecodedBytes`,
-  `maxWorkSamples`, `maxCodeBlocks`, `maxPrecincts`, `maxPackets`, `maxCodingPasses`, …):
+  `maxWorkSamples`, `maxCodeBlocks`, `maxPrecincts`, `maxPackets`, `maxCodingPasses`,
+  `maxMarkerSegments`, …):
   chosen for an embedded decoder in a PDF viewer (Plan.md §9: safe-pdf's `maxImagePixels`
   and `maxDecodedTotalBytes` map onto `maxImageArea` and `maxDecodedBytes`).
 
@@ -114,6 +115,13 @@ structure Limits where
   /-- Maximum number of progression-order-change entries over all `POC` markers (T.800
   A.6.6). Default 4096 (one `POC` segment holds at most 7281; real streams use a few). -/
   maxPocEntries : Nat := 4096
+  /-- Maximum number of marker segments over the main header and all tile-part headers (T.800
+  A.2). Every marker of a header counts, also those without a body: `SOC`, `SOT`, `SOD`. It bounds
+  the memory of the parsed headers, whose records are larger than the input they come from. Default
+  2²⁰: 16 markers for each of 65535 tiles, or 4 for each of `maxTileParts` tile-parts. The records
+  then take up to about 190 MB for small segments, and 2.7 GB if every one is the largest `QCC`. The
+  lengths in `PLT` segments come on top (docs/adversarial.md). -/
+  maxMarkerSegments : Nat := 1 <<< 20
   /-- Maximum number of palette entries of a JP2 `pclr` box (T.800 I.5.3.4: NE is
   1…1024). Default 1024, the format bound. -/
   maxPaletteEntries : Nat := 1024
@@ -154,6 +162,7 @@ def strict : Limits where
   maxDecodedBytes := 1 <<< 22
   maxWorkSamples := 1 <<< 22
   maxPocEntries := 32
+  maxMarkerSegments := 4096
   maxPaletteEntries := 256
   maxBoxes := 64
   maxBoxDepth := 4
@@ -177,6 +186,7 @@ def bound (L : Limits) : LimitKind → Nat
   | .decodedBytes => L.maxDecodedBytes
   | .workSamples => L.maxWorkSamples
   | .pocEntries => L.maxPocEntries
+  | .markerSegments => L.maxMarkerSegments
   | .paletteEntries => L.maxPaletteEntries
   | .boxes => L.maxBoxes
   | .boxDepth => L.maxBoxDepth
