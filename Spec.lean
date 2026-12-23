@@ -194,6 +194,9 @@ import Spec.Resources.Compiled.Colour
 import Spec.Resources.Compiled.Placement
 import Spec.Resources.Compiled.Quant
 import Spec.Resources.Compiled.Wavelet
+import Spec.Resources.Compiled.Progression
+import Spec.Resources.Compiled.ProgressionLayers
+import Spec.Resources.Compiled.ProgressionBounds
 import Spec.Parallel
 
 /-!

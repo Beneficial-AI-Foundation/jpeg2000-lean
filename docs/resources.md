@@ -133,6 +133,39 @@ A spatial progression table holds at most
 `maxComponents * (maxDecompLevels + 1) * maxPrecincts` entries. The measured
 merge sort on `n` entries costs at most `n + 8*n² + 1` charged operations.
 
+These two bounds describe the reference iterator, which scans all components again
+in every volume. The compiled decoder does not run it. The bounds for the code that
+runs are in `Compiled.PacketIndex` (namespace `Spec.Resources`, files
+`Compiled/Progression*.lean`); `packet_stage` is the theorem to cite for the packet
+stage of one tile. With `R = maxDecompLevels + 1`, `C = maxComponents` and
+`m = maxPocEntries + 1` volumes:
+
+| Step of the compiled packet stage | Theorem | Bound per tile |
+|---|---|---|
+| Volume list, index build and packet budget, before the packet check | `budgetMeter_work`, `packet_stage` | `indexLimit L = 1 + 2·maxPocEntries + 6C + R(5 + 5C) + m(4 + 2R)` |
+| Storage of the index | `index_storage`, `packet_stage` | `slotLimit L = R(6 + 5C)` array slots and record fields |
+| Iteration over all volumes, after the check | `traversal_work`, `packet_stage` | `traversalLimit L = m(2 + 4R) + (27 + 4(⌊log₂ maxPackets⌋ + 1))·maxPackets` |
+| Index builds of all tiles together | `grid_index_work` | `(3 + 5R)·maxCodeBlocks + 5R·maxTiles`, from `HeaderResolutions.parse_resolutions` |
+
+- No term multiplies components by volumes. The reference preflight bound contains
+  `m·C·(3 + 3C + 2R)`. `indexLimit_le` proves the compiled bound at most 6 times the
+  reference one for all limits with `C ≥ 1`; under the default limits
+  (`default_limits`) it is below `2^22` against more than `2^41`, and `traversalLimit`
+  is below `2^31` against more than `2^90` for `setupLimit`.
+- `traversalLimit` includes the visit of every packet position, the tests against
+  earlier volumes, and the precinct tables with their sort. `parsed_setup` leaves the
+  visits and tests to `PublicPacketWork`, so a total that uses `packet_stage` must not
+  add them again. The work inside the packet callback is in neither;
+  `decode_attempts` bounds it.
+- The iteration bound needs a layer in every volume. `parsed_layers` proves this from
+  the marker readers. The logarithm comes from `PacketSortWork.sort_levels`, which
+  bounds the same sort counter by `4nk + 2n + 1` for `n ≤ 2^k`.
+- The bounds are per tile. Only the index builds are summed over the tile grid. The
+  meters are not yet part of `NativeCost.packetMeter` or the public totals.
+- One unit is a loop step, a written cell, an evaluated precinct count, a key
+  comparison or a membership test. Pushes are charged one unit, which assumes a uniquely
+  referenced array, as for the other compiled loops.
+
 `PacketLocalWork.decode_attempts` connects each attempted packet in the public
 trace to its incoming precinct state and reader. The reservation for all
 attempts is at most `maxTiles * maxPackets * attemptBudget L`. It includes
