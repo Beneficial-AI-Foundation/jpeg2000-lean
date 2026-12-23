@@ -1,5 +1,5 @@
 import JPEG2000.Bytes
-import JPEG2000.Header
+import JPEG2000.DWTLines
 import Spec.DWT53
 
 /-!
@@ -35,6 +35,8 @@ parity of `u0` decides which comes first), lifted in place (F-5 on even position
 F-6 on odd positions, mirrored neighbours at both ends = F-4 extension) and stored back;
 then batches of up to 8 columns are loaded row by row (contiguous reads), lifted per column
 and stored back. Both axes use the same packed byte-buffer loop, specialized for F-5 and F-6.
+Compiled code runs `idwt53Word`, the same transform on the loops of `JPEG2000.DWTLines`
+(`idwt53Fast_eq_word`). `Buf`, `srcIdx`, `halfN` and `batch` are defined in that file.
 
 ## Numbers
 
@@ -63,46 +65,12 @@ namespace JPEG2000.DWT53
 
 open JPEG2000.Bytes
 open JPEG2000.Header (Rect)
+open JPEG2000.DWTLines
 
 /-- The error location of this module. -/
 def loc : Location := .at .dwt
 
-/-- A plane viewed as a flat buffer of exactly `n` cells (the size lives in the type, so
-the loops below need no size lemmas; the subtype is erased at run time). -/
-abbrev Buf (n : Nat) := { p : Plane // p.width * p.height = n }
-
-/-- Reads cell `i` of a buffer (no run-time bounds check). -/
-@[inline] def Buf.get {n : Nat} (b : Buf n) (i : Nat) (h : i < n) : Int32 :=
-  b.1.get i (by rw [b.2]; exact h)
-
-/-- Writes cell `i` of a buffer in place (no run-time bounds check). -/
-@[inline] def Buf.set {n : Nat} (b : Buf n) (i : Nat) (v : Int32) (h : i < n) : Buf n :=
-  ⟨b.1.set i v (by rw [b.2]; exact h), b.2⟩
-
-/-- Reading a buffer cell after a write. -/
-theorem Buf.get_set {N : Nat} (b : Buf N) (i : Nat) (v : Int32) (h : i < N) (j : Nat)
-    (hj : j < N) : (b.set i v h).get j hj = if i = j then v else b.get j hj := by
-  by_cases hij : i = j
-  · subst hij
-    simp only [Buf.get, Buf.set, ↓reduceIte]
-    exact Plane.get_set_self _ _ _ _ _
-  · simp only [Buf.get, Buf.set, hij, ↓reduceIte]
-    exact Plane.get_set_ne _ _ _ _ _ _ hij
-
-/-- Row-major index bound: `y < h → x < w → y·w + x < w·h`. -/
-theorem idx_lt {x y w h : Nat} (hx : x < w) (hy : y < h) : y * w + x < w * h := by
-  have : (y + 1) * w ≤ h * w := Nat.mul_le_mul_right _ hy
-  rw [Nat.succ_mul] at this
-  rw [Nat.mul_comm w h]; omega
-
 /-! ## 1-D lifting kernel -/
-
-/-- Left neighbour of position `i` with the F-4 mirror at the start: `1` for `i = 0`. -/
-@[inline] def lnb (i : Nat) : Nat := if i = 0 then 1 else i - 1
-
-/-- Right neighbour of position `i < n` with the F-4 mirror at the end: `n − 2` for
-`i = n − 1`. -/
-@[inline] def rnb (n i : Nat) : Nat := if i + 1 < n then i + 1 else i - 1
 
 /-- F-5 or F-6 at a single interleaved position. -/
 @[inline] def liftCell {N : Nat} (upd : Bool) (off n : Nat) (hN : off + n ≤ N) (hn : 2 ≤ n)
@@ -166,15 +134,6 @@ def lift1d {N : Nat} (off n par : Nat) (hN : off + n ≤ N) (b : Buf N) (ok : Bo
   else (b, ok)
 
 /-! ## Row and column passes -/
-
-/-- Source position (in the Mallat layout) of interleaved index `i` of a range starting at
-absolute `a0` with `sn` low samples: `i/2` if `a0 + i` is even, else `sn + i/2`. -/
-@[inline] def srcIdx (a0 sn i : Nat) : Nat := if (a0 + i) % 2 = 0 then i / 2 else sn + i / 2
-
-/-- `srcIdx` stays in the range `[0, a1 − a0)` when `sn = ⌈a1/2⌉ − ⌈a0/2⌉`. -/
-theorem srcIdx_lt {a0 a1 i : Nat} (hi : i < a1 - a0) :
-    srcIdx a0 ((a1 + 1) / 2 - (a0 + 1) / 2) i < a1 - a0 := by
-  simp only [srcIdx]; split <;> omega
 
 /-- Loads row `y` of the level `[u0, u1)` interleaved into `tmp[0, W)`. -/
 def loadRow {N T : Nat} (pw : Nat) (hN : N = pw * (N / pw)) (u0 u1 y : Nat) (hW : u1 - u0 ≤ pw)
@@ -256,9 +215,6 @@ def liftCols {T : Nat} (H par bw : Nat) (hT : bw * H ≤ T) (tmp : Buf T) (ok : 
   else (tmp, ok)
 termination_by bw - c
 
-/-- Width of a column batch. -/
-def batch : Nat := 8
-
 /-- `VER_SR` (F.3.5) on columns `x, …, W − 1` of the level `[0, W) × [v0, v1)`, in batches
 of up to `batch` columns. -/
 def colPass {N T : Nat} (pw : Nat) (hN : N = pw * (N / pw)) (W v0 v1 : Nat) (hW : W ≤ pw)
@@ -278,23 +234,6 @@ def colPass {N T : Nat} (pw : Nat) (hN : N = pw * (N / pw)) (W v0 v1 : Nat) (hW 
 termination_by W - x
 
 /-! ## Levels and the entry point -/
-
-/-- The next coarser resolution rectangle: `⌈· / 2⌉` on every coordinate (B-14/B-15). -/
-def halfRect (r : Rect) : Rect :=
-  { x0 := (r.x0 + 1) / 2, y0 := (r.y0 + 1) / 2, x1 := (r.x1 + 1) / 2, y1 := (r.y1 + 1) / 2 }
-
-/-- The rectangle of resolution `NL − k`: `halfRect` applied `k` times to `tc`. -/
-def halfN (tc : Rect) : Nat → Rect
-  | 0 => tc
-  | k + 1 => halfRect (halfN tc k)
-
-/-- The rectangle of the plane is at least as wide/high as every coarser level. -/
-theorem halfN_le (tc : Rect) (k : Nat) :
-    (halfN tc k).x1 - (halfN tc k).x0 ≤ tc.x1 - tc.x0 ∧
-    (halfN tc k).y1 - (halfN tc k).y0 ≤ tc.y1 - tc.y0 := by
-  induction k with
-  | zero => exact ⟨Nat.le_refl _, Nat.le_refl _⟩
-  | succ k ih => simp only [halfN, halfRect]; omega
 
 /-- Runs levels `k, k − 1, …, 1` (level `k` rebuilds the rectangle `halfN tc (k − 1)` from
 its LL `halfN tc k` and the three detail bands). -/
@@ -388,125 +327,21 @@ def idwt53Fast (p : Plane) (tc : Rect) (nl : Nat) : Option Plane :=
       if ok then some P.1 else none
   else none
 
-/-! ## Production loops: one fused line kernel, machine-word indices
+/-! ## Production line kernel: both steps in one sweep, machine-word indices
 
 `idwt53Fast` above is the reference form (packed scratch, one pass per lifting step, `Nat`
 indices). `idwt53Word` below computes the same option and replaces it in compiled code
-(`idwt53Fast_eq_word`, `@[csimp]`):
-
-* a line (a row, or a column of a batch of `batch` columns) is loaded interleaved into an
-  unboxed `Vector Int32` (single-element accesses, no packed scratch);
-* `fuseLine` runs F-5 and F-6 in one sweep over the line, with the last even result and the
-  last odd input in registers, and stores each result straight into the plane; rows
-  (stride 1) and columns (stride = plane width) share it;
-* indices are `USize`, so four-byte reads compile to one load and no index is a tagged `Nat`.
-  Exactness of the index arithmetic needs fewer than `2^30` cells; larger planes keep the
-  reference loops.
--/
-
-/-- The packed cells of a plane, without its dimensions. -/
-abbrev Cells (N : Nat) := { a : ByteArray // a.size = 4 * N }
-
-/-- `USize` addition below `2^32` is exact. -/
-private theorem uadd {a b : USize} (h : a.toNat + b.toNat < 4294967296) :
-    (a + b).toNat = a.toNat + b.toNat := by
-  rw [USize.toNat_add]
-  exact Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le h USize.le_size)
-
-/-- `USize` multiplication below `2^32` is exact. -/
-private theorem umul {a b : USize} (h : a.toNat * b.toNat < 4294967296) :
-    (a * b).toNat = a.toNat * b.toNat := by
-  rw [USize.toNat_mul]
-  exact Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le h USize.le_size)
-
-private theorem u0 : (0 : USize).toNat = 0 := USize.toNat_ofNat_of_lt_32 (by decide)
-private theorem u1 : (1 : USize).toNat = 1 := USize.toNat_ofNat_of_lt_32 (by decide)
-private theorem u2 : (2 : USize).toNat = 2 := USize.toNat_ofNat_of_lt_32 (by decide)
-private theorem u3 : (3 : USize).toNat = 3 := USize.toNat_ofNat_of_lt_32 (by decide)
-private theorem u4 : (4 : USize).toNat = 4 := USize.toNat_ofNat_of_lt_32 (by decide)
-
-/-- `a + 1`, exact. -/
-private theorem uadd1 {a : USize} (h : a.toNat < 4294967295) : (a + 1).toNat = a.toNat + 1 := by
-  rw [uadd (by rw [u1]; omega), u1]
-
-/-- `a + 2`, exact. -/
-private theorem uadd2 {a : USize} (h : a.toNat < 4294967294) : (a + 2).toNat = a.toNat + 2 := by
-  rw [uadd (by rw [u2]; omega), u2]
-
-/-- Byte offset `4·i + k` of byte `k` of cell `i`. -/
-private theorem ubyte {i k : USize} (h : i.toNat < 1073741824) (hk : k.toNat < 4) :
-    (4 * i + k).toNat = 4 * i.toNat + k.toNat := by
-  have e : (4 * i).toNat = 4 * i.toNat := by rw [umul (by rw [u4]; omega), u4]
-  rw [uadd (by rw [e]; omega), e]
-
-private theorem ubyte0 {i : USize} (h : i.toNat < 1073741824) : (4 * i).toNat = 4 * i.toNat := by
-  rw [umul (by rw [u4]; omega), u4]
-
-/-- Size of `ByteArray.uset`. -/
-private theorem usize_set (a : ByteArray) (i : USize) (v : UInt8) (h : i.toNat < a.size) :
-    (a.uset i v h).size = a.size := by
-  cases a; simp [ByteArray.uset, ByteArray.size]
-
-/-- Overwrites position `i` of a line (in place when unique). -/
-@[inline] def lineSet {T : Nat} (v : Vector Int32 T) (i : USize) (x : Int32) (h : i.toNat < T) :
-    Vector Int32 T := ⟨v.toArray.uset i x (by rw [v.size_toArray]; exact h), by simp⟩
-
-/-- Reads cell `i`. -/
-@[inline] def Cells.uget {N : Nat} (d : Cells N) (i : USize) (h : i.toNat < N)
-    (hN : N < 1073741824) : Int32 :=
-  have hs := d.2
-  let o := 4 * i
-  let b0 := (d.1.uget o (by simp only [o]; rw [ubyte0 (by omega)]; omega)).toUInt32
-  let b1 := (d.1.uget (o + 1) (by simp only [o]; rw [ubyte (by omega) (by rw [u1]; omega), u1]; omega)).toUInt32
-  let b2 := (d.1.uget (o + 2) (by simp only [o]; rw [ubyte (by omega) (by rw [u2]; omega), u2]; omega)).toUInt32
-  let b3 := (d.1.uget (o + 3) (by simp only [o]; rw [ubyte (by omega) (by rw [u3]; omega), u3]; omega)).toUInt32
-  (b0 + b1 * (256 : UInt32) + b2 * (65536 : UInt32) + b3 * (16777216 : UInt32)).toInt32
-
-/-- Writes cell `i` (in place when unique). -/
-@[inline] def Cells.uset {N : Nat} (d : Cells N) (i : USize) (v : Int32) (h : i.toNat < N)
-    (hN : N < 1073741824) : Cells N :=
-  have hs := d.2
-  let u := v.toUInt32
-  let o := 4 * i
-  let d0 := d.1.uset o u.toUInt8 (by simp only [o]; rw [ubyte0 (by omega)]; omega)
-  let d1 := d0.uset (o + 1) (u >>> (8 : UInt32)).toUInt8
-    (by simp only [o, d0, usize_set]; rw [ubyte (by omega) (by rw [u1]; omega), u1]; omega)
-  let d2 := d1.uset (o + 2) (u >>> (16 : UInt32)).toUInt8
-    (by simp only [o, d1, d0, usize_set]; rw [ubyte (by omega) (by rw [u2]; omega), u2]; omega)
-  let d3 := d2.uset (o + 3) (u >>> (24 : UInt32)).toUInt8
-    (by simp only [o, d2, d1, d0, usize_set]; rw [ubyte (by omega) (by rw [u3]; omega), u3]; omega)
-  ⟨d3, by simp only [d3, d2, d1, d0, usize_set]; exact hs⟩
+(`idwt53Fast_eq_word`, `@[csimp]`). It is the shared transform `DWTLines.idwtWord` (interleaving
+loads, row and column loops, levels) around the line kernel `lineTo`: `fuseLine` runs F-5 and
+F-6 in one sweep over the line, with the last even result and the last odd input in registers,
+and stores each result straight into the plane; rows (stride 1) and columns (stride = plane
+width) share it. -/
 
 /-- F-5 at one position, in `Int64`. -/
 @[inline] def updW (l r x : Int32) : Int64 := x.toInt64 - ((l.toInt64 + r.toInt64 + 2) >>> 2)
 
 /-- F-6 at one position, in `Int64`. -/
 @[inline] def prdW (l r x : Int32) : Int64 := x.toInt64 + ((l.toInt64 + r.toInt64) >>> 1)
-
-/-- The value fits in `Int32`. -/
-@[inline] def fits (z : Int64) : Bool := z.toInt32.toInt64 == z
-
-/-- Copies `cnt` cells, `src, src + ss, …`, into positions `d, d + ds, …` of a line. -/
-def copyStep {N T : Nat} (hN : N < 1073741824) (hT : T < 1073741824) (P : Cells N)
-    (ss ds : USize) (hss : ss.toNat < 1073741824) (hds : ds.toNat < 1073741824)
-    (src : USize) (v : Vector Int32 T) (d cnt : USize)
-    (hs : ∀ m, m < cnt.toNat → src.toNat + m * ss.toNat < N)
-    (hd : ∀ m, m < cnt.toNat → d.toNat + m * ds.toNat < T) : Vector Int32 T :=
-  if h : 0 < cnt then
-    have hc : 0 < cnt.toNat := by rw [USize.lt_iff_toNat_lt, u0] at h; exact h
-    have hc1 : (cnt - 1).toNat = cnt.toNat - 1 := by
-      rw [USize.toNat_sub_of_le _ _ (by rw [USize.le_iff_toNat_le, u1]; omega), u1]
-    have s0 := hs 0 hc
-    have d0 := hd 0 hc
-    have s1 : (src + ss).toNat = src.toNat + ss.toNat := uadd (by omega)
-    have d1 : (d + ds).toNat = d.toNat + ds.toNat := uadd (by omega)
-    copyStep hN hT P ss ds hss hds (src + ss)
-      (lineSet v d (P.uget src (by omega) hN) (by omega)) (d + ds) (cnt - 1)
-      (fun m hm => by have := hs (m + 1) (by omega); rw [Nat.succ_mul] at this; omega)
-      (fun m hm => by have := hd (m + 1) (by omega); rw [Nat.succ_mul] at this; omega)
-  else v
-termination_by cnt.toNat
-decreasing_by rw [hc1]; omega
 
 /-- The fused sweep from odd-class position `i ≥ 1` of a line `v[vb, vb + n)`: `e` is the
 result at `i − 1`, `h` the input at `i`, `dst` the plane cell of position `i`. -/
@@ -587,290 +422,19 @@ stored into the plane cells `dst, dst + st, …`. -/
     (P.uset dst (if par = 1 then a >>> 1 else a) (by omega) hN, ok)
   else (P, ok)
 
-/-- What the loops know about one axis `[a0, a1)` of a level: its length, start parity and
-number of low (even-position) samples as machine words. -/
-structure Axis (a0 a1 : Nat) (n par sn : USize) : Prop where
-  /-- Length. -/
-  len : n.toNat = a1 - a0
-  /-- Start parity. -/
-  parity : par.toNat = a0 % 2
-  /-- Low samples. -/
-  low : sn.toNat = (a1 + 1) / 2 - (a0 + 1) / 2
-
-/-- `1 − par`. -/
-private theorem Axis.flip {a0 a1 : Nat} {n par sn : USize} (A : Axis a0 a1 n par sn) :
-    (1 - par).toNat = 1 - a0 % 2 := by
-  have := A.parity
-  rw [USize.toNat_sub_of_le _ _ (by rw [USize.le_iff_toNat_le, u1]; omega), u1, A.parity]
-
-/-- `n − sn`. -/
-private theorem Axis.high {a0 a1 : Nat} {n par sn : USize} (A : Axis a0 a1 n par sn) :
-    (n - sn).toNat = (a1 - a0) - ((a1 + 1) / 2 - (a0 + 1) / 2) := by
-  have := A.len; have := A.low
-  rw [USize.toNat_sub_of_le _ _ (by rw [USize.le_iff_toNat_le]; omega), A.len, A.low]
-
-/-- Loads one row interleaved: the low half from `base`, the high half from `base + sn`. -/
-@[inline] def loadRowWord {N T a0 a1 : Nat} (hN : N < 1073741824) (hT : T < 1073741824)
-    (n par sn : USize) (A : Axis a0 a1 n par sn) (hn : a1 - a0 ≤ T) (P : Cells N) (base : USize)
-    (hb : base.toNat + (a1 - a0) ≤ N) (v : Vector Int32 T) : Vector Int32 T :=
-  have h1 : (1 : USize).toNat < 1073741824 := by rw [u1]; omega
-  have h2 : (2 : USize).toNat < 1073741824 := by rw [u2]; omega
-  have := A.len; have := A.low
-  copyStep hN hT P 1 2 h1 h2 (base + sn)
-    (copyStep hN hT P 1 2 h1 h2 base v par sn
-      (fun m hm => by rw [u1]; omega) (fun m hm => by rw [u2, A.parity]; omega))
-    (1 - par) (n - sn)
-    (fun m hm => by rw [A.high] at hm; rw [uadd (by omega), u1]; omega)
-    (fun m hm => by rw [A.high] at hm; rw [u2, A.flip]; omega)
-
-/-- `HOR_SR` (F.3.4) on `cnt` rows, the first starting at cell `base`. -/
-def rowsWord {N T a0 a1 : Nat} (hN : N < 1073741824) (hT : T < 1073741824) (n par sn pw : USize)
-    (A : Axis a0 a1 n par sn) (hn : a1 - a0 ≤ T) (hW : a1 - a0 ≤ pw.toNat)
-    (hpw : pw.toNat < 1073741824) (P : Cells N) (v : Vector Int32 T) (ok : Bool)
-    (base cnt : USize) (hb : ∀ y, y < cnt.toNat → base.toNat + y * pw.toNat + pw.toNat ≤ N) :
-    Cells N × Vector Int32 T × Bool :=
-  if h : 0 < cnt then
-    have hc : 0 < cnt.toNat := by rw [USize.lt_iff_toNat_lt, u0] at h; exact h
-    have hc1 : (cnt - 1).toNat = cnt.toNat - 1 := by
-      rw [USize.toNat_sub_of_le _ _ (by rw [USize.le_iff_toNat_le, u1]; omega), u1]
-    have b0 := hb 0 hc
-    have b1 : (base + pw).toNat = base.toNat + pw.toNat := uadd (by omega)
-    let v := loadRowWord hN hT n par sn A hn P base (by omega) v
-    let s := lineTo hN hT v n par 0 1 (by rw [u0, A.len]; omega) (by rw [u1]; omega) P base ok
-      (fun m hm => by rw [A.len] at hm; rw [u1]; omega)
-    rowsWord hN hT n par sn pw A hn hW hpw s.1 v s.2 (base + pw) (cnt - 1)
-      (fun y hy => by have := hb (y + 1) (by omega); rw [Nat.succ_mul] at this; omega)
-  else (P, v, ok)
-termination_by cnt.toNat
-decreasing_by rw [hc1]; omega
-
-/-- Loads `cnt` plane rows of a batch of `bw` columns, from cell `src`, into line positions
-`d, d + 2, …` of the `bw` column lines `[c·H, c·H + H)`. -/
-def copyCols {N T : Nat} (hN : N < 1073741824) (hT : T < 1073741824) (P : Cells N)
-    (pw bw H : USize) (hpw : pw.toNat < 1073741824) (hbT : bw.toNat * H.toNat ≤ T)
-    (hH : H.toNat < 1073741824) (src : USize) (v : Vector Int32 T) (d cnt : USize)
-    (hs : ∀ m, m < cnt.toNat → src.toNat + m * pw.toNat + bw.toNat ≤ N)
-    (hd : ∀ m, m < cnt.toNat → d.toNat + 2 * m < H.toNat) : Vector Int32 T :=
-  if h : 0 < cnt then
-    have hc : 0 < cnt.toNat := by rw [USize.lt_iff_toNat_lt, u0] at h; exact h
-    have hc1 : (cnt - 1).toNat = cnt.toNat - 1 := by
-      rw [USize.toNat_sub_of_le _ _ (by rw [USize.le_iff_toNat_le, u1]; omega), u1]
-    have s0 := hs 0 hc
-    have d0 := hd 0 hc
-    have s1 : (src + pw).toNat = src.toNat + pw.toNat := uadd (by omega)
-    have d1 : (d + 2).toNat = d.toNat + 2 := uadd2 (by omega)
-    copyCols hN hT P pw bw H hpw hbT hH (src + pw)
-      (copyStep hN hT P 1 H (by rw [u1]; omega) hH src v d bw
-        (fun m hm => by rw [u1]; omega)
-        (fun m hm => by
-          have := idx_lt (show d.toNat < H.toNat by omega) hm
-          rw [Nat.mul_comm H.toNat] at this; omega)) (d + 2) (cnt - 1)
-      (fun m hm => by have := hs (m + 1) (by omega); rw [Nat.succ_mul] at this; omega)
-      (fun m hm => by have := hd (m + 1) (by omega); omega)
-  else v
-termination_by cnt.toNat
-decreasing_by rw [hc1]; omega
-
-/-- Lifts `cnt` column lines of length `H`, the first at line position `vb`, and stores each
-into its plane column (`dst, dst + 1, …`). -/
-def colLinesTo {N T : Nat} (hN : N < 1073741824) (hT : T < 1073741824) (v : Vector Int32 T)
-    (H par pw : USize) (hpw : pw.toNat < 1073741824) (P : Cells N) (ok : Bool)
-    (vb dst cnt : USize) (hv : vb.toNat + cnt.toNat * H.toNat ≤ T)
-    (hd : ∀ m, m < H.toNat → dst.toNat + cnt.toNat + m * pw.toNat ≤ N) : Cells N × Bool :=
-  if h : 0 < cnt then
-    have hc : 0 < cnt.toNat := by rw [USize.lt_iff_toNat_lt, u0] at h; exact h
-    have hc1 : (cnt - 1).toNat = cnt.toNat - 1 := by
-      rw [USize.toNat_sub_of_le _ _ (by rw [USize.le_iff_toNat_le, u1]; omega), u1]
-    have hv' : vb.toNat + (cnt.toNat - 1) * H.toNat + H.toNat ≤ T := by
-      have : cnt.toNat * H.toNat = (cnt.toNat - 1) * H.toNat + H.toNat := by
-        rw [← Nat.succ_mul]; congr 1; omega
-      omega
-    let s := lineTo hN hT v H par vb pw (by omega) hpw P dst ok
-      (fun m hm => by have := hd m hm; omega)
-    if h1 : 1 < cnt then
-      have h1' : 1 < cnt.toNat := by rw [USize.lt_iff_toNat_lt, u1] at h1; exact h1
-      have v1 : (vb + H).toNat = vb.toNat + H.toNat := uadd (by omega)
-      if hH : 0 < H then
-        have hH' : 0 < H.toNat := by rw [USize.lt_iff_toNat_lt, u0] at hH; exact hH
-        have e1 : (dst + 1).toNat = dst.toNat + 1 := uadd1 (by have := hd 0 hH'; omega)
-        colLinesTo hN hT v H par pw hpw s.1 s.2 (vb + H) (dst + 1) (cnt - 1)
-          (by rw [v1, hc1]; omega) (fun m hm => by have := hd m hm; omega)
-      else s
-    else s
-  else (P, ok)
-termination_by cnt.toNat
-decreasing_by rw [hc1]; omega
-
-/-- Width of the column batch at `x`: `min batch (W − x)`. -/
-@[inline] def batchWord (W x : USize) : USize := if x + 8 ≤ W then 8 else W - x
-
-private theorem batchWord_eq {W x : USize} (hW : W.toNat < 1073741824) (hx : x < W) :
-    (batchWord W x).toNat = min batch (W.toNat - x.toNat) := by
-  have hx' := USize.lt_iff_toNat_lt.mp hx
-  have h8 : (8 : USize).toNat = 8 := USize.toNat_ofNat_of_lt_32 (by decide)
-  have e : (x + 8).toNat = x.toNat + 8 := by rw [uadd (by omega), h8]
-  unfold batchWord batch
-  split
-  · rename_i h; rw [USize.le_iff_toNat_le, e] at h; omega
-  · rename_i h; rw [USize.le_iff_toNat_le, e] at h
-    rw [USize.toNat_sub_of_le _ _ (by rw [USize.le_iff_toNat_le]; omega)]; omega
-
-/-- Loads the batch of `bw` columns from column `x`, each interleaved. -/
-@[inline] def loadColsWord {N T a0 a1 : Nat} (hN : N < 1073741824) (hT : T < 1073741824)
-    (n par sn pw : USize) (A : Axis a0 a1 n par sn) (hpw : pw.toNat < 1073741824)
-    (hH : (a1 - a0) * pw.toNat ≤ N) (P : Cells N) (x bw : USize)
-    (hx : x.toNat + bw.toNat ≤ pw.toNat) (hbT : bw.toNat * (a1 - a0) ≤ T)
-    (hn : a1 - a0 < 1073741824) (v : Vector Int32 T) : Vector Int32 T :=
-  have := A.len; have := A.low
-  have row : ∀ m, m < a1 - a0 → m * pw.toNat + pw.toNat ≤ N := fun m hm => by
-    have := Nat.mul_le_mul_right pw.toNat (show m + 1 ≤ a1 - a0 from hm)
-    rw [Nat.succ_mul] at this; omega
-  have hsn : n.toNat - sn.toNat ≠ 0 → sn.toNat * pw.toNat + pw.toNat ≤ N :=
-    fun h => row _ (by omega)
-  let v := copyCols hN hT P pw bw n hpw (by rw [A.len]; exact hbT) (by omega) x v par sn
-    (fun m hm => by have := row m (by omega); omega) (fun m hm => by rw [A.parity]; omega)
-  if h : 0 < n - sn then
-    have h' : n.toNat - sn.toNat ≠ 0 := by
-      rw [USize.lt_iff_toNat_lt, u0, A.high] at h; omega
-    have h2 := hsn h'
-    have e1 : (sn * pw).toNat = sn.toNat * pw.toNat := umul (by omega)
-    have e2 : (x + sn * pw).toNat = x.toNat + sn.toNat * pw.toNat := by
-      rw [uadd (by omega), e1]
-    copyCols hN hT P pw bw n hpw (by rw [A.len]; exact hbT) (by omega) (x + sn * pw) v
-      (1 - par) (n - sn)
-      (fun m hm => by
-        rw [A.high] at hm
-        have := row (sn.toNat + m) (by omega)
-        rw [Nat.add_mul] at this; omega)
-      (fun m hm => by rw [A.high] at hm; rw [A.flip]; omega)
-  else v
-
-/-- `VER_SR` (F.3.5) on columns `x, …, W − 1`, in batches of up to `batch` columns. -/
-def colsWord {N T a0 a1 : Nat} (hN : N < 1073741824) (hT : T < 1073741824) (n par sn pw W : USize)
-    (A : Axis a0 a1 n par sn) (hpw : pw.toNat < 1073741824) (hH : (a1 - a0) * pw.toNat ≤ N)
-    (hW : W.toNat ≤ pw.toNat) (hbT : batch * (a1 - a0) ≤ T) (P : Cells N) (v : Vector Int32 T)
-    (ok : Bool) (x : USize) : Cells N × Vector Int32 T × Bool :=
-  if hx : x < W then
-    have hx' := USize.lt_iff_toNat_lt.mp hx
-    let bw := batchWord W x
-    have hb : bw.toNat = min batch (W.toNat - x.toNat) := batchWord_eq (by omega) hx
-    have hle : x.toNat + bw.toNat ≤ W.toNat := by
-      have := Nat.min_le_right batch (W.toNat - x.toNat); omega
-    have hbw : bw.toNat * (a1 - a0) ≤ T :=
-      Nat.le_trans (Nat.mul_le_mul_right _ (by rw [hb]; exact Nat.min_le_left _ _)) hbT
-    have e1 : (x + bw).toNat = x.toNat + bw.toNat := uadd (by omega)
-    have pos : 0 < bw.toNat := by rw [hb]; simp only [batch]; omega
-    let v := loadColsWord hN hT n par sn pw A hpw hH P x bw (by omega) hbw
-      (by simp only [batch] at hbT; omega) v
-    let s := colLinesTo hN hT v n par pw hpw P ok 0 x bw
-      (by rw [u0, A.len]; omega)
-      (fun m hm => by
-        rw [A.len] at hm
-        have := Nat.mul_le_mul_right pw.toNat (show m + 1 ≤ a1 - a0 from hm)
-        rw [Nat.succ_mul] at this; omega)
-    colsWord hN hT n par sn pw W A hpw hH hW hbT s.1 v s.2 (x + bw)
-  else (P, v, ok)
-termination_by W.toNat - x.toNat
-decreasing_by rw [e1]; omega
-
-private theorem ofNat_small {n : Nat} (h : n < 4294967296) : (USize.ofNat n).toNat = n :=
-  USize.toNat_ofNat_of_lt' (Nat.lt_of_lt_of_le h USize.le_size)
-
-/-- The axis words of `[a0, a1)`. -/
-private theorem axis_of (a0 a1 : Nat) (h : a1 - a0 < 1073741824) :
-    Axis a0 a1 (USize.ofNat (a1 - a0)) (USize.ofNat (a0 % 2))
-      (USize.ofNat ((a1 + 1) / 2 - (a0 + 1) / 2)) :=
-  ⟨ofNat_small (by omega), ofNat_small (by omega), ofNat_small (by omega)⟩
-
-/-- One level: `HOR_SR` then `VER_SR` on the rectangle `r`. -/
-def levelWord {N T : Nat} (hN : N < 1073741824) (hT : T < 1073741824) (r : Rect) (pw : Nat)
-    (hW : r.x1 - r.x0 ≤ pw) (hH : (r.y1 - r.y0) * pw ≤ N) (hpw : pw < 1073741824)
-    (hT1 : batch * (r.y1 - r.y0) ≤ T) (hT2 : r.x1 - r.x0 ≤ T) (P : Cells N)
-    (v : Vector Int32 T) (ok : Bool) : Cells N × Vector Int32 T × Bool :=
-  have hy : r.y1 - r.y0 < 1073741824 := by simp only [batch] at hT1; omega
-  have epw : (USize.ofNat pw).toNat = pw := ofNat_small (by omega)
-  have ew : (USize.ofNat (r.x1 - r.x0)).toNat = r.x1 - r.x0 := ofNat_small (by omega)
-  have eh : (USize.ofNat (r.y1 - r.y0)).toNat = r.y1 - r.y0 := ofNat_small (by omega)
-  let s := rowsWord hN hT _ _ _ (USize.ofNat pw) (axis_of r.x0 r.x1 (by omega)) hT2
-    (by omega) (by omega) P v ok 0 (USize.ofNat (r.y1 - r.y0)) (fun y hy => by
-      have := Nat.mul_le_mul_right pw (show y + 1 ≤ r.y1 - r.y0 by omega)
-      rw [Nat.succ_mul] at this; rw [u0, epw]; omega)
-  colsWord hN hT _ _ _ (USize.ofNat pw) (USize.ofNat (r.x1 - r.x0)) (axis_of r.y0 r.y1 hy)
-    (by omega) (by rw [epw]; exact hH) (by omega) hT1 s.1 s.2.1 s.2.2 0
-
-/-- Runs levels `k, k − 1, …, 1` (compiled form of `levels`). -/
-def levelsWord {N T : Nat} (hN : N < 1073741824) (hT : T < 1073741824) (tc : Rect) (pw : Nat)
-    (hpw : tc.x1 - tc.x0 ≤ pw) (hph : (tc.y1 - tc.y0) * pw ≤ N) (hpos : pw < 1073741824)
-    (hT1 : batch * (tc.y1 - tc.y0) ≤ T) (hT2 : tc.x1 - tc.x0 ≤ T) :
-    Nat → Cells N → Vector Int32 T → Bool → Cells N × Bool
-  | 0, P, _, ok => (P, ok)
-  | k + 1, P, v, ok =>
-    have hr := halfN_le tc k
-    let s := levelWord hN hT (halfN tc k) pw (Nat.le_trans hr.1 hpw)
-      (Nat.le_trans (Nat.mul_le_mul_right _ hr.2) hph) hpos
-      (Nat.le_trans (Nat.mul_le_mul_left _ hr.2) hT1) (Nat.le_trans hr.1 hT2) P v ok
-    levelsWord hN hT tc pw hpw hph hpos hT1 hT2 k s.1 s.2.1 s.2.2
-
-/-- `idwt53Fast` with the fused word-indexed loops; planes of `2^30` or more cells (or a line
-buffer that long) run `idwt53Fast` itself. Equal to `idwt53Fast` (`idwt53Fast_eq_word`).
-Its one scratch allocation is a line buffer of `max width (batch · height)` boxed scalars,
-8 bytes each: the same length as the packed scratch of `idwt53Fast`, twice its bytes. -/
+/-- `idwt53Fast` with the shared word-indexed loops around `lineTo` (`DWTLines.idwtWord`; large
+planes run `idwt53Fast` itself). Equal to `idwt53Fast` (`idwt53Fast_eq_word`). Its line buffer
+has the length of the packed scratch of `idwt53Fast` and twice its bytes. -/
 def idwt53Word (p : Plane) (tc : Rect) (nl : Nat) : Option Plane :=
-  if hw : p.width = tc.x1 - tc.x0 ∧ p.height = tc.y1 - tc.y0 then
-    if hz : p.width = 0 ∨ p.height = 0 then some p
-    else
-      let N := p.width * p.height
-      let T := max p.width (batch * p.height)
-      if hg : N < 1073741824 ∧ T < 1073741824 then
-        let s := levelsWord hg.1 hg.2 tc p.width (by omega)
-          (by rw [← hw.2, Nat.mul_comm]; exact Nat.le_refl _)
-          (Nat.lt_of_le_of_lt (Nat.le_max_left _ _) hg.2)
-          (by rw [← hw.2]; exact Nat.le_max_right _ _)
-          (by rw [← hw.1]; exact Nat.le_max_left _ _)
-          nl ⟨p.data, p.size_eq⟩ (Vector.replicate T 0) true
-        if s.2 then some { width := p.width, height := p.height, data := s.1.1, size_eq := s.1.2 }
-        else none
-      else idwt53Fast p tc nl
-  else none
+  idwtWord (@lineTo) (fun _ => idwt53Fast p tc nl) p tc nl
 
 /-! ## `idwt53Word = idwt53Fast`
 
-Both level loops are reduced to one closed form per pass (`rowOut`, `colOut`: what every cell
-holds after the pass as a function of the cells before it, and when the flag survives). Equal
-cells are equal bytes, so the two options are equal. -/
+`outV` and `outOk` are the values and the flag the 5/3 leaves of a line (`op53`). The kernel
+`lineTo` computes them (`lineTo_cells`), and so do the reference loops (`levels_cf`);
+`DWTLines.idwtWord_eq` concludes. -/
 
 section WordProof
-
-/-- Cell `i` of a buffer (0 out of range). -/
-private def rdb {N : Nat} (b : Buf N) (i : Nat) : Int32 := if h : i < N then b.get i h else 0
-
-private theorem rdb_get {N : Nat} (b : Buf N) (i : Nat) (h : i < N) : b.get i h = rdb b i := by
-  simp only [rdb, h, ↓reduceDIte]
-
-private theorem rdb_set {N : Nat} (b : Buf N) (i : Nat) (v : Int32) (h : i < N) (j : Nat) :
-    rdb (b.set i v h) j = if i = j then v else rdb b j := by
-  unfold rdb
-  by_cases hj : j < N
-  · simp only [hj, ↓reduceDIte, Buf.get_set]
-  · have : i ≠ j := by omega
-    simp only [hj, this, ↓reduceDIte, ↓reduceIte]
-
-private theorem ift {α : Type} {c : Prop} [Decidable c] (h : c) {a b : α} :
-    (if c then a else b) = a := by simp only [h, ↓reduceIte]
-
-private theorem iff' {α : Type} {c : Prop} [Decidable c] (h : ¬c) {a b : α} :
-    (if c then a else b) = b := by simp only [h, ↓reduceIte]
-
-private theorem idx_inj' {x x' y y' w : Nat} (hx : x < w) (hx' : x' < w)
-    (h : y * w + x = y' * w + x') : y = y' ∧ x = x' := by
-  have hy : y = y' := by
-    rcases Nat.lt_trichotomy y y' with hl | he | hg
-    · have : (y + 1) * w ≤ y' * w := Nat.mul_le_mul_right _ hl
-      rw [Nat.succ_mul] at this; omega
-    · exact he
-    · have : (y' + 1) * w ≤ y * w := Nat.mul_le_mul_right _ hg
-      rw [Nat.succ_mul] at this; omega
-  subst hy; exact ⟨rfl, by omega⟩
 
 /-! ### The line operator -/
 
@@ -889,12 +453,6 @@ private def outV (n par : Nat) (g : Nat → Int32) (k : Nat) : Int32 :=
 /-- Every narrowing of the line fits. -/
 private def outOk (n par : Nat) (g : Nat → Int32) : Prop :=
   2 ≤ n → ∀ k, k < n → fits (if k % 2 = par % 2 then eW n g k else oW n g k) = true
-
-private theorem lnb_lt {n k : Nat} (hn : 2 ≤ n) (hk : k < n) : lnb k < n := by
-  unfold lnb; split <;> omega
-
-private theorem rnb_lt {n k : Nat} (hn : 2 ≤ n) (hk : k < n) : rnb n k < n := by
-  unfold rnb; split <;> omega
 
 private theorem eW_congr {n : Nat} {g g' : Nat → Int32} (h : ∀ k, k < n → g k = g' k)
     (hn : 2 ≤ n) (k : Nat) (hk : k < n) : eW n g k = eW n g' k := by
@@ -1164,119 +722,22 @@ private theorem storeCols_cells {N T : Nat} (pw : Nat) (hN : N = pw * (N / pw)) 
       ↓reduceIte]
 termination_by (H - i, bw - c)
 
-/-! ### Closed form of a pass -/
-
-/-- Row `yy` of a level, interleaved. -/
-private def rowG (pw a0 a1 : Nat) (p : Nat → Int32) (yy k : Nat) : Int32 :=
-  p (yy * pw + srcIdx a0 ((a1 + 1) / 2 - (a0 + 1) / 2) k)
-
-/-- Column `xx` of a level, interleaved. -/
-private def colG (pw a0 a1 : Nat) (p : Nat → Int32) (xx k : Nat) : Int32 :=
-  p (srcIdx a0 ((a1 + 1) / 2 - (a0 + 1) / 2) k * pw + xx)
-
-/-- `q`, `ok'` are the cells and flag after `HOR_SR` on rows `[y, H)` from `p`, `ok`. -/
-private structure RowCF (pw a0 a1 y H : Nat) (p q : Nat → Int32) (ok ok' : Bool) : Prop where
-  cell : ∀ yy xx, xx < pw → q (yy * pw + xx) =
-    if y ≤ yy ∧ yy < H ∧ xx < a1 - a0 then outV (a1 - a0) (a0 % 2) (rowG pw a0 a1 p yy) xx
-    else p (yy * pw + xx)
-  flag : ok' = true ↔ ok = true ∧
-    ∀ yy, y ≤ yy → yy < H → outOk (a1 - a0) (a0 % 2) (rowG pw a0 a1 p yy)
-
-/-- `q`, `ok'` are the cells and flag after `VER_SR` on columns `[x, W)` from `p`, `ok`. -/
-private structure ColCF (pw a0 a1 x W : Nat) (p q : Nat → Int32) (ok ok' : Bool) : Prop where
-  cell : ∀ yy xx, xx < pw → q (yy * pw + xx) =
-    if x ≤ xx ∧ xx < W ∧ yy < a1 - a0 then outV (a1 - a0) (a0 % 2) (colG pw a0 a1 p xx) yy
-    else p (yy * pw + xx)
-  flag : ok' = true ↔ ok = true ∧
-    ∀ xx, x ≤ xx → xx < W → outOk (a1 - a0) (a0 % 2) (colG pw a0 a1 p xx)
-
-private theorem RowCF.none {pw a0 a1 y H : Nat} (h : H ≤ y) (p : Nat → Int32) (ok : Bool) :
-    RowCF pw a0 a1 y H p p ok ok :=
-  ⟨fun yy xx _ => by rw [iff' (by omega)], ⟨fun h' => ⟨h', fun yy h1 h2 => absurd h2 (by omega)⟩,
-    fun h' => h'.1⟩⟩
-
-private theorem ColCF.none {pw a0 a1 x W : Nat} (h : W ≤ x) (p : Nat → Int32) (ok : Bool) :
-    ColCF pw a0 a1 x W p p ok ok :=
-  ⟨fun yy xx _ => by rw [iff' (by omega)], ⟨fun h' => ⟨h', fun yy h1 h2 => absurd h2 (by omega)⟩,
-    fun h' => h'.1⟩⟩
-
-private theorem RowCF.comp {pw a0 a1 y m H : Nat} {p r q : Nat → Int32} {ok o1 o2 : Bool}
-    (hW : a1 - a0 ≤ pw) (h1 : y ≤ m) (h2 : m ≤ H) (A : RowCF pw a0 a1 y m p r ok o1)
-    (B : RowCF pw a0 a1 m H r q o1 o2) : RowCF pw a0 a1 y H p q ok o2 := by
-  have same : ∀ yy, m ≤ yy → ∀ k, k < a1 - a0 → rowG pw a0 a1 r yy k = rowG pw a0 a1 p yy k := by
-    intro yy hy k hk
-    unfold rowG
-    rw [A.cell _ _ (Nat.lt_of_lt_of_le (srcIdx_lt hk) hW), iff' (by omega)]
-  refine ⟨fun yy xx hx => ?_, ?_⟩
-  · rw [B.cell yy xx hx]
-    by_cases hb : m ≤ yy ∧ yy < H ∧ xx < a1 - a0
-    · rw [ift hb, ift (by omega), outV_congr (same yy hb.1) xx hb.2.2]
-    · rw [iff' hb, A.cell yy xx hx]
-      by_cases ha : y ≤ yy ∧ yy < m ∧ xx < a1 - a0
-      · rw [ift ha, ift (by omega)]
-      · rw [iff' ha, iff' (by omega)]
-  · rw [B.flag, A.flag, and_assoc]
-    refine and_congr_right fun _ => ⟨fun ⟨u, w⟩ yy l1 l2 => ?_, fun u => ⟨fun yy l1 l2 => u yy l1 (by omega),
-      fun yy l1 l2 => (outOk_congr (same yy l1)).mpr (u yy (by omega) l2)⟩⟩
-    by_cases hy : yy < m
-    · exact u yy l1 hy
-    · exact (outOk_congr (same yy (by omega))).mp (w yy (by omega) l2)
-
-private theorem ColCF.comp {pw a0 a1 x m W : Nat} {p r q : Nat → Int32} {ok o1 o2 : Bool}
-    (hW : W ≤ pw) (h1 : x ≤ m) (h2 : m ≤ W) (A : ColCF pw a0 a1 x m p r ok o1)
-    (B : ColCF pw a0 a1 m W r q o1 o2) : ColCF pw a0 a1 x W p q ok o2 := by
-  have same : ∀ xx, m ≤ xx → xx < W → ∀ k, k < a1 - a0 →
-      colG pw a0 a1 r xx k = colG pw a0 a1 p xx k := by
-    intro xx hx hx' k hk
-    unfold colG
-    rw [A.cell _ _ (by omega), iff' (by omega)]
-  refine ⟨fun yy xx hx => ?_, ?_⟩
-  · rw [B.cell yy xx hx]
-    by_cases hb : m ≤ xx ∧ xx < W ∧ yy < a1 - a0
-    · rw [ift hb, ift (by omega), outV_congr (same xx hb.1 hb.2.1) yy hb.2.2]
-    · rw [iff' hb, A.cell yy xx hx]
-      by_cases ha : x ≤ xx ∧ xx < m ∧ yy < a1 - a0
-      · rw [ift ha, ift (by omega)]
-      · rw [iff' ha, iff' (by omega)]
-  · rw [B.flag, A.flag, and_assoc]
-    refine and_congr_right fun _ => ⟨fun ⟨u, w⟩ yy l1 l2 => ?_, fun u => ⟨fun yy l1 l2 => u yy l1 (by omega),
-      fun yy l1 l2 => (outOk_congr (same yy l1 l2)).mpr (u yy (by omega) l2)⟩⟩
-    by_cases hy : yy < m
-    · exact u yy l1 hy
-    · exact (outOk_congr (same yy (by omega) l2)).mp (w yy (by omega) l2)
-
-/-- Two closed-form row passes from equal cells and flags agree. -/
-private theorem RowCF.agree {pw a0 a1 y H : Nat} {p q q' : Nat → Int32} {ok o o' : Bool}
-    (hpw : 0 < pw) (A : RowCF pw a0 a1 y H p q ok o) (B : RowCF pw a0 a1 y H p q' ok o') :
-    q = q' ∧ o = o' := by
-  refine ⟨funext fun j => ?_, Bool.eq_iff_iff.mpr (A.flag.trans B.flag.symm)⟩
-  have := A.cell (j / pw) (j % pw) (Nat.mod_lt _ hpw)
-  rw [← B.cell (j / pw) (j % pw) (Nat.mod_lt _ hpw), Nat.mul_comm, Nat.div_add_mod] at this
-  exact this
-
-/-- Two closed-form column passes from equal cells and flags agree. -/
-private theorem ColCF.agree {pw a0 a1 x W : Nat} {p q q' : Nat → Int32} {ok o o' : Bool}
-    (hpw : 0 < pw) (A : ColCF pw a0 a1 x W p q ok o) (B : ColCF pw a0 a1 x W p q' ok o') :
-    q = q' ∧ o = o' := by
-  refine ⟨funext fun j => ?_, Bool.eq_iff_iff.mpr (A.flag.trans B.flag.symm)⟩
-  have := A.cell (j / pw) (j % pw) (Nat.mod_lt _ hpw)
-  rw [← B.cell (j / pw) (j % pw) (Nat.mod_lt _ hpw), Nat.mul_comm, Nat.div_add_mod] at this
-  exact this
-
-private theorem RowCF.cast {pw pw' a0 a1 y H : Nat} {p p' q : Nat → Int32} {ok o : Bool}
-    (A : RowCF pw a0 a1 y H p q ok o) (h1 : pw = pw') (h2 : p = p') :
-    RowCF pw' a0 a1 y H p' q ok o := by subst h1 h2; exact A
-
-private theorem ColCF.cast {pw pw' a0 a1 x x' W W' : Nat} {p p' q : Nat → Int32}
-    {ok ok' o : Bool} (A : ColCF pw a0 a1 x W p q ok o) (h1 : pw = pw') (h2 : x = x')
-    (h3 : W = W') (h4 : p = p') (h5 : ok = ok') : ColCF pw' a0 a1 x' W' p' q ok' o := by
-  subst h1 h2 h3 h4 h5; exact A
-
 /-! ### The reference passes in closed form -/
+
+private theorem outOk_small {n par : Nat} {g : Nat → Int32} (h : n < 2) : outOk n par g :=
+  fun h2 => absurd h2 (by omega)
+
+/-- The 5/3 line operator. -/
+private abbrev op53 : LineOp where
+  val := outV
+  fits := outOk
+  val_congr := outV_congr
+  fits_congr := outOk_congr
+  fits_small := outOk_small
 
 private theorem rowPass_cf {N T : Nat} (pw : Nat) (hN : N = pw * (N / pw)) (u0 u1 H : Nat)
     (hW : u1 - u0 ≤ pw) (hH : H ≤ N / pw) (hT : u1 - u0 ≤ T) (P : Buf N) (tmp : Buf T) (ok : Bool)
-    (y : Nat) : RowCF pw u0 u1 y H (rdb P) (rdb (rowPass pw hN u0 u1 H hW hH hT P tmp ok y).1) ok
+    (y : Nat) : RowCF op53 pw u0 u1 y H (rdb P) (rdb (rowPass pw hN u0 u1 H hW hH hT P tmp ok y).1) ok
       (rowPass pw hN u0 u1 H hW hH hT P tmp ok y).2.2 := by
   rw [rowPass]
   split
@@ -1353,7 +814,7 @@ private theorem colBatch_cf {N T : Nat} (pw : Nat) (hN : N = pw * (N / pw)) (v0 
     (tmp : Buf T) (ok : Bool) (s : Buf T × Bool)
     (hs : s = liftCols (v1 - v0) (v0 % 2) bw hbw
       (loadCols pw hN v0 v1 x bw hx hH hbw P tmp 0 0) ok 0) :
-    ColCF pw v0 v1 x (x + bw) (rdb P)
+    ColCF op53 pw v0 v1 x (x + bw) (rdb P)
       (rdb (storeCols pw hN (v1 - v0) x bw hx hH hbw s.1 P 0 0)) ok s.2 := by
   subst hs
   have L := loadCols_cells pw hN v0 v1 x bw hx hH hbw P tmp 0 0
@@ -1380,7 +841,7 @@ private theorem colBatch_cf {N T : Nat} (pw : Nat) (hN : N = pw * (N / pw)) (v0 
 
 private theorem colPass_cf {N T : Nat} (pw : Nat) (hN : N = pw * (N / pw)) (W v0 v1 : Nat)
     (hW : W ≤ pw) (hH : v1 - v0 ≤ N / pw) (hT : batch * (v1 - v0) ≤ T) (P : Buf N) (tmp : Buf T)
-    (ok : Bool) (x : Nat) : ColCF pw v0 v1 x W (rdb P)
+    (ok : Bool) (x : Nat) : ColCF op53 pw v0 v1 x W (rdb P)
       (rdb (colPass pw hN W v0 v1 hW hH hT P tmp ok x).1) ok
       (colPass pw hN W v0 v1 hW hH hT P tmp ok x).2.2 := by
   rw [colPass]
@@ -1398,118 +859,7 @@ private theorem colPass_cf {N T : Nat} (pw : Nat) (hN : N = pw * (N / pw)) (W v0
 termination_by W - x
 decreasing_by omega
 
-/-! ### The word loops in closed form -/
-
-/-- The cells of a packed array as a one-row buffer. -/
-private def Cells.buf {N : Nat} (d : Cells N) : Buf N :=
-  ⟨⟨N, 1, d.1, by rw [Nat.mul_one]; exact d.2⟩, Nat.mul_one _⟩
-
-/-- Cell `i` of a packed array (0 out of range). -/
-private def rdc {N : Nat} (d : Cells N) (i : Nat) : Int32 := rdb d.buf i
-
-/-- Position `i` of a line (0 out of range). -/
-private def rdl {T : Nat} (v : Vector Int32 T) (i : Nat) : Int32 := if h : i < T then v[i] else 0
-
-private theorem bget_of (a : ByteArray) (i : USize) (k : Nat) (e : i.toNat = k)
-    (h : i.toNat < a.size) (h' : k < a.size) : a.uget i h = a.get k h' := by
-  subst e; rfl
-
-private theorem bset_of (a : ByteArray) (i : USize) (v : UInt8) (k : Nat) (e : i.toNat = k)
-    (h : i.toNat < a.size) (h' : k < a.size) : a.uset i v h = a.set k v h' := by
-  subst e; rfl
-
-private theorem uget_rd {N : Nat} (d : Cells N) (i : USize) (h : i.toNat < N)
-    (hN : N < 1073741824) : d.uget i h hN = rdc d i.toNat := by
-  have hs := d.2
-  have e0 := ubyte0 (i := i) (by omega)
-  have e1 := ubyte (i := i) (k := 1) (by omega) (by rw [u1]; omega)
-  have e2 := ubyte (i := i) (k := 2) (by omega) (by rw [u2]; omega)
-  have e3 := ubyte (i := i) (k := 3) (by omega) (by rw [u3]; omega)
-  rw [u1] at e1; rw [u2] at e2; rw [u3] at e3
-  unfold rdc
-  rw [← rdb_get _ _ h]
-  simp only [Cells.uget, Buf.get, Plane.get, Cells.buf]
-  rw [bget_of _ _ _ e0 _ (by omega), bget_of _ _ _ e1 _ (by omega), bget_of _ _ _ e2 _ (by omega),
-    bget_of _ _ _ e3 _ (by omega)]
-
-private theorem uset_buf {N : Nat} (d : Cells N) (i : USize) (v : Int32) (h : i.toNat < N)
-    (hN : N < 1073741824) : (d.uset i v h hN).buf = d.buf.set i.toNat v h := by
-  have hs := d.2
-  have e0 := ubyte0 (i := i) (by omega)
-  have e1 := ubyte (i := i) (k := 1) (by omega) (by rw [u1]; omega)
-  have e2 := ubyte (i := i) (k := 2) (by omega) (by rw [u2]; omega)
-  have e3 := ubyte (i := i) (k := 3) (by omega) (by rw [u3]; omega)
-  rw [u1] at e1; rw [u2] at e2; rw [u3] at e3
-  apply Subtype.ext
-  simp only [Cells.uset, Buf.set, Plane.set, Cells.buf]
-  congr 1
-  rw [bset_of _ _ _ _ e3 _ (by simp only [usize_set]; omega)]
-  congr 1
-  rw [bset_of _ _ _ _ e2 _ (by simp only [usize_set]; omega)]
-  congr 1
-  rw [bset_of _ _ _ _ e1 _ (by simp only [usize_set]; omega)]
-  congr 1
-  rw [bset_of _ _ _ _ e0 _ (by omega)]
-
-private theorem rdc_set {N : Nat} (d : Cells N) (i : USize) (v : Int32) (h : i.toNat < N)
-    (hN : N < 1073741824) (j : Nat) :
-    rdc (d.uset i v h hN) j = if i.toNat = j then v else rdc d j := by
-  unfold rdc
-  rw [uset_buf, rdb_set]
-
-private theorem line_get {T : Nat} (v : Vector Int32 T) (i : USize) (h : i.toNat < T) :
-    v.uget i h = rdl v i.toNat := by
-  simp only [rdl, h, ↓reduceDIte]; rfl
-
-private theorem rdl_set {T : Nat} (v : Vector Int32 T) (i : USize) (x : Int32) (h : i.toNat < T)
-    (j : Nat) : rdl (lineSet v i x h) j = if i.toNat = j then x else rdl v j := by
-  have e : lineSet v i x h = v.set i.toNat x h := rfl
-  rw [e]
-  unfold rdl
-  by_cases hj : j < T
-  · simp only [hj, ↓reduceDIte, Vector.getElem_set]
-  · have : i.toNat ≠ j := by omega
-    simp only [hj, this, ↓reduceDIte, ↓reduceIte]
-
-private theorem copyStep_cells {N T : Nat} (hN : N < 1073741824) (hT : T < 1073741824)
-    (P : Cells N) (ss ds : USize) (hss : ss.toNat < 1073741824) (hds : ds.toNat < 1073741824)
-    (pos : 0 < ds.toNat) (src : USize) (v : Vector Int32 T) (d cnt : USize)
-    (hs : ∀ m, m < cnt.toNat → src.toNat + m * ss.toNat < N)
-    (hd : ∀ m, m < cnt.toNat → d.toNat + m * ds.toNat < T) :
-    (∀ m, m < cnt.toNat → rdl (copyStep hN hT P ss ds hss hds src v d cnt hs hd)
-      (d.toNat + m * ds.toNat) = rdc P (src.toNat + m * ss.toNat)) ∧
-    (∀ j, (∀ m, m < cnt.toNat → j ≠ d.toNat + m * ds.toNat) →
-      rdl (copyStep hN hT P ss ds hss hds src v d cnt hs hd) j = rdl v j) := by
-  rw [copyStep]
-  split
-  · rename_i h
-    have hc : 0 < cnt.toNat := by rw [USize.lt_iff_toNat_lt, u0] at h; exact h
-    have hc1 : (cnt - 1).toNat = cnt.toNat - 1 := by
-      rw [USize.toNat_sub_of_le _ _ (by rw [USize.le_iff_toNat_le, u1]; omega), u1]
-    have s0 := hs 0 hc
-    have d0 := hd 0 hc
-    have s1 : (src + ss).toNat = src.toNat + ss.toNat := uadd (by omega)
-    have d1 : (d + ds).toNat = d.toNat + ds.toNat := uadd (by omega)
-    obtain ⟨r1, r2⟩ := copyStep_cells hN hT P ss ds hss hds pos (src + ss)
-      (lineSet v d (P.uget src (by omega) hN) (by omega)) (d + ds) (cnt - 1)
-      (fun m hm => by have := hs (m + 1) (by omega); rw [Nat.succ_mul] at this; omega)
-      (fun m hm => by have := hd (m + 1) (by omega); rw [Nat.succ_mul] at this; omega)
-    refine ⟨fun m hm => ?_, fun j hj => ?_⟩
-    · cases m with
-      | zero =>
-        rw [r2 _ (fun m _ => by omega), rdl_set, ift (by omega), uget_rd]
-        simp only [Nat.zero_mul, Nat.add_zero]
-      | succ m =>
-        refine (congrArg (rdl _) ?_).trans ((r1 m (by omega)).trans (congrArg (rdc P) ?_))
-        · rw [d1, Nat.succ_mul]; omega
-        · rw [s1, Nat.succ_mul]; omega
-    · rw [r2 j (fun m hm => by have := hj (m + 1) (by omega); rw [Nat.succ_mul] at this; omega),
-        rdl_set, iff' (by have := hj 0 hc; omega)]
-  · rename_i h
-    have hc : cnt.toNat = 0 := by rw [USize.lt_iff_toNat_lt, u0] at h; omega
-    exact ⟨fun m hm => absurd hm (by omega), fun j _ => rfl⟩
-termination_by cnt.toNat
-decreasing_by rw [hc1]; omega
+/-! ### The line kernel in closed form -/
 
 /-- Value of the line operator at a position of a line of length ≥ 2. -/
 private theorem outV_even {n par k : Nat} {g : Nat → Int32} (hn : 2 ≤ n) (h : k % 2 = par % 2) :
@@ -1636,9 +986,6 @@ private theorem fuseLine_cells {N T : Nat} (hN : N < 1073741824) (hT : T < 10737
       ⟨fun h => ⟨h, fun k k1 k2 => absurd k2 (by omega)⟩, fun h => h.1⟩⟩
 termination_by n.toNat - i.toNat
 decreasing_by omega
-
-private theorem outOk_small {n par : Nat} {g : Nat → Int32} (h : n < 2) : outOk n par g :=
-  fun h2 => absurd h2 (by omega)
 
 /-- The line kernel in closed form. -/
 private theorem lineTo_cells {N T : Nat} (hN : N < 1073741824) (hT : T < 1073741824)
@@ -1787,399 +1134,6 @@ private theorem lineTo_cells {N T : Nat} (hN : N < 1073741824) (hT : T < 1073741
       have h1' : n.toNat ≠ 1 := fun h => h1 (USize.toNat_inj.mp (by rw [h, u1]))
       exact ⟨fun m hm => absurd hm (by omega), fun j _ => rfl, by simp only [ho, and_true]⟩
 
-/-- The interleaved position `k` of an axis: low positions have the start's parity. -/
-private theorem srcIdx_low {a0 sn k : Nat} (h : k % 2 = a0 % 2) : srcIdx a0 sn k = k / 2 := by
-  unfold srcIdx; rw [ift (by omega)]
-
-private theorem srcIdx_high {a0 sn k : Nat} (h : k % 2 ≠ a0 % 2) :
-    srcIdx a0 sn k = sn + k / 2 := by
-  unfold srcIdx; rw [iff' (by omega)]
-
-private theorem loadRowWord_cells {N T a0 a1 : Nat} (hN : N < 1073741824) (hT : T < 1073741824)
-    (n par sn : USize) (A : Axis a0 a1 n par sn) (hn : a1 - a0 ≤ T) (P : Cells N) (base : USize)
-    (hb : base.toNat + (a1 - a0) ≤ N) (v : Vector Int32 T) (k : Nat) (hk : k < a1 - a0) :
-    rdl (loadRowWord hN hT n par sn A hn P base hb v) k =
-      rdc P (base.toNat + srcIdx a0 ((a1 + 1) / 2 - (a0 + 1) / 2) k) := by
-  have al := A.len
-  have aw := A.low
-  have h1 : (1 : USize).toNat < 1073741824 := by rw [u1]; omega
-  have h2 : (2 : USize).toNat < 1073741824 := by rw [u2]; omega
-  have sb : (base + sn).toNat = base.toNat + sn.toNat := uadd (by omega)
-  unfold loadRowWord
-  dsimp only
-  obtain ⟨c1, c2⟩ := copyStep_cells hN hT P 1 2 h1 h2 (by rw [u2]; omega) base v par sn
-    (fun m hm => by rw [u1]; omega) (fun m hm => by rw [u2, A.parity]; omega)
-  obtain ⟨d1, d2⟩ := copyStep_cells hN hT P 1 2 h1 h2 (by rw [u2]; omega) (base + sn)
-    (copyStep hN hT P 1 2 h1 h2 base v par sn
-      (fun m hm => by rw [u1]; omega) (fun m hm => by rw [u2, A.parity]; omega))
-    (1 - par) (n - sn)
-    (fun m hm => by rw [A.high] at hm; rw [sb, u1]; omega)
-    (fun m hm => by rw [A.high] at hm; rw [u2, A.flip]; omega)
-  by_cases hp : k % 2 = a0 % 2
-  · rw [srcIdx_low hp, d2 k (fun m hm => by rw [u2, A.flip]; omega)]
-    refine (congrArg (rdl _) ?_).trans ((c1 (k / 2) (by omega)).trans (congrArg (rdc P) ?_))
-    · rw [A.parity, u2]; omega
-    · rw [u1]; omega
-  · rw [srcIdx_high hp]
-    refine (congrArg (rdl _) ?_).trans ((d1 (k / 2) (by rw [A.high]; omega)).trans (congrArg (rdc P) ?_))
-    · rw [A.flip, u2]; omega
-    · rw [sb, u1, aw]; omega
-
-private theorem rowsWord_cf {N T a0 a1 : Nat} (hN : N < 1073741824) (hT : T < 1073741824)
-    (n par sn pw : USize) (A : Axis a0 a1 n par sn) (hn : a1 - a0 ≤ T) (hW : a1 - a0 ≤ pw.toNat)
-    (hpw : pw.toNat < 1073741824) (P : Cells N) (v : Vector Int32 T) (ok : Bool)
-    (base cnt : USize) (hb : ∀ y, y < cnt.toNat → base.toNat + y * pw.toNat + pw.toNat ≤ N)
-    (y H : Nat) (hy : base.toNat = y * pw.toNat) (hH : y + cnt.toNat = H) :
-    RowCF pw.toNat a0 a1 y H (rdc P)
-      (rdc (rowsWord hN hT n par sn pw A hn hW hpw P v ok base cnt hb).1) ok
-      (rowsWord hN hT n par sn pw A hn hW hpw P v ok base cnt hb).2.2 := by
-  rw [rowsWord]
-  split
-  · rename_i h
-    have hc : 0 < cnt.toNat := by rw [USize.lt_iff_toNat_lt, u0] at h; exact h
-    have hc1 : (cnt - 1).toNat = cnt.toNat - 1 := by
-      rw [USize.toNat_sub_of_le _ _ (by rw [USize.le_iff_toNat_le, u1]; omega), u1]
-    have b0 := hb 0 hc
-    have b1 : (base + pw).toNat = base.toNat + pw.toNat := uadd (by omega)
-    have L := loadRowWord_cells hN hT n par sn A hn P base (by omega) v
-    have ap := A.parity
-    obtain ⟨c1, c2, c3⟩ := lineTo_cells hN hT (loadRowWord hN hT n par sn A hn P base (by omega) v)
-      n par 0 1 (by rw [u0, A.len]; omega) (by rw [u1]; omega) (by rw [u1]; omega) P base ok
-      (fun m hm => by rw [A.len] at hm; rw [u1]; omega) (by omega)
-      (rowG pw.toNat a0 a1 (rdc P) y)
-      (fun k hk => by rw [A.len] at hk; rw [u0, Nat.zero_add, L k hk, hy]; rfl)
-    dsimp only
-    refine RowCF.comp hW (Nat.le_succ y) (by omega) ⟨fun yy xx hx => ?_, ?_⟩
-      (rowsWord_cf hN hT n par sn pw A hn hW hpw _ _ _ (base + pw) (cnt - 1) _ (y + 1) H
-        (by rw [b1, hy, Nat.succ_mul]) (by omega))
-    · by_cases hc : yy = y ∧ xx < a1 - a0
-      · obtain ⟨rfl, hx'⟩ := hc
-        rw [ift (by omega), ← A.len, ← ap]
-        refine (congrArg (rdc _) ?_).trans (c1 xx (by rw [A.len]; exact hx'))
-        rw [hy, u1]; omega
-      · rw [iff' (by omega), c2]
-        intro m hm h
-        rw [A.len] at hm
-        rw [hy, u1, Nat.mul_one] at h
-        have := idx_inj' hx (by omega) h
-        exact hc ⟨this.1, by omega⟩
-    · rw [c3, A.len, ap]
-      exact and_congr_right fun _ => ⟨fun h yy l1 l2 => by rw [show yy = y by omega]; exact h,
-        fun h => h y (Nat.le_refl _) (Nat.lt_succ_self _)⟩
-  · rename_i h
-    have hc : cnt.toNat = 0 := by rw [USize.lt_iff_toNat_lt, u0] at h; omega
-    exact RowCF.none (by omega) _ _
-termination_by cnt.toNat
-decreasing_by omega
-
-private theorem copyCols_cells {N T : Nat} (hN : N < 1073741824) (hT : T < 1073741824)
-    (P : Cells N) (pw bw H : USize) (hpw : pw.toNat < 1073741824)
-    (hbT : bw.toNat * H.toNat ≤ T) (hH : H.toNat < 1073741824) (src : USize)
-    (v : Vector Int32 T) (d cnt : USize)
-    (hs : ∀ m, m < cnt.toNat → src.toNat + m * pw.toNat + bw.toNat ≤ N)
-    (hd : ∀ m, m < cnt.toNat → d.toNat + 2 * m < H.toNat) :
-    (∀ m c, m < cnt.toNat → c < bw.toNat →
-      rdl (copyCols hN hT P pw bw H hpw hbT hH src v d cnt hs hd) (c * H.toNat + (d.toNat + 2 * m)) =
-        rdc P (src.toNat + m * pw.toNat + c)) ∧
-    (∀ c k, k < H.toNat → (∀ m, m < cnt.toNat → k ≠ d.toNat + 2 * m) →
-      rdl (copyCols hN hT P pw bw H hpw hbT hH src v d cnt hs hd) (c * H.toNat + k) =
-        rdl v (c * H.toNat + k)) := by
-  rw [copyCols]
-  split
-  · rename_i h
-    have hc : 0 < cnt.toNat := by rw [USize.lt_iff_toNat_lt, u0] at h; exact h
-    have hc1 : (cnt - 1).toNat = cnt.toNat - 1 := by
-      rw [USize.toNat_sub_of_le _ _ (by rw [USize.le_iff_toNat_le, u1]; omega), u1]
-    have s0 := hs 0 hc
-    have d0 := hd 0 hc
-    have s1 : (src + pw).toNat = src.toNat + pw.toNat := uadd (by omega)
-    have d1 : (d + 2).toNat = d.toNat + 2 := uadd2 (by omega)
-    obtain ⟨c1, c2⟩ := copyStep_cells hN hT P 1 H (by rw [u1]; omega) hH (by omega) src v d bw
-      (fun m hm => by rw [u1]; omega)
-      (fun m hm => by
-        have := idx_lt (show d.toNat < H.toNat by omega) hm
-        rw [Nat.mul_comm H.toNat] at this; omega)
-    dsimp only
-    obtain ⟨r1, r2⟩ := copyCols_cells hN hT P pw bw H hpw hbT hH (src + pw)
-      (copyStep hN hT P 1 H (by rw [u1]; omega) hH src v d bw
-        (fun m hm => by rw [u1]; omega)
-        (fun m hm => by
-          have := idx_lt (show d.toNat < H.toNat by omega) hm
-          rw [Nat.mul_comm H.toNat] at this; omega)) (d + 2) (cnt - 1)
-      (fun m hm => by have := hs (m + 1) (by omega); rw [Nat.succ_mul] at this; omega)
-      (fun m hm => by have := hd (m + 1) (by omega); omega)
-    refine ⟨fun m c hm hcb => ?_, fun c k hk hne => ?_⟩
-    · cases m with
-      | zero =>
-        rw [r2 c (d.toNat + 2 * 0) (by omega) (fun m _ => by omega)]
-        refine (congrArg (rdl _) ?_).trans ((c1 c hcb).trans (congrArg (rdc P) ?_))
-        · omega
-        · rw [u1]; omega
-      | succ m =>
-        refine (congrArg (rdl _) ?_).trans ((r1 m c (by omega) hcb).trans (congrArg (rdc P) ?_))
-        · omega
-        · rw [s1, Nat.succ_mul]; omega
-    · rw [r2 c k hk (fun m hm => by have := hne (m + 1) (by omega); omega), c2]
-      intro m hm e
-      have := idx_inj' (y := c) (y' := m) hk (show d.toNat < H.toNat by omega) (by omega)
-      exact hne 0 hc (by omega)
-  · rename_i h
-    have hc : cnt.toNat = 0 := by rw [USize.lt_iff_toNat_lt, u0] at h; omega
-    exact ⟨fun m c hm _ => absurd hm (by omega), fun c k _ _ => rfl⟩
-termination_by cnt.toNat
-decreasing_by omega
-
-private theorem loadColsWord_cells {N T a0 a1 : Nat} (hN : N < 1073741824) (hT : T < 1073741824)
-    (n par sn pw : USize) (A : Axis a0 a1 n par sn) (hpw : pw.toNat < 1073741824)
-    (hH : (a1 - a0) * pw.toNat ≤ N) (P : Cells N) (x bw : USize)
-    (hx : x.toNat + bw.toNat ≤ pw.toNat) (hbT : bw.toNat * (a1 - a0) ≤ T)
-    (hn : a1 - a0 < 1073741824) (v : Vector Int32 T) (c k : Nat) (hc : c < bw.toNat)
-    (hk : k < a1 - a0) :
-    rdl (loadColsWord hN hT n par sn pw A hpw hH P x bw hx hbT hn v) (c * (a1 - a0) + k) =
-      colG pw.toNat a0 a1 (rdc P) (x.toNat + c) k := by
-  have al := A.len
-  have aw := A.low
-  have row : ∀ m, m < a1 - a0 → m * pw.toNat + pw.toNat ≤ N := fun m hm => by
-    have := Nat.mul_le_mul_right pw.toNat (show m + 1 ≤ a1 - a0 from hm)
-    rw [Nat.succ_mul] at this; omega
-  obtain ⟨c1, c2⟩ := copyCols_cells hN hT P pw bw n hpw (by rw [A.len]; exact hbT) (by omega) x v
-    par sn (fun m hm => by have := row m (by omega); omega)
-    (fun m hm => by rw [A.parity]; omega)
-  unfold loadColsWord colG
-  dsimp only
-  split
-  · rename_i h
-    have h' : n.toNat - sn.toNat ≠ 0 := by
-      rw [USize.lt_iff_toNat_lt, u0, A.high] at h; omega
-    have h2 := row sn.toNat (by omega)
-    have e1 : (sn * pw).toNat = sn.toNat * pw.toNat := umul (by omega)
-    have e2 : (x + sn * pw).toNat = x.toNat + sn.toNat * pw.toNat := by
-      rw [uadd (by omega), e1]
-    obtain ⟨d1, d2⟩ := copyCols_cells hN hT P pw bw n hpw (by rw [A.len]; exact hbT) (by omega)
-      (x + sn * pw)
-      (copyCols hN hT P pw bw n hpw (by rw [A.len]; exact hbT) (by omega) x v par sn
-        (fun m hm => by have := row m (by omega); omega) (fun m hm => by rw [A.parity]; omega))
-      (1 - par) (n - sn)
-      (fun m hm => by
-        rw [A.high] at hm
-        have := row (sn.toNat + m) (by omega)
-        rw [Nat.add_mul] at this; omega)
-      (fun m hm => by rw [A.high] at hm; rw [A.flip]; omega)
-    by_cases hp : k % 2 = a0 % 2
-    · rw [srcIdx_low hp, ← al, d2 c k (by omega) (fun m hm => by rw [A.flip]; omega)]
-      refine (congrArg (rdl _) ?_).trans ((c1 (k / 2) c (by omega) hc).trans (congrArg (rdc P) ?_))
-      · rw [A.parity]; omega
-      · omega
-    · rw [srcIdx_high hp, ← al, ← aw]
-      refine (congrArg (rdl _) ?_).trans ((d1 (k / 2) c (by rw [A.high]; omega) hc).trans
-        (congrArg (rdc P) ?_))
-      · rw [A.flip]; omega
-      · rw [e2, Nat.add_mul]; omega
-  · rename_i h
-    have h' : (a1 - a0) - ((a1 + 1) / 2 - (a0 + 1) / 2) = 0 := by
-      rw [USize.lt_iff_toNat_lt, u0, A.high] at h; omega
-    have hp : k % 2 = a0 % 2 := by omega
-    rw [srcIdx_low hp, ← al]
-    refine (congrArg (rdl _) ?_).trans ((c1 (k / 2) c (by omega) hc).trans (congrArg (rdc P) ?_))
-    · rw [A.parity]; omega
-    · omega
-
-private theorem colLinesTo_cf {N T a0 a1 : Nat} (hN : N < 1073741824) (hT : T < 1073741824)
-    (v : Vector Int32 T) (n par sn pw : USize) (A : Axis a0 a1 n par sn)
-    (hpw : pw.toNat < 1073741824) (P : Cells N) (ok : Bool) (vb dst cnt : USize)
-    (hv : vb.toNat + cnt.toNat * n.toNat ≤ T)
-    (hd : ∀ m, m < n.toNat → dst.toNat + cnt.toNat + m * pw.toNat ≤ N) (E : Nat)
-    (hE : dst.toNat + cnt.toNat = E) (hEw : E ≤ pw.toNat)
-    (hl : ∀ c k, c < cnt.toNat → k < a1 - a0 →
-      rdl v (vb.toNat + c * (a1 - a0) + k) = colG pw.toNat a0 a1 (rdc P) (dst.toNat + c) k) :
-    ColCF pw.toNat a0 a1 dst.toNat E (rdc P)
-      (rdc (colLinesTo hN hT v n par pw hpw P ok vb dst cnt hv hd).1) ok
-      (colLinesTo hN hT v n par pw hpw P ok vb dst cnt hv hd).2 := by
-  have al := A.len
-  have ap := A.parity
-  rw [colLinesTo]
-  split
-  · rename_i h
-    have hc : 0 < cnt.toNat := by rw [USize.lt_iff_toNat_lt, u0] at h; exact h
-    have hc1 : (cnt - 1).toNat = cnt.toNat - 1 := by
-      rw [USize.toNat_sub_of_le _ _ (by rw [USize.le_iff_toNat_le, u1]; omega), u1]
-    have hv' : vb.toNat + (cnt.toNat - 1) * n.toNat + n.toNat ≤ T := by
-      have : cnt.toNat * n.toNat = (cnt.toNat - 1) * n.toNat + n.toNat := by
-        rw [← Nat.succ_mul]; congr 1; omega
-      omega
-    obtain ⟨c1, c2, c3⟩ := lineTo_cells hN hT v n par vb pw (by omega) hpw (by omega) P dst ok
-      (fun m hm => by have := hd m hm; omega) (by omega)
-      (colG pw.toNat a0 a1 (rdc P) dst.toNat)
-      (fun k hk => by
-        have := hl 0 k hc (by omega)
-        rw [Nat.zero_mul, Nat.add_zero, Nat.add_zero] at this; exact this)
-    -- the first column
-    have first : ColCF pw.toNat a0 a1 dst.toNat (dst.toNat + 1) (rdc P)
-        (rdc (lineTo hN hT v n par vb pw (by omega) hpw P dst ok
-          (fun m hm => by have := hd m hm; omega)).1) ok
-        (lineTo hN hT v n par vb pw (by omega) hpw P dst ok
-          (fun m hm => by have := hd m hm; omega)).2 := by
-      refine ⟨fun yy xx hx => ?_, ?_⟩
-      · by_cases hq : xx = dst.toNat ∧ yy < a1 - a0
-        · obtain ⟨rfl, hy⟩ := hq
-          rw [ift (by omega), ← al, ← ap]
-          exact (congrArg (rdc _) (Nat.add_comm _ _)).trans (c1 yy (by omega))
-        · rw [iff' (by omega), c2]
-          intro m hm e
-          have := idx_inj' (y := yy) (y' := m) hx (show dst.toNat < pw.toNat by omega) (by omega)
-          exact hq ⟨this.2, by omega⟩
-      · rw [c3, al, ap]
-        exact and_congr_right fun _ => ⟨fun h xx l1 l2 => by rw [show xx = dst.toNat by omega]; exact h,
-          fun h => h _ (Nat.le_refl _) (Nat.lt_succ_self _)⟩
-    dsimp only
-    split
-    · rename_i h1
-      have h1' : 1 < cnt.toNat := by rw [USize.lt_iff_toNat_lt, u1] at h1; exact h1
-      have v1 : (vb + n).toNat = vb.toNat + n.toNat := uadd (by omega)
-      split
-      · rename_i hH
-        have hH' : 0 < n.toNat := by rw [USize.lt_iff_toNat_lt, u0] at hH; exact hH
-        have e1 : (dst + 1).toNat = dst.toNat + 1 := uadd1 (by have := hd 0 hH'; omega)
-        have rest := colLinesTo_cf hN hT v n par sn pw A hpw
-          (lineTo hN hT v n par vb pw (by omega) hpw P dst ok
-            (fun m hm => by have := hd m hm; omega)).1
-          (lineTo hN hT v n par vb pw (by omega) hpw P dst ok
-            (fun m hm => by have := hd m hm; omega)).2 (vb + n) (dst + 1) (cnt - 1)
-          (by rw [v1, hc1]; omega) (fun m hm => by have := hd m hm; omega) E (by omega) hEw
-          (fun c k hcc hk => by
-            have := hl (c + 1) k (by omega) hk
-            rw [Nat.succ_mul] at this
-            refine (congrArg (rdl v) (by omega)).trans (this.trans ?_)
-            unfold colG
-            rw [first.cell _ _ (by omega), iff' (by omega)]
-            exact congrArg (rdc P) (by omega))
-        exact ColCF.comp hEw (Nat.le_succ _) (by omega) first (rest.cast rfl e1 rfl rfl rfl)
-      · rename_i hH
-        have hH' : n.toNat = 0 := by rw [USize.lt_iff_toNat_lt, u0] at hH; omega
-        refine ⟨fun yy xx hx => ?_, ?_⟩
-        · rw [first.cell yy xx hx, iff' (by omega), iff' (by omega)]
-        · rw [first.flag]
-          exact and_congr_right fun _ => ⟨fun _ _ _ _ => outOk_small (by omega),
-            fun _ _ _ _ => outOk_small (by omega)⟩
-    · rename_i h1
-      have h1' : ¬ 1 < cnt.toNat := by rw [USize.lt_iff_toNat_lt, u1] at h1; exact h1
-      rw [show E = dst.toNat + 1 by omega]
-      exact first
-  · rename_i h
-    have hc : cnt.toNat = 0 := by rw [USize.lt_iff_toNat_lt, u0] at h; omega
-    exact ColCF.none (by omega) _ _
-termination_by cnt.toNat
-decreasing_by omega
-
-private theorem colsWord_cf {N T a0 a1 : Nat} (hN : N < 1073741824) (hT : T < 1073741824)
-    (n par sn pw W : USize) (A : Axis a0 a1 n par sn) (hpw : pw.toNat < 1073741824)
-    (hH : (a1 - a0) * pw.toNat ≤ N) (hW : W.toNat ≤ pw.toNat) (hbT : batch * (a1 - a0) ≤ T)
-    (P : Cells N) (v : Vector Int32 T) (ok : Bool) (x : USize) :
-    ColCF pw.toNat a0 a1 x.toNat W.toNat (rdc P)
-      (rdc (colsWord hN hT n par sn pw W A hpw hH hW hbT P v ok x).1) ok
-      (colsWord hN hT n par sn pw W A hpw hH hW hbT P v ok x).2.2 := by
-  rw [colsWord]
-  split
-  · rename_i hx
-    have hx' := USize.lt_iff_toNat_lt.mp hx
-    have hb : (batchWord W x).toNat = min batch (W.toNat - x.toNat) := batchWord_eq (by omega) hx
-    have hle : x.toNat + (batchWord W x).toNat ≤ W.toNat := by
-      have := Nat.min_le_right batch (W.toNat - x.toNat); omega
-    have hbw : (batchWord W x).toNat * (a1 - a0) ≤ T :=
-      Nat.le_trans (Nat.mul_le_mul_right _ (by rw [hb]; exact Nat.min_le_left _ _)) hbT
-    have e1 : (x + batchWord W x).toNat = x.toNat + (batchWord W x).toNat := uadd (by omega)
-    have pos : 0 < (batchWord W x).toNat := by rw [hb]; simp only [batch]; omega
-    have hn : a1 - a0 < 1073741824 := by simp only [batch] at hbT; omega
-    dsimp only
-    have one := colLinesTo_cf hN hT
-      (loadColsWord hN hT n par sn pw A hpw hH P x (batchWord W x) (by omega) hbw hn v)
-      n par sn pw A hpw P ok 0 x (batchWord W x) (by rw [u0, A.len]; omega)
-      (fun m hm => by
-        rw [A.len] at hm
-        have := Nat.mul_le_mul_right pw.toNat (show m + 1 ≤ a1 - a0 from hm)
-        rw [Nat.succ_mul] at this; omega) (x.toNat + (batchWord W x).toNat) rfl (by omega)
-      (fun c k hc hk => by
-        rw [u0, Nat.zero_add]
-        exact loadColsWord_cells hN hT n par sn pw A hpw hH P x _ (by omega) hbw hn v c k hc hk)
-    have rest := colsWord_cf hN hT n par sn pw W A hpw hH hW hbT
-      (colLinesTo hN hT
-        (loadColsWord hN hT n par sn pw A hpw hH P x (batchWord W x) (by omega) hbw hn v)
-        n par pw hpw P ok 0 x (batchWord W x) (by rw [u0, A.len]; omega)
-        (fun m hm => by
-          rw [A.len] at hm
-          have := Nat.mul_le_mul_right pw.toNat (show m + 1 ≤ a1 - a0 from hm)
-          rw [Nat.succ_mul] at this; omega)).1
-      (loadColsWord hN hT n par sn pw A hpw hH P x (batchWord W x) (by omega) hbw hn v)
-      (colLinesTo hN hT
-        (loadColsWord hN hT n par sn pw A hpw hH P x (batchWord W x) (by omega) hbw hn v)
-        n par pw hpw P ok 0 x (batchWord W x) (by rw [u0, A.len]; omega)
-        (fun m hm => by
-          rw [A.len] at hm
-          have := Nat.mul_le_mul_right pw.toNat (show m + 1 ≤ a1 - a0 from hm)
-          rw [Nat.succ_mul] at this; omega)).2 (x + batchWord W x)
-    exact ColCF.comp hW (Nat.le_add_right _ _) hle one (rest.cast rfl e1 rfl rfl rfl)
-  · rename_i hx
-    have hx' : ¬ x.toNat < W.toNat := fun h => hx (USize.lt_iff_toNat_lt.mpr h)
-    exact ColCF.none (by omega) _ _
-termination_by W.toNat - x.toNat
-decreasing_by omega
-
-/-! ### Levels and the entry point -/
-
-/-- One level agrees with the reference passes at every cell and on the flag. -/
-private theorem levelWord_agree {N T T' : Nat} (hN : N < 1073741824) (hT : T < 1073741824)
-    (r : Rect) (pw : Nat) (hdiv : N = pw * (N / pw)) (hW : r.x1 - r.x0 ≤ pw)
-    (hH : (r.y1 - r.y0) * pw ≤ N) (hH' : r.y1 - r.y0 ≤ N / pw) (hpw : pw < 1073741824)
-    (pos : 0 < pw) (hT1 : batch * (r.y1 - r.y0) ≤ T) (hT2 : r.x1 - r.x0 ≤ T)
-    (hT1' : batch * (r.y1 - r.y0) ≤ T') (hT2' : r.x1 - r.x0 ≤ T')
-    (P : Cells N) (v : Vector Int32 T) (Q : Buf N) (tmp : Buf T') (ok : Bool)
-    (h : rdc P = rdb Q) (s : Buf N × Buf T' × Bool)
-    (hs : s = rowPass pw hdiv r.x0 r.x1 (r.y1 - r.y0) hW hH' hT2' Q tmp ok 0) :
-    rdc (levelWord hN hT r pw hW hH hpw hT1 hT2 P v ok).1 =
-      rdb (colPass pw hdiv (r.x1 - r.x0) r.y0 r.y1 hW hH' hT1' s.1 s.2.1 s.2.2 0).1 ∧
-    (levelWord hN hT r pw hW hH hpw hT1 hT2 P v ok).2.2 =
-      (colPass pw hdiv (r.x1 - r.x0) r.y0 r.y1 hW hH' hT1' s.1 s.2.1 s.2.2 0).2.2 := by
-  subst hs
-  have hy : r.y1 - r.y0 < 1073741824 := by simp only [batch] at hT1; omega
-  have epw : (USize.ofNat pw).toNat = pw := ofNat_small (by omega)
-  have ew : (USize.ofNat (r.x1 - r.x0)).toNat = r.x1 - r.x0 := ofNat_small (by omega)
-  have eh : (USize.ofNat (r.y1 - r.y0)).toNat = r.y1 - r.y0 := ofNat_small (by omega)
-  obtain ⟨g1, g2⟩ := ((rowsWord_cf hN hT _ _ _ (USize.ofNat pw)
-    (axis_of r.x0 r.x1 (by omega)) hT2 (by omega) (by omega) P v ok 0
-    (USize.ofNat (r.y1 - r.y0)) (fun y hy => by
-      have := Nat.mul_le_mul_right pw (show y + 1 ≤ r.y1 - r.y0 by omega)
-      rw [Nat.succ_mul] at this; rw [u0, epw]; omega) 0 (r.y1 - r.y0)
-    (by rw [u0, Nat.zero_mul]) (by omega)).cast epw h).agree pos
-    (rowPass_cf pw hdiv r.x0 r.x1 (r.y1 - r.y0) hW hH' hT2' Q tmp ok 0)
-  unfold levelWord
-  exact ((colsWord_cf hN hT _ _ _ (USize.ofNat pw) (USize.ofNat (r.x1 - r.x0))
-    (axis_of r.y0 r.y1 hy) (by omega) (by rw [epw]; exact hH) (by omega) hT1 _ _ _ 0).cast
-    epw u0 ew g1 g2).agree pos (colPass_cf pw hdiv (r.x1 - r.x0) r.y0 r.y1 hW hH' hT1' _ _ _ 0)
-
-/-- The level loops agree at every cell and on the flag. -/
-private theorem levelsWord_agree {N T T' : Nat} (hN : N < 1073741824) (hT : T < 1073741824)
-    (tc : Rect) (pw : Nat) (hdiv : N = pw * (N / pw)) (hpw : tc.x1 - tc.x0 ≤ pw)
-    (hph : (tc.y1 - tc.y0) * pw ≤ N) (hph' : tc.y1 - tc.y0 ≤ N / pw) (hpos : pw < 1073741824)
-    (pos : 0 < pw) (hT1 : batch * (tc.y1 - tc.y0) ≤ T) (hT2 : tc.x1 - tc.x0 ≤ T)
-    (hT1' : batch * (tc.y1 - tc.y0) ≤ T') (hT2' : tc.x1 - tc.x0 ≤ T') (k : Nat) :
-    ∀ (P : Cells N) (v : Vector Int32 T) (Q : Buf N) (tmp : Buf T') (ok : Bool), rdc P = rdb Q →
-      rdc (levelsWord hN hT tc pw hpw hph hpos hT1 hT2 k P v ok).1 =
-        rdb (levels tc pw hdiv hpw hph' hT1' hT2' k Q tmp ok).1 ∧
-      (levelsWord hN hT tc pw hpw hph hpos hT1 hT2 k P v ok).2 =
-        (levels tc pw hdiv hpw hph' hT1' hT2' k Q tmp ok).2 := by
-  induction k with
-  | zero => intro P v Q tmp ok h; exact ⟨h, rfl⟩
-  | succ k ih =>
-    intro P v Q tmp ok h
-    have hr := halfN_le tc k
-    obtain ⟨l1, l2⟩ := levelWord_agree hN hT (halfN tc k) pw hdiv (Nat.le_trans hr.1 hpw)
-      (Nat.le_trans (Nat.mul_le_mul_right _ hr.2) hph) (Nat.le_trans hr.2 hph') hpos pos
-      (Nat.le_trans (Nat.mul_le_mul_left _ hr.2) hT1) (Nat.le_trans hr.1 hT2)
-      (Nat.le_trans (Nat.mul_le_mul_left _ hr.2) hT1') (Nat.le_trans hr.1 hT2') P v Q tmp ok h _ rfl
-    simp only [levelsWord, levels]
-    rw [l2]
-    exact ih _ _ _ _ _ l1
-
 /-! ### Dimensions of the reference planes -/
 
 private theorem storeRow_dims {N T : Nat} (pw : Nat) (hN : N = pw * (N / pw)) (W y : Nat)
@@ -2252,50 +1206,16 @@ private theorem levels_dims {N T : Nat} (tc : Rect) (pw : Nat) (hN : N = pw * (N
     exact ⟨(ih _ _ _).1.trans ((colPass_dims ..).1.trans (rowPass_dims ..).1),
       (ih _ _ _).2.trans ((colPass_dims ..).2.trans (rowPass_dims ..).2)⟩
 
-/-! ### Equal cells are equal bytes -/
-
-/-- Four little-endian bytes are determined by their cell. -/
-private theorem bytes_inj {a0 a1 a2 a3 b0 b1 b2 b3 : UInt8}
-    (h : (a0.toUInt32 + a1.toUInt32 * (256 : UInt32) + a2.toUInt32 * (65536 : UInt32) +
-        a3.toUInt32 * (16777216 : UInt32)).toInt32 =
-      (b0.toUInt32 + b1.toUInt32 * (256 : UInt32) + b2.toUInt32 * (65536 : UInt32) +
-        b3.toUInt32 * (16777216 : UInt32)).toInt32) :
-    a0 = b0 ∧ a1 = b1 ∧ a2 = b2 ∧ a3 = b3 := by
-  have h := congrArg Int32.toUInt32 h
-  rw [UInt32.toUInt32_toInt32, UInt32.toUInt32_toInt32] at h
-  have h := congrArg UInt32.toNat h
-  have := a0.toNat_lt; have := a1.toNat_lt; have := a2.toNat_lt; have := a3.toNat_lt
-  have := b0.toNat_lt; have := b1.toNat_lt; have := b2.toNat_lt; have := b3.toNat_lt
-  simp only [UInt32.toNat_add, UInt32.toNat_mul, UInt8.toNat_toUInt32,
-    show (256 : UInt32).toNat = 256 from rfl, show (65536 : UInt32).toNat = 65536 from rfl,
-    show (16777216 : UInt32).toNat = 16777216 from rfl] at h
-  simp only [← UInt8.toNat_inj]
-  omega
-
-/-- Arrays holding the same cells are equal. -/
-private theorem data_ext {N : Nat} (d : Cells N) (b : Buf N) (h : rdc d = rdb b) :
-    d.1 = b.1.data := by
-  have hd := d.2
-  have hb : b.1.data.size = 4 * N := by rw [b.1.size_eq, b.2]
-  apply ByteArray.ext_getElem (by omega)
-  intro i h1 h2
-  have hi : i / 4 < N := by omega
-  have := congrFun h (i / 4)
-  unfold rdc at this
-  rw [← rdb_get _ _ hi, ← rdb_get _ _ hi] at this
-  simp only [Buf.get, Plane.get, Cells.buf] at this
-  obtain ⟨e0, e1, e2, e3⟩ := bytes_inj this
-  rcases (by omega : i = 4 * (i / 4) ∨ i = 4 * (i / 4) + 1 ∨ i = 4 * (i / 4) + 2 ∨
-    i = 4 * (i / 4) + 3) with c | c | c | c
-  all_goals generalize i / 4 = m at *; subst c
-  · exact e0
-  · exact e1
-  · exact e2
-  · exact e3
-
-private theorem plane_ext {p q : Plane} (h1 : p.width = q.width) (h2 : p.height = q.height)
-    (h3 : p.data = q.data) : p = q := by
-  cases p; cases q; cases h1; cases h2; cases h3; rfl
+/-- The reference level loops in closed form. -/
+private theorem levels_cf {N T : Nat} (tc : Rect) (pw : Nat) (hN : N = pw * (N / pw))
+    (hpw : tc.x1 - tc.x0 ≤ pw) (hph : tc.y1 - tc.y0 ≤ N / pw)
+    (hT : batch * (tc.y1 - tc.y0) ≤ T) (hT2 : tc.x1 - tc.x0 ≤ T) :
+    ∀ (k : Nat) (P : Buf N) (tmp : Buf T) (ok : Bool),
+      LevelsCF op53 tc pw k (rdb P) (rdb (levels tc pw hN hpw hph hT hT2 k P tmp ok).1) ok
+        (levels tc pw hN hpw hph hT hT2 k P tmp ok).2
+  | 0, _, _, _ => ⟨rfl, rfl⟩
+  | k + 1, _, _, _ => ⟨_, _, _, _, rowPass_cf .., colPass_cf ..,
+      levels_cf tc pw hN hpw hph hT hT2 k _ _ _⟩
 
 end WordProof
 
@@ -2303,49 +1223,12 @@ end WordProof
 the same refusals (`none` exactly when some lifting result leaves `Int32`). -/
 @[csimp] theorem idwt53Fast_eq_word : @idwt53Fast = @idwt53Word := by
   funext p tc nl
-  unfold idwt53Word
-  by_cases hw : p.width = tc.x1 - tc.x0 ∧ p.height = tc.y1 - tc.y0
-  · by_cases hz : p.width = 0 ∨ p.height = 0
-    · have ref : idwt53Fast p tc nl = some p := by
-        unfold idwt53Fast
-        rw [dite_eq_left_of_eq_true (eq_true hw), dite_eq_left_of_eq_true (eq_true hz)]
-      rw [ref, dite_eq_left_of_eq_true (eq_true hw), dite_eq_left_of_eq_true (eq_true hz)]
-    · by_cases hg : p.width * p.height < 1073741824 ∧ max p.width (batch * p.height) < 1073741824
-      · rw [dite_eq_left_of_eq_true (eq_true hw), dite_eq_right_of_eq_false (eq_false hz)]
-        dsimp only
-        rw [dite_eq_left_of_eq_true (eq_true hg)]
-        unfold idwt53Fast
-        rw [dite_eq_left_of_eq_true (eq_true hw), dite_eq_right_of_eq_false (eq_false hz)]
-        dsimp only
-        have hpos : 0 < p.width := by omega
-        have hdiv : p.width * p.height / p.width = p.height := Nat.mul_div_cancel_left _ hpos
-        have A := levelsWord_agree hg.1 hg.2 tc p.width (by rw [hdiv]) (by omega)
-          (by rw [← hw.2, Nat.mul_comm]; exact Nat.le_refl _) (by rw [hdiv]; omega)
-          (Nat.lt_of_le_of_lt (Nat.le_max_left _ _) hg.2) hpos
-          (by rw [← hw.2]; exact Nat.le_max_right _ _)
-          (by rw [← hw.1]; exact Nat.le_max_left _ _)
-          (by rw [← hw.2]; exact Nat.le_max_right p.width _)
-          (by rw [← hw.1]; exact Nat.le_max_left _ (batch * p.height)) nl ⟨p.data, p.size_eq⟩
-          (Vector.replicate _ 0) ⟨p, rfl⟩ ⟨Plane.zero _ 1, Nat.mul_one _⟩ true
-          (by
-            funext j
-            unfold rdc rdb
-            rfl)
-        have D := levels_dims tc p.width (by rw [hdiv]) (by omega) (by rw [hdiv]; omega)
-          (by rw [← hw.2]; exact Nat.le_max_right p.width _)
-          (by rw [← hw.1]; exact Nat.le_max_left _ (batch * p.height)) nl ⟨p, rfl⟩
-          ⟨Plane.zero _ 1, Nat.mul_one _⟩ true
-        rw [A.2]
-        have E := data_ext _ _ A.1
-        refine ite_congr rfl (fun _ => congrArg some ?_) (fun _ => rfl)
-        exact plane_ext D.1 D.2 E.symm
-      · rw [dite_eq_left_of_eq_true (eq_true hw), dite_eq_right_of_eq_false (eq_false hz)]
-        dsimp only
-        rw [dite_eq_right_of_eq_false (eq_false hg)]
-  · have ref : idwt53Fast p tc nl = none := by
-      unfold idwt53Fast
-      rw [dite_eq_right_of_eq_false (eq_false hw)]
-    rw [ref, dite_eq_right_of_eq_false (eq_false hw)]
+  refine idwtWord_eq (L := op53) (slow := fun _ => idwt53Fast p tc nl) ⟨lineTo_cells⟩ p tc nl
+    (fun hw => ?_) (fun hw hz => ?_) (fun hw hz => ?_) <;> dsimp only [idwt53Fast]
+  · rw [dite_eq_right_of_eq_false (eq_false hw)]
+  · rw [dite_eq_left_of_eq_true (eq_true hw), dite_eq_left_of_eq_true (eq_true hz)]
+  · rw [dite_eq_left_of_eq_true (eq_true hw), dite_eq_right_of_eq_false (eq_false hz)]
+    exact ⟨_, _, rfl, levels_dims .., levels_cf ..⟩
 
 /-- `IDWT` (F.3.1) with the 5/3 reversible filter on one tile-component: `p` holds the
 sub-bands of `nl` decomposition levels of the tile-component rectangle `tc` in the Mallat
