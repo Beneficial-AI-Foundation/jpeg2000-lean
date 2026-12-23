@@ -715,6 +715,8 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 * 9.3c: `split` can fail on a `match` applied to a state argument: use `cases h : x`, then `rw [h] at ok`. Two `match` terms that print the same may not unify for `rw` if one was elaborated with extra hypotheses in scope: state such equations first, or use `erw`. To relate a monadic `LM` function to a log, prove small lift lemmas by `rfl` instead of unfolding `StateT.bind` globally.
 * A repair step can invalidate a check made before it: check limits on the repaired value (9.22).
 
+* Time bounds in tests: GitHub's macOS runners are 2 to 3 times slower than the development machine (4.4 s against 1.5 to 2.1 s, CI failure on 9.19's case). Give a bound at least 3 times the new local time and below the old one; if both do not fit, make the stream larger.
+
 ## Decisions and deviations from the design document
 * 2026-12-12 — Recovered the parked wave 41 (local only, never pushed): commits for 8.1b1, 8.2b1, 8.2d1 and the uncommitted 8.3a merge, plus its ledger. Completed the merge, registered `Spec.Parallel` and 8 unlisted theorems, merged `origin/main` (Phases 0–7, 10 and docs, all merged). Gate green. PR #7 had merged empty, so Phase 8 gets a new PR.
 

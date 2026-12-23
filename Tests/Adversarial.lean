@@ -471,11 +471,13 @@ def passCases : List Case :=
       strict := .limit .marker .imageArea, dflt := .image 2048 2048 3 },
     -- Task 9.19 (docs/adversarial.md, A7): 37 bit-planes send the 5/3 coefficients to the wide path.
     -- Lifting in arbitrary precision took longer than the bound given here.
+    -- The bound leaves room for slow CI machines: 1.5 to 2.1 s on the development machine, 4.4 s on
+    -- GitHub's macOS runners. The old code took 6.4 to 7.6 s on the development machine.
     { name := "passes: 5/3 coefficients of 37 bits, 4096x4096",
       data :=
         let s := plain 4096 4096 1 6 (blk 1 0 (zeros 4) ++ zeros 6)
         build { s with qcd := { guardBits := 7, quant := .none (Array.replicate 19 31) } },
-      strict := .limit .marker .imageArea, dflt := .image 4096 4096 1, ms := some 3500 } ]
+      strict := .limit .marker .imageArea, dflt := .image 4096 4096 1, ms := some 6000 } ]
 
 /-- Class 6: truncated tile-parts and `Psot`/`TNsot` lies. -/
 def tilePartCases : List Case :=
