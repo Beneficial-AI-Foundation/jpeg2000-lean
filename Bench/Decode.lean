@@ -9,13 +9,13 @@ public `decodeCodestream`. `--stage-pass INPUT REDUCE [MODE]` times a separate, 
 replica of `Decode.nativeFromHeader` (task 8.1c): the same production functions, called in the
 same order, with a clock around each stage inside the checked centred-tile path
 (`Decode.centeredTile` → `TileDispatch.tile` → `ReversibleDispatch.tileComp` /
-`IrreversibleDispatch.component` → `WideAssembly.visitDecoded` → `Parallel.fold`). It separates
+`IrreversibleDispatch.component` → `WideAssembly.visitSlide` → `Parallel.foldSlide`). It separates
 Tier-1 and dequantisation per code-block, inverse 5/3 and 9/7, MCT and G.1 placement, and counts
 compact attempts and wide retries with the stage that refused the compact precision.
 
-`MODE` is `default` (the default `Limits`, so `Parallel.fold` batches Tier-1 records on
+`MODE` is `default` (the default `Limits`, so `Parallel.foldSlide` runs Tier-1 records on
 `Task.spawn`) or `serial` (`tier1BatchSize := 1`: every value below four selects the serial
-array fold and spawns no task). The manifest CLI delegates to scripts/bench-decode.py.
+fold and spawns no task). The manifest CLI delegates to scripts/bench-decode.py.
 -/
 
 namespace JPEG2000.Bench.Decode
@@ -78,7 +78,7 @@ structure Stats where
   tier2 : Nat := 0
   /-- `Layout.ofHeader`, the tile work check and component plane allocation. -/
   layout : Nat := 0
-  /-- Tier-1 in compact attempts (per block serially; per window spawn+join in parallel). -/
+  /-- Tier-1 in compact attempts (per block serially; launching and waiting in parallel). -/
   t1Compact : Nat := 0
   /-- Tier-1 in wide reconstruction. -/
   t1Wide : Nat := 0
@@ -102,7 +102,7 @@ structure Stats where
   blocksCompact : Nat := 0
   /-- Code-block records decoded by wide Tier-1. -/
   blocksWide : Nat := 0
-  /-- Tier-1 windows dispatched to tasks. -/
+  /-- Tile-components decoded through a sliding Tier-1 window. -/
   windows : Nat := 0
   /-- Tile-components reconstructed. -/
   comps : Nat := 0
@@ -127,8 +127,6 @@ structure Stats where
 inductive Fail where
   | tier1 | dequant | dwt | guard
 
-private def selected (cb : CodeBlock) := cb.numPasses != 0 && !rectEmpty cb.geom.rect
-
 private def addT1 (st : IO.Ref Stats) (wide : Bool) (ns : Nat) : IO Unit :=
   st.modify fun s => if wide then { s with t1Wide := s.t1Wide + ns } else { s with t1Compact := s.t1Compact + ns }
 
@@ -140,14 +138,14 @@ private def addBlocks (st : IO.Ref Stats) (wide : Bool) (n w : Nat) : IO Unit :=
     if wide then { s with blocksWide := s.blocksWide + n, windows := s.windows + w }
     else { s with blocksCompact := s.blocksCompact + n, windows := s.windows + w }
 
-/-- A prepared Tier-1 job, as `WideAssembly.visitDecoded` builds it. -/
-abbrev Job (β : Type) := Option (CodeBlock × Except Error β)
+/-- A prepared Tier-1 job, as `WideAssembly.visitSlide` builds it. -/
+abbrev Job (β : Type) := WideAssembly.Record × Except Error β
 
 private def jobFailed {β : Type} : Job β → Bool
-  | some (_, .error _) => true
+  | (_, .error _) => true
   | _ => false
 
-/-- Ordered placement of joined jobs (`ready.foldlM commit`). The destination is threaded as
+/-- Ordered placement of joined jobs (`foldlM commit`). The destination is threaded as
 the sole owned argument of each step, so it stays uniquely referenced. -/
 def commitAll {σ β : Type} (st : IO.Ref Stats) (wide : Bool) (commit : σ → Job β → Except Error σ) :
     List (Job β) → σ → IO (Except (Error × Bool) σ)
@@ -159,73 +157,60 @@ def commitAll {σ β : Type} (st : IO.Ref Stats) (wide : Bool) (commit : σ → 
     | .ok v => commitAll st wide commit rest v
     | .error e => return .error (e, jobFailed job)
 
-/-- Serial `Array.foldlM (fun z x => commit z (prepare x))`, clocking each preparation and
+/-- Serial `List.foldlM (fun z x => commit z (prepare x))`, clocking each preparation and
 each placement. -/
-def serialBand {σ β : Type} (st : IO.Ref Stats) (wide : Bool) (prepare : CodeBlock → Job β)
-    (commit : σ → Job β → Except Error σ) : List CodeBlock → σ → IO (Except (Error × Bool) σ)
+def serialRecords {σ β : Type} (st : IO.Ref Stats) (wide : Bool)
+    (prepare : WideAssembly.Record → Job β) (commit : σ → Job β → Except Error σ) :
+    List WideAssembly.Record → σ → IO (Except (Error × Bool) σ)
   | [], acc => return .ok acc
-  | cb :: rest, acc => do
-    let (job, ns) ← clockOpt (fun c => some (prepare c)) cb
+  | x :: rest, acc => do
+    let (job, ns) ← clockOpt (fun c => some (prepare c)) x
     addT1 st wide ns
-    let job := job.getD none
+    let job := job.getD (x, .error (.malformed Assemble.loc "unreachable"))
     let (next, ns) ← clock (fun z => commit z job) acc
     addDq st wide ns
     match next with
-    | .ok v => serialBand st wide prepare commit rest v
+    | .ok v => serialRecords st wide prepare commit rest v
     | .error e => return .error (e, jobFailed job)
 
-/-- `Parallel.windows`: launch each window with `Parallel.spawnPairs`, join it (clocked as
-Tier-1 wall time), then place its results in order. -/
-def windowBand {σ β : Type} (st : IO.Ref Stats) (wide : Bool) (prepare : CodeBlock → Job β)
-    (commit : σ → Job β → Except Error σ) : List (List CodeBlock) → σ → IO (Except (Error × Bool) σ)
-  | [], acc => return .ok acc
-  | chunk :: rest, acc => do
-    let (ready, ns) ← clock (fun (c : List CodeBlock) =>
-      .ok ((Parallel.spawnPairs prepare c).flatMap (·.get))) chunk
+/-- `Parallel.slide`: launch what fits with `Parallel.refill` and join the oldest group (both
+clocked as Tier-1 wall time), then place its results in order. `fuel` is the record count
+plus one; every step commits a group. -/
+def slideRecords {σ β : Type} (st : IO.Ref Stats) (wide : Bool) (L : Limits)
+    (prepare : WideAssembly.Record → Job β) (commit : σ → Job β → Except Error σ) :
+    Nat → List WideAssembly.Record → List (Parallel.Flight (Job β)) → σ →
+      IO (Except (Error × Bool) σ)
+  | 0, _, _, acc => return .ok acc
+  | fuel + 1, todo, q, acc => do
+    let (next, ns) ← clockOpt (fun q => some (Parallel.refill
+      (fun (x : WideAssembly.Record) => Parallel.codedBytes x.2.2) Parallel.groupBytes
+      (Parallel.groupMost L) prepare (Parallel.width L - Parallel.inFlight q) todo q)) q
     addT1 st wide ns
-    let ready := match ready with | .ok v => v | .error _ => []
-    match ← commitAll st wide commit ready acc with
-    | .ok v => windowBand st wide prepare commit rest v
-    | .error e => return .error e
+    match next.getD (todo, []) with
+    | (todo, []) => serialRecords st wide prepare commit todo acc
+    | (todo, (_, t) :: q) =>
+      let (ready, ns) ← clockOpt (fun (t : Task (List (Job β))) => some t.get) t
+      addT1 st wide ns
+      match ← commitAll st wide commit (ready.getD []) acc with
+      | .ok v => slideRecords st wide L prepare commit fuel todo q v
+      | .error e => return .error e
 
-/-- One band of `WideAssembly.visitDecoded`: `Parallel.foldWhen (Parallel.worthSpawning …)` on
-its block records. -/
-def foldBand {σ β : Type} (st : IO.Ref Stats) (L : Limits) (wide : Bool) (r : Nat) (bo : BandOut)
-    (decode : Nat → Band → CodeBlock → Except Error β)
-    (place : σ → Nat → Band → CodeBlock → β → Except Error σ) (acc : σ) :
-    IO (Except (Error × Bool) σ) := do
-  let prepare : CodeBlock → Job β := fun cb => if selected cb then some (cb, decode r bo.band cb) else none
-  let commit : σ → Job β → Except Error σ := fun dst job => match job with
-    | none => .ok dst
-    | some (cb, result) => result >>= place dst r bo.band cb
-  let xs := bo.blocks
-  let w := Parallel.width L
-  if Parallel.worthSpawning xs ∧ 4 ≤ w ∧ 4 ≤ xs.size then
-    let chunks := (List.range ((xs.size + w - 1) / w)).map fun k => xs[k * w...(k * w + w)].toList
-    addBlocks st wide (xs.filter selected).size chunks.length
-    windowBand st wide prepare commit chunks acc
-  else
-    addBlocks st wide (xs.filter selected).size 0
-    serialBand st wide prepare commit xs.toList acc
-
-/-- Measurement replica of `WideAssembly.visitDecoded` with `Parallel.fold` expanded: the same
-`prepare` (Tier-1) and ordered `commit` (dequantisation) closures, the same windows of
-`Parallel.width L` records launched as `Parallel.spawnPairs` and joined before placement.
-Returns the production result and whether a failure came from Tier-1 (`true`). -/
+/-- Measurement replica of `WideAssembly.visitSlide` with `Parallel.foldSlide` expanded: the
+same `prepare` (Tier-1) and ordered `commit` (dequantisation) closures, the same decision and
+the same sliding window. `windows` counts tile-components that open one. Returns the
+production result and whether a failure came from Tier-1 (`true`). -/
 def visitTimed {α β : Type} (st : IO.Ref Stats) (L : Limits) (wide : Bool) (nl : Nat)
     (precs : Array (Array PrecinctOut)) (init : α) (decode : Nat → Band → CodeBlock → Except Error β)
-    (place : α → Nat → Band → CodeBlock → β → Except Error α) : IO (Except (Error × Bool) α) :=
-  let bands := (List.range (min (nl + 1) precs.size)).flatMap fun r =>
-    (precs.getD r #[]).toList.flatMap fun prec => prec.bands.toList.map fun bo => (r, bo)
-  go bands init
-where
-  /-- Thread the destination through the bands in traversal order. -/
-  go : List (Nat × BandOut) → α → IO (Except (Error × Bool) α)
-    | [], acc => return .ok acc
-    | (r, bo) :: rest, acc => do
-      match ← foldBand st L wide r bo decode place acc with
-      | .ok v => go rest v
-      | .error e => return .error e
+    (place : α → Nat → Band → CodeBlock → β → Except Error α) : IO (Except (Error × Bool) α) := do
+  let prepare : WideAssembly.Record → Job β := fun x => (x, decode x.1 x.2.1 x.2.2)
+  let commit : α → Job β → Except Error α := fun dst y => y.2 >>= place dst y.1.1 y.1.2.1 y.1.2.2
+  let xs := WideAssembly.records nl precs
+  if Parallel.worthSliding L xs.length (xs.foldl (fun n x => n + Parallel.codedBytes x.2.2) 0) then
+    addBlocks st wide xs.length 1
+    slideRecords st wide L prepare commit (xs.length + 1) xs [] init
+  else
+    addBlocks st wide xs.length 0
+    serialRecords st wide prepare commit xs init
 
 private def addLayout (st : IO.Ref Stats) (ns : Nat) : IO Unit :=
   st.modify fun s => { s with layout := s.layout + ns }
@@ -379,7 +364,8 @@ def centeredTile (st : IO.Ref Stats) (L : Limits) (h : Header) (data : ByteArray
   addLayout st ns
   let mut ps : Array TileDispatch.Spatial := #[]
   for hc : i in [0:g.numComps] do
-    let s ← IO.ofExcept (← component st L h data g coding tcb ⟨i, hc.upper⟩ reduce)
+    let inner := TileDispatch.innerLimits L h g.numComps
+    let s ← IO.ofExcept (← component st inner h data g coding tcb ⟨i, hc.upper⟩ reduce)
     ps := ps.push s
   let mct := coding.mctApplies h.siz
   let (srcs, ns) ← clock (TileDispatch.sources L mct) ps

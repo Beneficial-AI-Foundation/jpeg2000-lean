@@ -19,7 +19,11 @@ sample, the saturation count and the error value:
   with failures at every position and widths one to five;
 * the adaptive Tier-1 window (task 8.3c): `Parallel.foldWhen` for both decisions against the
   serial fold, the edges of `Parallel.worthSpawning`, and `p1_02.j2k`, whose large bands pass
-  the rule (the other small conformance streams decode every band serially).
+  the rule (the other small conformance streams decode every band serially);
+* the sliding windows (task 8.3d): `Parallel.slide` for several window sizes and groupings with
+  a failure at every position, its read-ahead bound, `WideAssembly.visitSlide` on a synthetic
+  packet store whose failing records lie inside a window and across band borders, the tile
+  window, the first item on the caller, and streams with many small blocks or eight tiles.
 
 Corpus-backed cases are skipped when `corpus/files` is absent.
 -/
@@ -76,6 +80,9 @@ def pipelineCases : Bool := Id.run do
             (fun b t => cons b t.get) xs 0 []
           if par != serial then return false
           let f := fun x => if x = pf then (Except.error s!"m{x}" : Except String Nat) else .ok (x + cf)
+          if Parallel.pipelineSlide w h prod (fun y => Task.spawn fun _ => y)
+            (fun b t => cons b t.get) xs 0 [] != serial then return false
+          if Parallel.windowMapCaller w h f xs #[] != (List.toArray <$> xs.mapM f) then return false
           if Parallel.windowMap w h f xs #[] != (List.toArray <$> xs.mapM f) then return false
   return true
 
@@ -115,6 +122,59 @@ def worthCases : Bool :=
   Parallel.worthSpawning ((Array.replicate 5 (record 0 8 big)) ++ four (big / 4)) &&
   !Parallel.worthSpawning #[]
 
+/-- `Parallel.slide` against the serial fold: windows of one to sixteen records, three
+groupings (the last never fits a small window) and a failing commit at every position. The
+records read from the empty queue on stay within `slideReads_le`. -/
+def slideCases : Bool := Id.run do
+  let xs := List.range 41
+  let weight := fun (x : Nat) => 100 * (x % 7)
+  for bad in List.range 43 do
+    let f := fun (x : Nat) => x * 3
+    let g := fun (acc : List Nat) (y : Nat) =>
+      if y = 3 * bad then (Except.error s!"r{y}" : Except String (List Nat)) else .ok (y :: acc)
+    let serial := xs.foldlM (fun s x => g s (f x)) []
+    for w in [1, 2, 5, 16] do
+      for (grain, most) in [(1, 1), (300, 4), (100000, 8)] do
+        if Parallel.slide w weight grain most f g xs [] [] != serial then return false
+        if Parallel.slideReads w weight grain most f g xs [] [] >
+            Parallel.commits g (xs.map f) [] + (w - 1) then return false
+        if Parallel.slidePeak (fun _ => 1) w weight grain most f g xs [] [] > w then return false
+  return true
+
+open Tier2.Packet in
+/-- A packet store of three resolutions with one precinct each, three bands per precinct and
+nine records per band; every fourth record has no coding pass. -/
+def store (bytes : Nat) : Array (Array PrecinctOut) :=
+  (Array.range 3).map fun r => #[{ index := 0, bands := #[.HL, .LH, .HH].mapIdx fun k b =>
+    { band := b, rect := { x0 := 0, y0 := 0, x1 := 8, y1 := 1 }, maxZero := 8,
+      blocks := (Array.range 9).map fun i =>
+        let cb := record (if i % 4 = 3 then 0 else 1) 8 (bytes + i)
+        { cb with geom := { cb.geom with index := 100 * r + 10 * k + i } } } }]
+
+/-- `WideAssembly.visitSlide` against the nested serial walk, with a decoding or placement
+error at every record: inside a window, at band and resolution borders, and at the end. -/
+def visitCases : Bool := Id.run do
+  for bytes in [0, 300, 3000] do
+    let ps := store bytes
+    let all := WideAssembly.records 2 ps
+    if all.length != 63 then return false
+    if Parallel.worthSliding {} all.length
+        (all.foldl (fun n x => n + Parallel.codedBytes x.2.2) 0) != (bytes ≥ 300) then return false
+    for bad in 1000 :: all.map (·.2.2.geom.index) do
+      for inPlace in [true, false] do
+        let fail := fun (i : Nat) => (Except.error (.malformed (Location.at .tier1) s!"block {i}")
+          : Except Error (List Nat))
+        let decode := fun (r : Nat) (_ : Tier2.Geometry.Band) (cb : Tier2.Packet.CodeBlock) =>
+          if !inPlace && cb.geom.index ≥ bad then fail cb.geom.index else .ok [r, cb.geom.index]
+        let place := fun (acc : List Nat) (_ : Nat) (_ : Tier2.Geometry.Band)
+            (cb : Tier2.Packet.CodeBlock) (o : List Nat) =>
+          if inPlace && cb.geom.index ≥ bad then fail cb.geom.index else .ok (o ++ acc)
+        let serial := WideAssembly.visitBlocks 2 ps [] fun acc r b cb =>
+          decode r b cb >>= place acc r b cb
+        for L in [({} : Limits), { tier1BatchSize := 5 }, { tier1BatchSize := 1 }] do
+          if WideAssembly.visitSlide L 2 ps [] decode place != serial then return false
+  return true
+
 /-- Runs the suite; returns the number of failures. -/
 def run : IO Nat := do
   let mut n := 0
@@ -126,6 +186,12 @@ def run : IO Nat := do
     n := n + 1
   if !worthCases then
     IO.eprintln "  FAIL parallel-decode: Parallel.worthSpawning thresholds"
+    n := n + 1
+  if !slideCases then
+    IO.eprintln "  FAIL parallel-decode: Parallel.slide differs from the serial fold or exceeds its window"
+    n := n + 1
+  if !visitCases then
+    IO.eprintln "  FAIL parallel-decode: WideAssembly.visitSlide differs from the serial walk"
     n := n + 1
   if !(← corpusDir.isDir) then
     IO.println "  parallel-decode: corpus/files missing, corpus cases skipped"
@@ -142,6 +208,24 @@ def run : IO Nat := do
       if let some msg := diff then
         IO.eprintln s!"  FAIL parallel-decode: {name} r{red}: {msg}"
         n := n + 1
+  -- One tile with several hundred small blocks, eight tiles of three components, and one
+  -- component with a window over all bands, whole and damaged.
+  for (name, red) in [("_00042.j2k", 2), ("movie_00000.j2k", 2), ("issue559-eci-090-CIELab.jp2", 0),
+      ("cthead1.j2k", 0)] do
+    let path := corpusDir / ".." / "nonregression" / name
+    if ← path.pathExists then
+      let data ← IO.FS.readBinFile path
+      let at_ := data.size / 2
+      let hit := ByteArray.mk (data.data.mapIdx fun i b =>
+        if at_ ≤ i ∧ i < at_ + 24 then b ^^^ 0xA5 else b)
+      for (label, d) in [("whole", data), ("truncated", data.extract 0 (data.size * 6 / 10)),
+          ("corrupted", hit)] do
+        cases := cases + 1
+        let (bad, diff) := compare {} d red
+        if bad then errors := errors + 1
+        if let some msg := diff then
+          IO.eprintln s!"  FAIL parallel-decode: {name} {label}: {msg}"
+          n := n + 1
   -- Damaged multi-tile streams: the first failing tile decides the error in both settings.
   for name in ["p0_10.j2k", "p1_06.j2k", "p1_04.j2k", "p1_02.j2k"] do
     let data ← IO.FS.readBinFile (corpusDir / name)

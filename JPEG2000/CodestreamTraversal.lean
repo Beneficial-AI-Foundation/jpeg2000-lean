@@ -72,7 +72,8 @@ read its packets with the incoming cumulative pass count, then advance both. -/
 /-- `withTiles` with bounded parallel tile reconstruction (task 8.3b). Tier-2 stays serial in
 codestream order, so the cursor, PPM chunks and cumulative pass limit are unchanged. Each
 tile's reconstruction is launched once its packets are read; at most
-`Parallel.transformWidth L` tiles are read ahead before their placements, in tile order. -/
+`Parallel.transformWidth L` tiles are read ahead before their placements, in tile order. A
+single tile runs on the calling thread, which would only wait for it (task 8.3d). -/
 @[inline] def withTilesPar {P T α : Type} (L : Limits) (h : Header) (data : ByteArray)
     (initial : P) (tile : Nat → Option Tier2.Packet.TileCodeBlocks → Except Error T)
     (saturated : T → Nat) (write : P → T → Except Error P) (finish : P → Nat → α) :
@@ -80,7 +81,7 @@ tile's reconstruction is launched once its packets are read; at most
   let idx ← if h.ppm.segments.isEmpty then pure #[] else Tier2.Headers.ppmChunkIndex L h
   let w := Parallel.transformWidth L
   let grid := List.range (numTiles h.siz)
-  let r ← if pos : 2 ≤ w then
+  let r ← if pos : 2 ≤ w ∧ 2 ≤ numTiles h.siz then
       Parallel.pipeline w (by omega) (packetStep L h data idx)
         (fun job => Task.spawn fun _ => tile job.1 job.2)
         (fun s job => job.get >>= placeOut saturated write s) grid (0, 0) (initial, 0)
