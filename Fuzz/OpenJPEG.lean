@@ -3,10 +3,10 @@ import Spec.Decode
 import Fuzz.Mutate
 
 /-!
-# Emulation of OpenJPEG 2.5.3 on reversible components (tasks 9.11, 9.24)
+# Emulation of OpenJPEG 2.5.3 on reversible components (tasks 9.11, 9.24, 9.27)
 
 Plan.md §8.2 (differential testing), §8.6 (fuzzing). T.800 A.6 (marker segments and their
-precedence), B.12 (progressions), F.3 (inverse 5/3), H.1 (ROI).
+precedence), B.12 (progressions), D.6 (bypass), F.3 (inverse 5/3), H.1 (ROI).
 
 `docs/fuzz-findings.md` explains the ways in which OpenJPEG 2.5.3 departs from us on reversible
 components. `emulate` is our own decoder with exactly those changes, each behind a switch of
@@ -15,6 +15,9 @@ components. `emulate` is our own decoder with exactly those changes, each behind
 * the emulation without changes gives every sample of **our** output, and
 * the emulation with every change that the stream can trigger gives every sample of
   **OpenJPEG's**: OpenJPEG always has all of these behaviours, so no choice is left.
+
+Comparison is exact with one exception, `near`: a component that is 5/3 for us and 9/7 for OpenJPEG,
+because it dropped the COC (group D), may differ by 1.
 
 A stream that merely looks like a known group but differs in any other way is new. The names of
 the OpenJPEG functions are those of commit `210a8a56` (`docs/differential.md`).
@@ -41,7 +44,8 @@ def pgxOf (signed : Bool) (depth w h : Nat) (get : Nat → Option Int) : ByteArr
 
 /-- The changes that turn our decoder into OpenJPEG 2.5.3. -/
 structure Quirks where
-  /-- Group A: the ROI threshold is applied to `2m + 2^l` instead of `m`. -/
+  /-- Group A: the ROI threshold is applied to `2m + 2^l` instead of `m`, and background bits at or
+  above plane `Mb` are kept. -/
   roi : Bool := false
   /-- Group B: tiles without tile-parts are 0 instead of the DC offset. -/
   blank : Bool := false
@@ -53,11 +57,17 @@ structure Quirks where
   /-- Group E: a tile-component ends at the highest resolution for which its progression has a
   packet, and that smaller image is written at its own coordinates. -/
   short : Bool := false
+  /-- Group F: with bypass and an ROI shift `s`, the raw passes start `s` bit-planes late. -/
+  bypass : Bool := false
+  /-- Group G: a POC entry with `CEpoc = 0` describes no packet, and the entries of a tile-part
+  follow those of the main header instead of replacing them. -/
+  poc : Bool := false
   deriving Repr, DecidableEq
 
 /-- The letters of the groups whose changes are on, as `A+B`. -/
 def Quirks.name (k : Quirks) : String :=
-  let all := [("A", k.roi), ("B", k.blank), ("C", k.lone), ("D", k.order), ("E", k.short)]
+  let all := [("A", k.roi), ("B", k.blank), ("C", k.lone), ("D", k.order), ("E", k.short),
+    ("F", k.bypass), ("G", k.poc)]
   "+".intercalate (all.filterMap fun (n, b) => if b then some n else none)
 
 /-! ### A: the ROI threshold -/
@@ -79,22 +89,78 @@ def opjDequant (dst : Bytes.Plane) (tc : Header.Rect) (nl r : Nat) (b : Tier2.Ge
   Quant.blockRows (opjRevCoeff q.roiShift) o (ox + (cb.x0 - band.x0)) (oy + (cb.y0 - band.y0))
     o.plane.height 0 dst true
 
+/-! ### F: bypass with ROI -/
+
+/-- The code-block style in which OpenJPEG decodes the segment that starts with pass `i`.
+`opj_t1_decode_cblk` chooses raw or MQ once per segment, raw when `bpno_plus_one ≤ numbps − 4`.
+Here `bpno_plus_one = s + numbps − ⌊(i + 2) / 3⌋` counts the `s` planes of the ROI shift and
+`numbps` does not, so no pass before `10 + 3s` is raw. -/
+def opjStyle (m : Tier1.Style) (s i : Nat) : Tier1.Style :=
+  if i < 10 + 3 * s then { m with bypass := false } else m
+
+/-- `Tier1.runSegs` with `opjStyle`: `k` segments from number `j`, the first of which starts with
+pass `i`. -/
+def opjRunSegs (m : Tier1.Style) (s : Nat) (g : Tier1.Geo) (K : Nat) (data : ByteArray)
+    (segs : Array Tier1.Seg) : Nat → Nat → Tier1.St → Nat → Tier1.St
+  | 0, _, st, _ => st
+  | k + 1, j, st, i =>
+    let sg := segs.getD j default
+    let m' := opjStyle m s i
+    let st := Tier1.startSegment m' data st i sg
+    let (st, _) := Tier1.runPassesM m' g K sg.passes st 0 i
+    opjRunSegs m s g K data segs k (j + 1) st (i + sg.passes)
+
+/-- `Assemble.decodeBlock` for a style with bypass and an ROI shift. Tier-2 is not affected
+(`opj_t2_init_seg` counts passes), so the segments are ours and are checked as ours. -/
+def opjDecodeBlock (data : ByteArray) (p : Header.CompParams) (r : Nat) (b : Tier2.Geometry.Band)
+    (cb : Tier2.Packet.CodeBlock) : Except Error Tier1.CodeBlockOut := do
+  let m := Tier1.Style.ofByte p.cbStyle
+  if !m.bypass || p.roiShift == 0 then return ← Assemble.decodeBlock data p r b cb
+  let w := cb.geom.rect.width
+  let h := cb.geom.rect.height
+  let (buf, segs) := Assemble.tier1Input data cb
+  let K := Tier2.Packet.bandMb p r b + p.roiShift - (if cb.included then cb.zeroBitPlanes else 0)
+  let segs := Tier1.clampSegs segs K
+  Tier1.validateSegs buf segs w h m K
+  let g : Tier1.Geo :=
+    { w, h, st := w + 2, zc := Tier1.zcFor b, hzc := Tier1.zcFor_size b }
+  let n := (w + 2) * (h + 2)
+  let st := opjRunSegs m p.roiShift g K buf segs segs.size 0
+    { mq := MQ.Dec.init buf 0 0 MQ.tier1Contexts, flags := .replicate n 0, mags := .replicate n 0 } 0
+  return { plane := Tier1.fillRows g st.flags st.mags h (Bytes.Plane.zero w h) 0, flags := st.flags,
+           codedPlanes := K, numPasses := Tier1.segsPasses segs }
+
 /-! ### D: the order of the main marker segments -/
 
 /-- Position of the first marker `code` of the main header (0 if absent). -/
 def markerPos (h : Header.Header) (code : UInt16) : Nat :=
   ((h.main.markers.find? (·.code == code)).map (·.pos)).getD 0
 
+/-- The QCD segment `q` without quantisation, with exponents 0 up to the largest number of
+sub-bands (97, A.6.4): `opj_j2k_read_SQcd_SQcc` sets the exponents it reads, and the others keep the
+0 they were allocated with. Any other segment is unchanged. -/
+def padQcd (q : ByteArray) : ByteArray :=
+  if q.size < 5 || q.size ≥ 102 || q[4]?.getD 0 &&& 0x1F != 0 then q else
+  q.extract 0 2 ++ ⟨#[0, 100]⟩ ++ q.extract 4 q.size ++ ⟨Array.replicate (102 - q.size) 0⟩
+
 /-- Drops the main COC segments before the main COD and the main QCC segments before the main
 QCD: `opj_j2k_read_cod` and `opj_j2k_read_qcd` copy their parameters to every component
-(`opj_j2k_copy_tile_component_parameters`, `opj_j2k_copy_tile_quantization_parameters`). -/
+(`opj_j2k_copy_tile_component_parameters`, `opj_j2k_copy_tile_quantization_parameters`).
+Without a COC a component can have more levels than the QCD has exponents, which our parser refuses
+and OpenJPEG does not (`padQcd`). After an early QCC the missing exponents are not 0 but
+those of the QCC, so then the QCD stays as it is. -/
 def dropEarly (h : Header.Header) (cs : ByteArray) : ByteArray := Id.run do
   let cod := markerPos h 0xFF52
   let qcd := markerPos h 0xFF5C
+  let coc := h.main.markers.any fun m => m.code == 0xFF53 && m.pos < cod
+  let qcc := h.main.markers.any fun m => m.code == 0xFF5D && m.pos < qcd
   let mut out := cs
   for m in h.main.markers.reverse do
+    let stop := m.pos + m.len
     if (m.code == 0xFF53 && m.pos < cod) || (m.code == 0xFF5D && m.pos < qcd) then
-      out := cut out m.pos (m.pos + m.len)
+      out := cut out m.pos stop
+    else if m.code == 0xFF5C && coc && !qcc then
+      out := out.extract 0 m.pos ++ padQcd (out.extract m.pos stop) ++ out.extract stop out.size
   return out
 
 /-- Number of entries in the main POC segments before the main COD. -/
@@ -103,16 +169,29 @@ def earlyPocEntries (h : Header.Header) : Nat :=
   let early := (h.main.markers.filter fun m => m.code == 0xFF5F && m.pos < cod).size
   (h.main.poc.extract 0 early).foldl (fun n p => n + p.entries.size) 0
 
-/-- `opj_j2k_read_poc` clamps `LYEpoc` to the number of layers read so far, which is 0 before the
-COD: the first `n` main POC entries get no layer. A tile with its own POC is left alone. -/
-def emptyEarlyPoc (n : Nat) (t : Header.TileParams) : Header.TileParams :=
-  if n == 0 || !(Header.tileSegs t.tile).poc.isEmpty then t else
-  { t with coding := { t.coding with
-      poc := t.coding.poc.mapIdx fun i e => if i < n then { e with layerEnd := 0 } else e } }
+/-! ### D and G: the POC entries -/
 
-/-- `emptyEarlyPoc` on every tile of the header. -/
-def emptyEarlyPocs (n : Nat) (h : Header.Header) : Header.Header :=
-  if n == 0 then h else { h with tiles := h.tiles.map (emptyEarlyPoc n) }
+/-- The POC entries of the tile `t` as OpenJPEG has them; `main` are those of the main header.
+* The first `early` main entries get no layer: `opj_j2k_read_poc` clamps `LYEpoc` to the number of
+  layers read so far, which is 0 before the COD.
+* With `poc`, a tile's own entries follow the main ones, which the tile has inherited
+  (`opj_j2k_copy_default_tcp_and_create_tcd`), and `CEpoc = 0` is taken literally. -/
+def opjPocs (early : Nat) (poc : Bool) (main : Array Marker.PocEntry) (t : Header.TileParams) :
+    Array Marker.PocEntry :=
+  let own := (Header.tileSegs t.tile).poc
+  if !own.isEmpty && !poc then own else
+  let main := main.mapIdx fun i e => if i < early then { e with layerEnd := 0 } else e
+  (main ++ own).map fun e => if poc && e.compEndRaw == 0 then { e with layerEnd := 0 } else e
+
+/-- The tile `t` with the entries `opjPocs`. -/
+def opjTile (early : Nat) (poc : Bool) (h : Header.Header) (t : Header.TileParams) :
+    Header.TileParams :=
+  if early == 0 && !poc then t else
+  { t with coding := { t.coding with poc := opjPocs early poc h.defaults.poc t } }
+
+/-- `opjTile` on every tile of the header. -/
+def opjTiles (early : Nat) (poc : Bool) (h : Header.Header) : Header.Header :=
+  { h with tiles := h.tiles.map (opjTile early poc h) }
 
 /-! ### C and E: the inverse 5/3 -/
 
@@ -208,7 +287,8 @@ def emulate (k : Quirks) (L : Limits) (h : Header.Header) (cs : ByteArray) :
   let recon := fun (tops : Array Nat) (tc : Tier2.Geometry.TileCompGeom) d F r
       (cp : Nat × Array (Array Tier2.Packet.PrecinctOut)) =>
     if tc.params.transform == .reversible53 then
-      Spec.Decode.tileCompWith (Bytes.Plane.zeroChecked L Assemble.loc) (Assemble.decodeBlock cs)
+      Spec.Decode.tileCompWith (Bytes.Plane.zeroChecked L Assemble.loc)
+        (if k.bypass then opjDecodeBlock cs else Assemble.decodeBlock cs)
         (fun pl rc nl r b cb q F o =>
           if k.roi && q.roiShift > 0 then pure (opjDequant pl rc nl r b cb q o)
           else Quant.dequantBlock pl rc nl r b cb q F o)
@@ -219,7 +299,7 @@ def emulate (k : Quirks) (L : Limits) (h : Header.Header) (cs : ByteArray) :
     else do return (← Bytes.Plane.zeroChecked L Assemble.loc tc.rect.width tc.rect.height, 0)
   let tile := fun (h : Header.Header) t (tcb : Option Tier2.Packet.TileCodeBlocks) => do
     if k.blank && tcb.isNone then return { tile := t, comps := #[], saturated := 0 }
-    let (g, coding) ← Progression.Layout.ofHeader (emptyEarlyPocs early h) t
+    let (g, coding) ← Progression.Layout.ofHeader (opjTiles early k.poc h) t
     let tops := (Array.range g.numComps).map (topRes g coding)
     let o ← Spec.Decode.tileWith
       (fun t comps sat => ({ tile := t, comps, saturated := sat } : Assemble.TileOut)) (recon tops)
@@ -232,7 +312,7 @@ def emulate (k : Quirks) (L : Limits) (h : Header.Header) (cs : ByteArray) :
       (Assemble.reduceRect r (g.levels c - tops.getD c 0), p) }
   let (h', info, zeros, outs, sat) ← Spec.Decode.codestreamWith
     (fun L h data tp hs n =>
-      Tier2.Headers.decodeWithStream L (emptyEarlyPocs early h) data (emptyEarlyPoc early tp) hs n)
+      Tier2.Headers.decodeWithStream L (opjTiles early k.poc h) data (opjTile early k.poc h tp) hs n)
     (·.passes) tile (·.saturated) (fun ps => (ps, #[])) (fun _ st o => pure (st.1, st.2.push o))
     (fun h info st sat => (h, info, st.1, st.2, sat)) L cs 0
   -- the images of group E can overlap, so the order of the tiles matters
@@ -277,21 +357,58 @@ def possibleQuirks (h : Header.Header) (cs : ByteArray) : Quirks :=
   let h' := if order then ((Header.parse Limits.default (dropEarly h cs)).toOption.getD h) else h
   let isRoi := fun (p : Header.CompParams) =>
     p.transform == .reversible53 && 0 < p.roiShift && p.roiShift < 31
+  let isBypass := fun (p : Header.CompParams) => isRoi p && (Tier1.Style.ofByte p.cbStyle).bypass
+  let poc := h'.tiles.any fun t =>
+    opjPocs early true h'.defaults.poc t != opjPocs early false h'.defaults.poc t
   { roi := h.tiles.any (·.coding.comps.any isRoi)
     blank := h.tiles.size < TilePart.numTiles h.siz
     lone := loneOdd h || loneOdd h'
     order
-    short := endsEarly (emptyEarlyPocs early h') }
+    short := endsEarly (opjTiles early poc h')
+    bypass := h'.tiles.any (·.coding.comps.any isBypass)
+    poc }
 
-/-- The samples of the components with `rev` (PGX bytes) under the quirks `k` are `want`. -/
+/-- The component `c` is 9/7 in the main header and in every tile. -/
+def irreversibleComp (h : Header.Header) (c : Nat) : Bool :=
+  let irr := fun (cd : Header.Coding) =>
+    (cd.comps[c]?).any fun (p : Header.CompParams) => p.transform == .irreversible97
+  irr h.defaults && h.tiles.all (irr ·.coding)
+
+/-- Two PGX images with the same header, `n` samples of `bps` bytes, of which no two
+differ by more than 1. -/
+def near (signed : Bool) (bps n : Nat) (a b : ByteArray) : Bool :=
+  let start := a.size - n * bps
+  let sample := fun (x : ByteArray) (i : Nat) =>
+    let v := (List.range bps).foldl (fun v j => v * 256 + (x[start + i * bps + j]?.getD 0).toNat) 0
+    if signed && v ≥ 2 ^ (8 * bps - 1) then (v : Int) - 2 ^ (8 * bps) else v
+  a.size == b.size && a.extract 0 start == b.extract 0 start &&
+    Nat.all n fun i _ => (sample a i - sample b i).natAbs ≤ 1
+
+/-- The samples of the components with `rev` (PGX bytes) under the quirks `k` are `want`.
+
+A dropped COC (group D) can leave a component that is 5/3 for us as 9/7 for OpenJPEG. `emulate` has
+no 9/7, so our public decoder decodes the stream without the COC, and since OpenJPEG computes in
+`float` and we in fixed point, its samples may differ from `want` by 1 (`near`). The other changes are
+not applied to such a component: a stream that needs them there is not recognised. -/
 def gives (L : Limits) (h : Header.Header) (cs : ByteArray) (rev : Nat → Bool)
     (want : Array ByteArray) (k : Quirks) : Bool :=
   match emulate k L h cs with
   | .error _ => false
-  | .ok d => d.comps.size == want.size && (List.range want.size).all fun c =>
-    !rev c || (let x := d.comps.getD c default
-      pgxOf x.signed x.depth x.width x.height (fun i => (x.plane.get? i).map Int32.toInt)
-        == want.getD c .empty)
+  | .ok d =>
+    let isIrr := fun c => k.order && rev c && irreversibleComp d.header c
+    let irr := if (List.range want.size).any isIrr then
+      (decodeCodestream L (dropEarly h cs)).toOption else none
+    d.comps.size == want.size && (List.range want.size).all fun c =>
+      let theirs := want.getD c .empty
+      if !rev c then true
+      else if isIrr c then
+        match irr.bind (·.comps[c]?) with
+        | none => false
+        | some x => near x.signed (min (Header.bytesPerSample x.depth) 4) (x.width * x.height)
+            (pgxOf x.signed x.depth x.width x.height x.get?) theirs
+      else
+        let x := d.comps.getD c default
+        pgxOf x.signed x.depth x.width x.height (fun i => (x.plane.get? i).map Int32.toInt) == theirs
 
 /-- The known group (or combination of groups) that explains why `theirs` differs from `ours`
 (PGX bytes per component), if any. Only components with `rev` are compared; the caller has
@@ -304,10 +421,12 @@ def knownGroup (L : Limits) (h : Header.Header) (cs : ByteArray) (rev : Nat → 
   let drop := fun (k : Quirks) (off : Quirks → Quirks) =>
     if off k != k && gives L h cs rev theirs (off k) then off k else k
   let k := drop all ({ · with roi := false })
+  let k := drop k ({ · with bypass := false })
   let k := drop k ({ · with blank := false })
   let k := drop k ({ · with lone := false })
   let k := drop k ({ · with order := false })
   let k := drop k ({ · with short := false })
+  let k := drop k ({ · with poc := false })
   some k.name
 
 end Fuzz

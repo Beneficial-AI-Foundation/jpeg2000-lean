@@ -5,10 +5,10 @@ import Fuzz.MutateLenient
 import Fuzz.OpenJPEG
 
 /-!
-# Regression streams from the fuzz triage (tasks 9.7, 9.11, 9.24, 9.26)
+# Regression streams from the fuzz triage (tasks 9.7, 9.11, 9.24, 9.26, 9.27)
 
 Plan.md §8.6 (fuzzing), §8.7; T.800 Annex H (ROI max-shift), A.6 (COD, COC, QCD, QCC,
-POC), B.12.2 (progression volumes), F.3.6 (signals of length one).
+POC), B.12.2 (progression volumes), D.6 (bypass), F.3.6 (signals of length one).
 
 `docs/fuzz-findings.md` explains why we and `opj_decompress` 2.5.3 disagree on some streams.
 Two of the causes also affect conforming streams, and the page prints one small stream for each.
@@ -23,9 +23,12 @@ Both were made with our own encoder and are repeated here as bytes, so the suite
 
 The other streams come with the samples that `opj_decompress` 2.5.3 gives for them: one lone odd
 sample (group C), a main QCC before the main QCD and a main POC before the main COD (group D), and
-a progression without the finest resolution, in one tile and in the second of two (group E). For
-these the suite also checks that `Fuzz.knownGroup` names the group, and that it does not when any
-one sample of OpenJPEG's output is changed.
+a progression without the finest resolution, in one tile and in the second of two (group E), bypass
+with ROI (group F, alone and with group A), a POC entry with `CEpoc = 0` and a POC in a tile-part header
+as well as in the main header (group G), and a main COC before the main COD whose loss leaves more levels
+than the QCD has exponents, or a 9/7 component (group D). For these the suite also checks that `Fuzz.knownGroup` names the group, and that it does not when any
+one sample of OpenJPEG's output is changed: by 1, or by 2 for the 9/7 component, where the harness
+allows a difference of 1.
 
 Every stream is decoded by `decodeCodestream`, `JPEG2000.decode` and `Spec.Decode.decode`, under
 the strict and the default limits.
@@ -136,6 +139,56 @@ def eoc : ByteArray := ⟨#[0xff, 0xd9]⟩
 /-- The samples of the 4×4 image. -/
 def quirkSamples : List Int := [10, 200, 37, 90, 11, 150, 60, 7, 250, 3, 99, 128, 64, 180, 20, 201]
 
+/-! ### Streams for groups D, F and G (task 9.27) -/
+
+/-- Group F: main header of a 4×1 image, 5/3 without decomposition, bypass (style 1), one guard bit,
+`ε = 8`, so `Mb = 8`, and ROI shift `s = 8 ≥ Mb` as H.2.2 asks. -/
+def bypassRoiHead : ByteArray := ⟨#[
+  0xff, 0x4f, 0xff, 0x51, 0x00, 0x29, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x01,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x01,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01, 0x01, 0xff, 0x52, 0x00,
+  0x0c, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x04, 0x04, 0x01, 0x01, 0xff, 0x5c, 0x00, 0x04, 0x20,
+  0x40, 0xff, 0x5e, 0x00, 0x05, 0x00, 0x00, 0x08]⟩
+
+/-- Its tile-part and EOC: samples 10, 200, 37, 90, the first two in the ROI. The block has 15
+bit-planes and 43 passes. The bypass Tier-1 encoder of `Tests/Tier1Spec.lean` made it, so its raw
+passes start in the fifth bit-plane (D.6). -/
+def bypassRoiTail : ByteArray := ⟨#[
+  0xff, 0x90, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3f, 0x00, 0x01, 0xff, 0x93, 0xdf, 0xf8,
+  0x60, 0x62, 0x85, 0x0a, 0x14, 0x28, 0x50, 0xa1, 0x42, 0x85, 0x0a, 0x09, 0x6e, 0x13, 0x4a, 0xff,
+  0x7f, 0x4a, 0xff, 0x7f, 0x0a, 0xff, 0x7f, 0x0a, 0xff, 0x7f, 0xc2, 0xff, 0x7f, 0xc2, 0xff, 0x7f,
+  0x25, 0xff, 0x7f, 0x25, 0xff, 0x7f, 0x15, 0xff, 0x7f, 0x35, 0xff, 0x7f, 0x25, 0xff, 0x7f, 0xff,
+  0xd9]⟩
+
+/-- The same with samples 10, 200, 0, 90: the background coefficient −128 also triggers group A. -/
+def bypassRoiBlackTail : ByteArray := ⟨#[
+  0xff, 0x90, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3f, 0x00, 0x01, 0xff, 0x93, 0xdf, 0xf8,
+  0x60, 0x62, 0x85, 0x0a, 0x14, 0x28, 0x50, 0xa1, 0x42, 0x85, 0x0a, 0x09, 0x6e, 0x13, 0x4a, 0xff,
+  0x7f, 0x4a, 0xff, 0x7f, 0x0a, 0xff, 0x7f, 0xc2, 0xff, 0x7f, 0x05, 0xff, 0x7f, 0xc2, 0xff, 0x7f,
+  0x05, 0xff, 0x7f, 0x05, 0xff, 0x7f, 0x15, 0xff, 0x7f, 0x15, 0xff, 0x7f, 0x05, 0xff, 0x7f, 0xff,
+  0xd9]⟩
+
+/-- A POC of one entry: resolutions `rs` to `re − 1`, one layer, components 0 to `ce − 1`. -/
+def pocOf (rs re ce : UInt8) : ByteArray :=
+  ⟨#[0xff, 0x5f, 0x00, 0x09, rs, 0x00, 0x00, 0x01, re, ce, 0x00]⟩
+
+/-- A POC of two entries: resolution 1 first, then resolution 0. -/
+def pocReversed : ByteArray := ⟨#[
+  0xff, 0x5f, 0x00, 0x10, 0x01, 0x00, 0x00, 0x01, 0x02, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01,
+  0x01, 0x00]⟩
+
+/-- A COC for component 0 with the parameters of `quirkCod`. -/
+def quirkCoc : ByteArray := ⟨#[
+  0xff, 0x53, 0x00, 0x09, 0x00, 0x00, 0x01, 0x04, 0x04, 0x00, 0x01]⟩
+
+/-- `quirkCod` with `levels` levels and the transform `t` (0 is 9/7, 1 is 5/3). -/
+def codOf (levels t : UInt8) : ByteArray := ⟨#[
+  0xff, 0x52, 0x00, 0x0c, 0x00, 0x00, 0x00, 0x01, 0x00, levels, 0x04, 0x04, 0x00, t]⟩
+
+/-- The COD has 5 levels, the QCD exponents for 1. The COC before the COD gives the true 1. -/
+def cocFewerLevels : ByteArray :=
+  quirkHead ++ quirkCoc ++ codOf 5 1 ++ quirkQcd ++ tilePart 0 ++ eoc
+
 /-- One regression stream and the samples of its only component. -/
 structure Case where
   /-- Name printed on failure. -/
@@ -149,6 +202,9 @@ structure Case where
   /-- The group of `docs/fuzz-findings.md` and the samples `opj_decompress` 2.5.3 gives, where it
   accepts the stream and disagrees with us. -/
   opj : Option (String × List Int) := none
+  /-- The smallest change of one sample that the harness must notice: 2 where OpenJPEG's component is
+  9/7, else 1. -/
+  step : Int := 1
 
 /-- The regression streams. -/
 def cases : List Case :=
@@ -174,7 +230,22 @@ def cases : List Case :=
         [250, 3, 99, 128, 142, 107, 72, 72, 64, 180, 20, 201, 142, 107, 72, 72],
       bytes := twoTileHead ++ quirkCod ++ quirkQcd ++ tilePart 0 ++ tilePart 1 (poc 1) ++ eoc,
       opj := some ("E", [10, 200, 68, 93, 0, 0, 0, 0, 11, 150, 142, 72, 0, 0, 0, 0,
-        250, 3, 99, 128, 0, 0, 0, 0, 64, 180, 20, 201, 0, 0, 0, 0]) } ]
+        250, 3, 99, 128, 0, 0, 0, 0, 64, 180, 20, 201, 0, 0, 0, 0]) },
+    { name := "bypass-roi", size := 137, bytes := bypassRoiHead ++ bypassRoiTail,
+      samples := [10, 200, 37, 90], opj := some ("F", [12, 207, 126, 230]) },
+    { name := "bypass-roi-black", size := 137, bytes := bypassRoiHead ++ bypassRoiBlackTail,
+      samples := [10, 200, 0, 90], opj := some ("A+F", [12, 207, 126, 128]) },
+    { name := "poc-cepoc-0", size := 128, samples := quirkSamples,
+      bytes := quirkHead ++ quirkCod ++ quirkQcd ++ pocOf 0 2 0 ++ tilePart 0 ++ eoc,
+      opj := some ("E+G", [128, 128, 0, 0, 128, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) },
+    { name := "poc-in-tile-part", size := 146, samples := quirkSamples,
+      bytes := quirkHead ++ quirkCod ++ quirkQcd ++ pocReversed ++ tilePart 0 (pocOf 0 2 1) ++ eoc,
+      opj := some ("G", [128, 128, 129, 126, 128, 127, 128, 128, 128, 127, 127, 130, 128, 127, 127, 130]) },
+    { name := "coc-fewer-levels", size := 128, samples := quirkSamples, bytes := cocFewerLevels,
+      opj := some ("D", List.replicate 16 81) },
+    { name := "coc-reversible", size := 128, samples := quirkSamples, step := 2,
+      bytes := quirkHead ++ quirkCoc ++ codOf 1 0 ++ quirkQcd ++ tilePart 0 ++ eoc,
+      opj := some ("D", [0, 211, 32, 112, 0, 160, 54, 44, 255, 18, 92, 78, 125, 145, 34, 168]) } ]
 
 /-- Compares one decoder's result with the expected samples; returns the number of failures. -/
 def check (what : String) (want : List Int) (got : Except Error (List (Option Int))) : IO Nat := do
@@ -195,14 +266,36 @@ def checkKnown (c : Case) (g : String) (theirs : List Int) : IO Nat := do
   let pgx := fun (xs : List Int) => Fuzz.pgxOf k.signed k.depth k.width k.height (xs[·]?)
   let known := fun xs => Fuzz.knownGroup L h c.bytes (fun _ => true) #[pgx c.samples] #[pgx xs]
   let mut f := 0
+  -- what the harness compares with: our samples of the 9/7 component
+  let near := c.step != 1
+  let base ← if !near then pure theirs else do
+    let .ok d := decodeCodestream L (Fuzz.dropEarly h c.bytes) | return 1
+    let some k := d.comps[0]? | return 1
+    pure ((List.range theirs.length).map fun i => (k.get? i).getD 0)
   if known theirs != some g then
     IO.eprintln s!"fuzz-regressions: {c.name}: group {known theirs}, expected {g}"
     f := f + 1
   for i in [0:theirs.length] do
-    if let some g := known (theirs.modify i fun v => if v == 0 then 1 else v - 1) then
+    if near && known (base.modify i fun v => if v == 0 then 1 else v - 1) != some g then
+      IO.eprintln s!"fuzz-regressions: {c.name}: sample {i} may differ by 1"
+      f := f + 1
+    if let some g := known (base.modify i fun v => if v < c.step then v + c.step else v - c.step) then
       IO.eprintln s!"fuzz-regressions: {c.name}: group {g} although sample {i} differs"
       f := f + 1
   return f
+
+/-- Without the COC the QCD of `cocFewerLevels` has 4 exponents for 16 sub-bands; OpenJPEG has 0 for
+the others. -/
+def checkExponents : IO Nat := do
+  let got := do
+    let h ← Header.parse .strict cocFewerLevels
+    let h ← Header.parse .strict (Fuzz.dropEarly h cocFewerLevels)
+    return (h.defaults.comps.getD 0 default).steps.toList.map fun (e : Marker.StepSize) => e.exponent.toNat
+  if let .ok es := got then
+    if es == [8, 9, 9, 10] ++ List.replicate 12 0 then
+      return 0
+  IO.eprintln s!"fuzz-regressions: exponents after a dropped COC: {got.toOption}"
+  return 1
 
 /-! ### The lenient mode of the harness (task 9.26) -/
 
@@ -348,7 +441,8 @@ def checkStrictCases : IO Nat := do
 
 /-- Runs the suite; returns the number of failures. -/
 def run : IO Nat := do
-  let mut f := (← checkRepairs) + (← checkCounts) + (← checkS5) + (← checkStrictCases)
+  let mut f := (← checkRepairs) + (← checkCounts) + (← checkS5) + (← checkStrictCases) +
+    (← checkExponents)
   for c in cases do
     if c.bytes.size != c.size then
       IO.eprintln s!"fuzz-regressions: {c.name}: {c.bytes.size} bytes, expected {c.size}"
