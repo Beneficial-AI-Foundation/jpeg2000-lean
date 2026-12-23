@@ -9,8 +9,8 @@ import all Init.Data.Array.InsertionSort
 (Plan.md §3 rule 3, §8.7; T.800 A.7.3, A.7.5)
 
 Task 9.3d. The keys of an array after the core insertion sort are its keys in counting order
-(`sorted_keys`), which takes linear time to compute. `JPEG2000/PointerSort.lean` uses this to find a
-repeated `Zppt` or `Zplt` without sorting.
+(`sorted_keys`), which takes linear time to compute. `TilePart.sortUniqueFast` uses this to find a
+repeated `Zppt`, `Zplt`, `Ztlm` or `Zppm` without sorting.
 -/
 
 namespace JPEG2000.ByteKeySort

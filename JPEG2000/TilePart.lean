@@ -2,6 +2,7 @@ import JPEG2000.Error
 import JPEG2000.Limits
 import JPEG2000.Bytes
 import JPEG2000.Marker
+import JPEG2000.ByteKeySort
 
 /-!
 # Tile-parts and pointer marker segments (Plan.md §3 rules 1–3, §4 S2/S3; T.800 A.4, A.7)
@@ -368,6 +369,32 @@ def sortUnique {α : Type} (key : α → UInt8) (loc : Location) (what : String)
   match firstDup (s.toList.map key) with
   | some z => throw (.malformed loc s!"duplicate {what} = {z}")
   | none => return s
+
+/-- `sortUnique` with a count of the keys first when there are more elements than keys (task 9.3d).
+Some key is then repeated, and the error names the smallest one, as the reference does. The
+insertion sort of the reference is quadratic: a valid input has at most 256 segments of a kind, but a
+damaged one may have any number, and the repetition is only found after sorting. -/
+def sortUniqueFast {α : Type} (key : α → UInt8) (loc : Location) (what : String) (xs : Array α) :
+    Except Error (Array α) :=
+  match if xs.size ≤ 256 then none else firstDup (ByteKeySort.countedKeys key xs) with
+  | some z => throw (.malformed loc s!"duplicate {what} = {z}")
+  | none => do
+    let s := xs.insertionSort (fun a b => key a < key b)
+    match firstDup (s.toList.map key) with
+    | some z => throw (.malformed loc s!"duplicate {what} = {z}")
+    | none => return s
+
+/-- The compiled decoder counts the keys first. No result and no error changes. The theorem stands
+before every caller of `sortUnique`, so strict and lenient decoding both run the fast version
+(task 9.20). -/
+@[csimp] theorem sortUnique_eq_fast : @sortUnique = @sortUniqueFast := by
+  funext α key loc what xs
+  unfold sortUnique sortUniqueFast
+  dsimp only
+  by_cases h : xs.size ≤ 256
+  · simp only [h, ↓reduceIte]
+  · simp only [h, ↓reduceIte, ByteKeySort.sorted_keys]
+    cases firstDup (ByteKeySort.countedKeys key xs) <;> rfl
 
 /-- Parses the main header's `TLM` and `PPM` segments (kept raw by `parseMainHeader`):
 `TLM`s sorted by `Ztlm` (unique), and the `PPM` data (segments sorted by `Zppm`, unique;

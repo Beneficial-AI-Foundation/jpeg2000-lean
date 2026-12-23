@@ -1,5 +1,4 @@
 import JPEG2000.Decode
-import JPEG2000.PointerSort
 
 /-!
 # Lenient decoding: damaged regions become missing data

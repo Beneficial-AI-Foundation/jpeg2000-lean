@@ -920,6 +920,27 @@ def pointerCases : List Case :=
     { name := "segment: Part 2 MCT, MCC and MCO", strict := .image 16 16 1, ref := b,
       data := build (((g.add 0xFF74 (ba [0xFF, 0xFF])).add 0xFF75 (zeros 9)).add 0xFF77 (ba [200])) } ]
 
+/-- 40000 pointer segments of 6 bytes (240 KB) whose indices repeat 255, 254, …, 0. The error names the
+smallest one. An insertion sort of all segments before the search for a repeated index takes about 2 s
+of CPU time, and counting the indices a few milliseconds (task 9.20). -/
+def repeatedPointerCases : List Case :=
+  let g := plain 16 16 1 2 (zeros 3)
+  let run (c : UInt16) : ByteArray :=
+    (times 157 (segBytes ((List.range 256).map fun i => (c, ba [(255 - i).toUInt8, 0])))).extract 0 240000
+  let inMain (c : UInt16) : ByteArray :=
+    mainOf (Encode.Marker.serializeSIZ g.siz) [g.codSeg, g.qcdSeg] ++ run c ++ g.tail
+  let inTile (c : UInt16) : ByteArray :=
+    let segs := run c
+    let sot : SOT := { isot := 0, psot := (14 + segs.size + 3).toUInt32, tpsot := 0, tnsot := 1 }
+    mainOf (Encode.Marker.serializeSIZ g.siz) [g.codSeg, g.qcdSeg] ++
+      Encode.Marker.segment Code.SOT (Encode.TilePart.serializeSOT sot) ++ segs ++
+      marker Code.SOD ++ zeros 3 ++ marker Code.EOC
+  let case (name what : String) (d : ByteArray) : Case :=
+    { name := s!"{name}: 40000 segments, repeated indices", data := d,
+      strict := .malformed .marker s!"duplicate {what} = 0", ms := some 1000 }
+  [ case "TLM" "Ztlm" (inMain Code.TLM), case "PPM" "Zppm" (inMain Code.PPM),
+    case "PPT" "Zppt" (inTile Code.PPT), case "PLT" "Zplt" (inTile Code.PLT) ]
+
 /-- Class 15: excess decomposition levels, layers and quantisation mismatches. -/
 def levelCases : List Case :=
   let g := baseStream 1
@@ -1035,7 +1056,7 @@ def classes : List (String × List Case) :=
     ("tile-parts", tilePartCases), ("POC", pocCases), ("SIZ", sizCases),
     ("sub-sampling", subsamplingCases), ("component mismatch", mismatchCases),
     ("palette", paletteCases), ("boxes", boxCases), ("PPM/PPT", packedCases),
-    ("pointers", pointerCases), ("levels and layers", levelCases ++ resolutionCases),
+    ("pointers", pointerCases ++ repeatedPointerCases), ("levels and layers", levelCases ++ resolutionCases),
     ("ROI", roiCases),
     ("short input", shortCases) ]
 
