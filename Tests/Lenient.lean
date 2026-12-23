@@ -16,6 +16,7 @@ import Tests.Decode
   wherever only the codestream may be repaired;
 * many tiny tiles, intact or all damaged, and many pointer segments with one index, within a time
   bound (task 9.3d);
+* the count of the resolutions with tiles that fall back to the main header's coding (task 9.22);
 * limit violations and main-header errors stay errors.
 
 Streams are built from the records of `Tests/Adversarial.lean`. The checks compare against
@@ -188,6 +189,59 @@ def blockCase : IO Nat := do
       rep.regions.all fun x => x.error == e &&
         (match x.region with | .codeBlock 0 0 2 _ 2 _ => true | _ => false))
   | _, _, _ => expect "code-block: outcomes" false
+
+/-! ## Tiles that fall back to the main header's coding -/
+
+/-- A `POC` segment for `nc` components that starts behind the last one. A tile with it is left out. -/
+def badPoc (nc : Nat) : Seg :=
+  let e : PocEntry :=
+    { resStart := 0, compStart := nc.toUInt16, layerEnd := 1, resEnd := 1,
+      compEndRaw := (nc + 1).toUInt16, order := .lrcp }
+  (Code.POC, Encode.Marker.serializePOC nc ⟨#[e]⟩)
+
+/-- Resolutions of tiles that are left out (task 9.22). Their headers declare no decomposition level,
+and the main header has many. The tiles then count with the main header's levels. -/
+def fallback : IO Nat := do
+  let flat : Seg := (emptyTiles 1 1 1 0 0).codSeg
+  let coc (nc : Nat) : Seg := (Code.COC, Encode.Marker.serializeCOC nc
+    { component := 0, style := (emptyTiles 1 1 1 0 0).cod.style })
+  let mut fails := 0
+  -- 256000 resolutions are declared, and 8448000 would be used. With a repeated `COC` the count from
+  -- the segments is 0.
+  for (name, segs) in [("bad POC", [flat, badPoc 16000]), ("two COCs", [coc 16000, coc 16000])] do
+    let d := build (emptyTiles 16 1 16000 32 16 fun _ => segs)
+    fails := fails + (← expect s!"fallback, {name}: strict" (match decodeCodestream {} d with
+      | .error e => !e.isLimit
+      | .ok _ => false))
+    match decodeCodestreamLenient {} d with
+    | .error e => fails := fails + (← expect s!"fallback, {name}: {e}"
+        (e matches .limitExceeded ⟨.marker, some 2⟩ .codeBlocks 8448000 4194304))
+    | .ok out => fails := fails + (← expect
+        s!"fallback, {name}: accepted, {out.damage.total} damaged" false)
+  -- Four tiles of three components. The main header has 6 resolutions, the tile headers have 1.
+  let small (bad : Nat → Bool) := build (emptyTiles 4 1 3 5 4 fun t =>
+    if bad t then [flat, badPoc 3] else [flat])
+  let at_ (n : Nat) : Limits := { maxCodeBlocks := n }
+  fails := fails + (← same "fallback: no tile left out, at the limit" (at_ 12) (small fun _ => false))
+  fails := fails + (← fatal "fallback: no tile left out, above the limit" (at_ 11) (small fun _ => false)
+    (· matches .limitExceeded _ .codeBlocks 12 11))
+  for (bad, total) in [([1], 27), ([0, 3], 42), ([0, 1, 2, 3], 72)] do
+    let d := small bad.contains
+    fails := fails + (← expect s!"fallback: tiles {bad} left out, at the limit"
+      (match decodeCodestreamLenient (at_ total) d with
+        | .ok out => out.damage.regions.toList.map (·.region) == bad.map .tile &&
+            out.image.header.tiles.size + bad.length == 4
+        | .error _ => false))
+    fails := fails + (← expect s!"fallback: tiles {bad} left out, above the limit"
+      (match decodeCodestreamLenient (at_ (total - 1)) d with
+        | .error (.limitExceeded _ .codeBlocks n m) => n == total && m + 1 == total
+        | _ => false))
+  -- With samples: the other tiles are decoded as before.
+  for nc in [1, 3] do
+    fails := fails + (← damaged s!"{nc}: fallback, tile 1 left out" nc
+      (build (four nc fun t p => if t = 1 then { p with segs := [flat, badPoc nc] } else p)) [0, 2, 3]
+      (· == [.tile 1]))
+  return fails
 
 /-! ## Packed packet headers and packet lengths -/
 
@@ -542,6 +596,7 @@ def run : IO Nat := do
   fails := fails + (← tileCases)
   fails := fails + (← truncation)
   fails := fails + (← blockCase)
+  fails := fails + (← fallback)
   fails := fails + (← packedHeaders)
   fails := fails + (← display)
   fails := fails + (← adversarial)

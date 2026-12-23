@@ -1270,6 +1270,7 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.Spec.HeaderResolutions.resolutions_eq
 #print axioms JPEG2000.Spec.HeaderResolutions.tileResolutions_eq
 #print axioms JPEG2000.Spec.HeaderResolutions.parseTileParts_indices
+#print axioms JPEG2000.Spec.HeaderResolutions.grid_le
 #print axioms JPEG2000.Spec.HeaderResolutions.parse_resolutions
 #print axioms JPEG2000.Spec.HeaderResolutions.checkResolutions_error
 #print axioms JPEG2000.Spec.HeaderResolutions.declaredResolutions_le
@@ -2604,6 +2605,11 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.Spec.Lenient.tileParts_ok
 #print axioms JPEG2000.Spec.Lenient.mergeTiles_ok
 #print axioms JPEG2000.Spec.Lenient.parseHeader_facts
+#print axioms JPEG2000.Spec.Lenient.Agrees.bind_check
+#print axioms JPEG2000.Spec.Lenient.tileParts_indices
+#print axioms JPEG2000.Spec.Lenient.mergeTiles_sublist
+#print axioms JPEG2000.Spec.Lenient.checkMerged_ok
+#print axioms JPEG2000.Spec.Lenient.parseHeader_resolutions
 #print axioms JPEG2000.Spec.Lenient.visit_bounds
 #print axioms JPEG2000.Spec.Lenient.sweep_length
 #print axioms JPEG2000.Spec.Lenient.sweep_bounds

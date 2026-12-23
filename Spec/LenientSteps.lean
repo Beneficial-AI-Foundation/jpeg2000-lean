@@ -268,7 +268,52 @@ theorem mergeTiles_agrees (ppm : Bool) (f : Tile → Except Error TileParams) :
       · exact mono_throw _
       · exact mergeTiles_mono ppm f ts _
 
-/-- The lenient header parser extends `Header.parse`. -/
+private theorem merge_size (f : Tile → Except Error TileParams) :
+    ∀ (ts : List Tile) (acc out : Array TileParams),
+      ts.foldlM (fun acc t => acc.push <$> f t) acc = .ok out → out.size = acc.size + ts.length
+  | [], _, _, ok => by cases ok; rfl
+  | t :: ts, acc, out, ok => by
+    rw [List.foldlM_cons, bind_map_left] at ok
+    cases h : f t with
+    | error => rw [h] at ok; cases ok
+    | ok tp =>
+      rw [h] at ok
+      have := merge_size f ts _ _ ok
+      simp only [Array.size_push] at this
+      simp only [List.length_cons]; omega
+
+/-- A further check between two steps keeps `Agrees` if it accepts every value of the strict step. -/
+theorem Agrees.bind_check {α β : Type} {s : Except Error α} {m : LM α} {f : α → Except Error β}
+    {k : α → LM β} {check : α → Except Error Unit} (h : Agrees s m)
+    (accepts : ∀ a, s = .ok a → check a = .ok ()) (hk : ∀ a, Agrees (f a) (k a)) :
+    Agrees (s >>= f) (m >>= fun a => liftM (check a) >>= fun _ => k a) := by
+  have checked : Agrees s (m >>= fun a => liftM (check a) >>= fun _ => Pure.pure a) := by
+    have step {a : α} {r r' : Report} {b : α} (e : (liftM (check a) >>= fun _ => Pure.pure a : LM α) r =
+        .ok (b, r')) : b = a ∧ r' = r := by
+      cases hc : check a with
+      | error => rw [hc] at e; cases e
+      | ok => rw [hc] at e; cases e; exact ⟨rfl, rfl⟩
+    have run (r : Report) : (m >>= fun a => liftM (check a) >>= fun _ => Pure.pure a) r =
+        (m r >>= fun p => (liftM (check p.1) >>= fun _ => Pure.pure p.1 : LM α) p.2) := rfl
+    refine ⟨fun a r e => ?_, mono_bind h.mono fun _ => mono_bind (mono_lift _) fun _ => mono_pure _,
+      fun a r r' e t => ?_, fun e r hs lim => ?_⟩
+    · rw [run, h.ok a r e]
+      change (liftM (check a) >>= fun _ => Pure.pure a : LM α) r = _
+      rw [accepts a e]; rfl
+    · rw [run] at e
+      cases hm : m r with
+      | error => rw [hm] at e; cases e
+      | ok p =>
+        rw [hm] at e
+        obtain ⟨rfl, rfl⟩ := step e
+        exact h.clean _ _ _ hm t
+    · obtain ⟨e', he⟩ := h.limit e r hs lim
+      exact ⟨e', by rw [run, he]; rfl⟩
+  have := checked.bind hk
+  simpa only [bind_assoc, pure_bind] using this
+
+/-- The lenient header parser extends `Header.parse`. The second count of the resolutions runs only
+if a tile was left out, so it refuses nothing that strict parsing accepts. -/
 theorem parseHeader_agrees (L : Limits) (data : ByteArray) :
     Agrees (Header.parse L data) (parseHeader L data) := by
   unfold Header.parse parseCodestreamIn parseHeader
@@ -276,7 +321,10 @@ theorem parseHeader_agrees (L : Limits) (data : ByteArray) :
     .bind (.lift _) fun _ => .bind (.lift _) fun defaults => .bind (.lift _) fun p =>
     .bind (tileParts_agrees _ _ _) fun ts => .bind (.lift _) fun _ => .bind (.lift _) fun ov => ?_
   rw [Array.mapM_eq_foldlM, ← Array.foldlM_toList]
-  exact .bind (mergeTiles_agrees _ _ _ _) fun tps => .bind (.lift _) fun _ => .pure _
+  refine .bind_check (mergeTiles_agrees _ _ _ _) (fun tps ok => ?_) fun tps =>
+    .bind (.lift _) fun _ => .pure _
+  have size := merge_size _ _ _ _ ok
+  exact ite_eq_left (by simpa using size)
 
 /-! ## Packets -/
 

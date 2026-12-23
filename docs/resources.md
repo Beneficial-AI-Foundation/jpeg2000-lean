@@ -923,10 +923,14 @@ image or an error, and with the tiles that the parallel window reads ahead
 This is not a total for the lenient decoder. These parts have no meter: the lenient
 header parser with its search for the next tile-part, the scan for damaged
 code-blocks and their removal, the output planes with colour and placement, the
-display stages, the damage report and the text of its errors. The bound of the tile-component-resolutions
-of a whole image by `maxCodeBlocks` (`parse_resolutions`) is not proved for a lenient
-header either. The check runs before tiles with invalid parameters are dropped, and
-a dropped tile then uses the main header's coding parameters.
+display stages, the damage report and the text of its errors.
+
+The bound of the tile-component-resolutions of a whole image by `maxCodeBlocks` holds for a
+lenient header as well (`parseHeader_resolutions`, the counterpart of `parse_resolutions`).
+A tile with invalid parameters is left out after the first count and then uses the main
+header's coding, which may have more levels than the tile declared. Until task 9.22 nothing
+counted these levels. `Lenient.checkMerged` now counts the merged tiles again if one was
+left out, before any later stage does work per resolution.
 
 ### Public bounds on every input
 

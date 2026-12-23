@@ -12,6 +12,8 @@ segments alone.
   resolutions of the merged coding. (A tile whose `COC` segments are refused counts 0.)
 * `parse_resolutions`: a parsed header has at most `maxCodeBlocks` tile-component-resolutions,
   summed over the whole grid with the coding every later stage uses (`HeaderWF.codingOf`).
+* `grid_le`: the step from the count to the grid, for any merged tiles that `checkResolutions`
+  accepts. The lenient parser uses it as well (`Lenient.parseHeader_resolutions`, task 9.22).
 * `checkResolutions_error`: a refusal carries the exact total.
 * `declaredResolutions_le`: a bound on the reported value from the sizes alone.
 -/
@@ -320,6 +322,52 @@ the coding that the packet, tier-1 and reconstruction stages use for tile `t`. -
 def gridResolutions (h : Header) : Nat :=
   ((List.range (numTiles h.siz)).map fun t => (codingOf h t).resolutions).sum
 
+/-- **The count of `checkResolutions` covers the grid**: if it accepts the tiles that were merged,
+the header built from them has at most `maxCodeBlocks` tile-component-resolutions. The strict and
+the lenient parser both end with such tiles (tasks 9.13 and 9.22). -/
+theorem grid_le {L : Limits} {mh : MainHeader} {ov : Overrides} {d : Coding}
+    {tps : Array TileParams} {h : Header}
+    (hov : mkOverrides mh.endPos mh.siz.csiz mh.coc mh.qcc mh.rgn = .ok ov)
+    (hd : mainCoding mh = .ok d)
+    (merged : ∀ tp ∈ tps, tp.index = tp.tile.index ∧ tileCoding mh ov d tp.tile = .ok tp.coding)
+    (range : ∀ tp ∈ tps, tp.tile.index < numTiles mh.siz)
+    (nodup : (tps.toList.map (·.tile.index)).Nodup)
+    (check : checkResolutions L mh.siz d (tps.map (·.tile)) = .ok ())
+    (siz : h.siz = mh.siz) (hdef : h.defaults = d) (htiles : h.tiles = tps) :
+    gridResolutions h ≤ L.maxCodeBlocks := by
+  have bound : declaredResolutions mh.siz d (tps.map (·.tile)) ≤ L.maxCodeBlocks :=
+    (Limits.check_eq_ok_iff ..).1 check
+  have indices : tps.toList.map TileParams.index = tps.toList.map (·.tile.index) :=
+    List.map_congr_left fun tp mem => (merged tp (by simpa using mem)).1
+  have count : tps.size ≤ numTiles mh.siz := by
+    have sub : tps.toList.map (·.tile.index) ⊆ List.range (numTiles mh.siz) := by
+      intro x hx
+      obtain ⟨tp, mem, rfl⟩ := List.mem_map.1 hx
+      exact List.mem_range.2 (range tp (by simpa using mem))
+    simpa using nodup.length_le_of_subset sub
+  have grid := grid_sum (numTiles mh.siz) d.resolutions (fun tp => tp.coding.resolutions) tps.toList
+    (fun tp mem => by
+      have mem : tp ∈ tps := by simpa using mem
+      exact (merged tp mem).1 ▸ range tp mem) (indices ▸ nodup)
+  have sum : (tps.toList.map fun tp => tileResolutions mh.siz.csiz d d.resolutions tp.tile) =
+      tps.toList.map fun tp => tp.coding.resolutions :=
+    List.map_congr_left fun tp mem => tileResolutions_eq hov hd (merged tp (by simpa using mem)).2
+  unfold declaredResolutions at bound
+  dsimp only at bound
+  rw [← Array.foldl_toList, foldl_sum, Array.toList_map, List.map_map, Array.size_map] at bound
+  change _ + (tps.toList.map fun tp => tileResolutions mh.siz.csiz d d.resolutions tp.tile).sum ≤ _
+    at bound
+  rw [sum, Nat.sub_mul] at bound
+  have same (t : Nat) : (codingOf h t).resolutions = ((tps.toList.find? (·.index == t)).map
+      fun tp => tp.coding.resolutions).getD d.resolutions := by
+    simp only [codingOf, hdef, htiles, Array.find?_toList]
+    cases tps.find? (·.index == t) <;> rfl
+  rw [Array.length_toList] at grid
+  have := Nat.mul_le_mul_right d.resolutions count
+  unfold gridResolutions
+  rw [siz, List.map_congr_left fun t _ => same t]
+  omega
+
 /-- **The bound on per-resolution work** (S3, task 9.13): a parsed header has at most
 `maxCodeBlocks` tile-component-resolutions, empty ones included. -/
 theorem parse_resolutions {L : Limits} {data : ByteArray} {h : Header}
@@ -338,58 +386,38 @@ theorem parse_resolutions {L : Limits} {data : ByteArray} {h : Header}
   obtain ⟨tps, hm, ok⟩ := bind_ok ok
   obtain ⟨_, _, ok⟩ := bind_ok ok
   cases ok
-  have bound : declaredResolutions mh.siz d ts ≤ L.maxCodeBlocks :=
-    (Limits.check_eq_ok_iff ..).1 check
-  obtain ⟨range, nodup, count⟩ := parseTileParts_indices hts
+  obtain ⟨range, nodup, _⟩ := parseTileParts_indices hts
   have hl := mapM_toList hm
-  have fields : ∀ t ∈ ts.toList, ∀ tp : TileParams, (do
-      let coding ← tileCoding mh ov d t
-      let rect := tileRect mh.siz t.index
-      let tp : TileParams := { index := t.index, rect, coding, tile := t,
-                               compRects := mh.siz.components.map (compRect rect) }
-      return tp) = Except.ok tp → t.index = tp.index ∧
-      tileResolutions mh.siz.csiz d d.resolutions t = tp.coding.resolutions := by
-    intro t _ tp made
+  have len := (mapM_sum (fun _ => 0) (fun _ => 0) (fun _ _ _ _ => rfl) hl).1
+  -- every merged entry comes from the tile at its position
+  have source : ∀ (i : Nat) (tp : TileParams), tps.toList[i]? = some tp →
+      ts.toList[i]? = some tp.tile ∧ tp.index = tp.tile.index ∧
+        tileCoding mh ov d tp.tile = .ok tp.coding := by
+    intro i tp hi
+    have lt := (List.getElem?_eq_some_iff.1 hi).1
+    have at_ := List.getElem?_eq_getElem (l := ts.toList) (i := i) (by omega)
+    obtain ⟨tp', hp, made⟩ := mapM_get hl i _ at_
+    cases hi.symm.trans hp
     obtain ⟨c, hc, made⟩ := bind_ok made
     cases made
-    exact ⟨rfl, tileResolutions_eq hov hd hc⟩
-  obtain ⟨len, sum⟩ := mapM_sum _ (fun tp : TileParams => tp.coding.resolutions)
-    (fun t ht tp made => (fields t ht tp made).2) hl
-  have indices : tps.toList.map TileParams.index = ts.toList.map Tile.index := by
+    exact ⟨at_, rfl, hc⟩
+  have tiles : tps.toList.map (·.tile) = ts.toList := by
     apply List.ext_getElem?
     intro i
-    rw [List.getElem?_map, List.getElem?_map]
-    cases hi : ts.toList[i]? with
+    rw [List.getElem?_map]
+    cases hi : tps.toList[i]? with
     | none =>
       rw [List.getElem?_eq_none_iff] at hi
       rw [List.getElem?_eq_none (by omega)]; rfl
-    | some t =>
-      obtain ⟨tp, hp, made⟩ := mapM_get hl i t hi
-      rw [hp]
-      exact congrArg some (fields t (List.mem_of_getElem? hi) tp made).1.symm
-  have grid := grid_sum (numTiles mh.siz) d.resolutions (fun tp => tp.coding.resolutions) tps.toList
-    (by
-      intro tp mem
-      have := List.mem_map_of_mem (f := TileParams.index) mem
-      rw [indices] at this
-      obtain ⟨t, ht, e⟩ := List.mem_map.1 this
-      exact e ▸ range t ht)
-    (indices ▸ nodup)
-  unfold declaredResolutions at bound
-  dsimp only at bound
-  rw [← Array.foldl_toList, foldl_sum, sum] at bound
-  have same (h : Header) (hdef : h.defaults = d) (htiles : h.tiles = tps) (t : Nat) :
-      (codingOf h t).resolutions = ((tps.toList.find? (·.index == t)).map
-        fun tp => tp.coding.resolutions).getD d.resolutions := by
-    simp only [codingOf, hdef, htiles, Array.find?_toList]
-    cases tps.find? (·.index == t) <;> rfl
-  rw [len, Array.length_toList] at grid
-  rw [Nat.sub_mul] at bound
-  have := Nat.mul_le_mul_right d.resolutions count
-  refine Nat.le_trans (Nat.le_of_eq (congrArg List.sum
-    (List.map_congr_left fun t _ => same _ rfl rfl t))) ?_
-  change (List.map _ (List.range (numTiles mh.siz))).sum ≤ _
-  omega
+    | some tp => exact (source i tp hi).1.symm
+  refine grid_le hov hd (fun tp mem => ?_) (fun tp mem => ?_) ?_ ?_ rfl rfl rfl
+  · obtain ⟨i, hi⟩ := List.mem_iff_getElem?.1 (Array.mem_toList_iff.2 mem)
+    exact (source i tp hi).2
+  · exact range _ (tiles ▸ List.mem_map_of_mem (Array.mem_toList_iff.2 mem))
+  · have := nodup
+    rwa [← tiles, List.map_map] at this
+  · have : tps.map (·.tile) = ts := Array.toList_inj.1 (by rw [Array.toList_map, tiles])
+    rw [this]; exact check
 
 /-- The guard refuses exactly the excess, with the exact total. -/
 theorem checkResolutions_error {L : Limits} {s : SIZ} {d : Coding} {ts : Array Tile} {e : Error}

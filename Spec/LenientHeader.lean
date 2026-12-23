@@ -378,7 +378,7 @@ theorem parseHeader_facts {L : Limits} {data : ByteArray} {r r' : Report} {h : H
   obtain ⟨_, _, _, ok⟩ := run_ok ok
   obtain ⟨ov, _, hov, ok⟩ := run_ok ok
   obtain ⟨tps, _, hmerge, ok⟩ := run_ok ok
-  obtain ⟨_, _, _, ok⟩ := run_ok ok
+  iterate 2 obtain ⟨_, _, _, ok⟩ := run_ok ok
   cases ok
   have hr := lift_ok hr
   have hm := lift_ok hm
