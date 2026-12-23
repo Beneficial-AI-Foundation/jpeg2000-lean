@@ -18,7 +18,7 @@ Design document: Plan.md
 
 ## Current wave
 
-Wave 48 (started 2026-12-23; integration checkout `/home/agent/orca/workspaces/jpeg2000-lean/sablefish`): 8.1b2 (solo, done), then in worktrees 8.2h1 (integrated), 8.3d, 9.9 (integrated), 9.13.
+Wave 48 (started 2026-12-23; integration checkout `/home/agent/orca/workspaces/jpeg2000-lean/sablefish`): 8.1b2 (solo, done), then in worktrees 8.2h1 (integrated), 8.3d, 9.9 (integrated), 9.13 (integrated).
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -347,8 +347,9 @@ Plan.md §7 row 9, §8.6–8.7. Exit: **M9**: no crash or limit escape in N CPU-
 | 9.10 | A3 (found by 9.2, minor): `Color.mapSource` checks a running total, so 256 palette channels are built (3.7 s, about 1 GiB calculated) before `limitExceeded workSamples`; check the known final total first | 9.2 | `JPEG2000/Color.lean`, matching `Spec/*`, `Tests/Adversarial.lean`, `docs/adversarial.md` | wt | todo |
 | 9.11 | Fuzz harness follow-ups of 9.7: `opjDiff` compares `decodeCodestreamNarrow` (not the public decoder; its exact-rational 9/7 fallback stalls `--opj` for minutes, seed 700 case 1135) — compare `decodeCodestream`, and count the known groups A, B, D of `docs/fuzz-findings.md` separately. Add its two small streams as regression tests. Bound `decodeCodestreamNarrow` or document it as unsafe for untrusted input | 9.7 | `Fuzz/Main.lean`, `Tests/FuzzRegressions.lean`, docstring in `JPEG2000/Decode.lean` | wt | todo |
 | 9.12 | Public S3 totals for the compiled decoder: the combined native bound and `PublicAPI` still add up the reference meters. Compose the `Spec.Resources.Compiled` bounds (8.2h1–8.2h3) into one total for the code that runs, and meter `readBodyFast` and `blitRowFast` (8.2c) | 8.2h1, 8.2h3 | `Spec/Resources/*`, `docs/resources.md` | wt | todo |
-| 9.13 | A4 (found by 9.8, `docs/adversarial.md`): work is constant per tile × component × resolution and the default limits allow about 138 M of those: 264 CPU s for a 90 KB file (256 tiles × 16384 empty components × 33 resolutions). `checkGeometry` bounds tiles × components only. Count tile-component-resolutions against `maxCodeBlocks` before `Header.checkWork` does per-resolution work (see Decisions); every corpus, conformance and benchmark stream must still be accepted. Also update the stale `preflight`/`volumeBudget` meters in `Spec/Resources/PacketLocalWork.lean` | 9.8 | `JPEG2000/Header.lean`, matching `Spec/*`, `Tests/Adversarial.lean`, `docs/adversarial.md`, `docs/resources.md` | wt | doing (2026-12-23) |
-| 9.5 | M9 check (fuzz campaign) | 9.1–9.4, 9.7–9.13 | — | solo | todo |
+| 9.13 | A4 (found by 9.8, `docs/adversarial.md`): work is constant per tile × component × resolution and the default limits allow about 138 M of those: 264 CPU s for a 90 KB file (256 tiles × 16384 empty components × 33 resolutions). `checkGeometry` bounds tiles × components only. Count tile-component-resolutions against `maxCodeBlocks` before `Header.checkWork` does per-resolution work (see Decisions); every corpus, conformance and benchmark stream must still be accepted. Also update the stale `preflight`/`volumeBudget` meters in `Spec/Resources/PacketLocalWork.lean` | 9.8 | `JPEG2000/Header.lean`, matching `Spec/*`, `Tests/Adversarial.lean`, `docs/adversarial.md`, `docs/resources.md` | wt | done (2026-12-23) |
+| 9.14 | Split from 9.13: `preflight`, `volumeBudget` and `setupLimit` in `Spec/Resources/PacketLocalWork.lean` still model the reference component rescans. Meter the `Progression.Index` build and `forVolumesIdx` instead (via `forPackets_eq_idx`, `active_scan`), so the bounds describe the compiled path | 9.13 | `Spec/Resources/PacketLocalWork.lean`, `Spec/Resources/*`, `docs/resources.md` | wt | todo |
+| 9.5 | M9 check (fuzz campaign) | 9.1–9.4, 9.7–9.14 | — | solo | todo |
 Exit criterion checked: [ ]
 
 ## Phase 10 — safe-pdf integration
@@ -664,6 +665,8 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 * 8.2h1: `rw [Nat.succ_mul]` or `rw [Nat.add_one_mul]` can match a literal `2 * _` as `(1+1) * _`: pass the argument (`Nat.add_one_mul k`). `Nat.succ_mul k` states `k.succ`, a different atom from `k + 1` for `omega`. After `fun_induction`, restate the hypothesis over the `let` name (`replace ih : q.2.Within _ _ _ _ := ih`). `rw` under a structure carrying a size proof fails on its motive: `congrArg` with the constructor as a function.
 * Agents on a machine that is often suspended: ask for short steps, files saved early and local WIP commits; long responses are cut off by connection resets.
 
+* 9.13: a limit on per-resolution work must run before `tileCoding`, because `mkComp` already allocates per resolution. `omega` on goals that unfold a `scalarCap` with 2^64-sized products can exhaust kernel memory (exit 137): use `Nat.le_trans` with `decide`, or `generalize` the cap first; `lake env lean -M 5000 <file>` turns the kill into an error with a line number. Core has `List.Nodup.length_le_of_subset`.
+
 ## Decisions and deviations from the design document
 * 2026-12-12 — Recovered the parked wave 41 (local only, never pushed): commits for 8.1b1, 8.2b1, 8.2d1 and the uncommitted 8.3a merge, plus its ledger. Completed the merge, registered `Spec.Parallel` and 8 unlisted theorems, merged `origin/main` (Phases 0–7, 10 and docs, all merged). Gate green. PR #7 had merged empty, so Phase 8 gets a new PR.
 
@@ -800,6 +803,8 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 
 * 8.2h1: `Spec/Resources/Compiled/Wavelet.lean` meters the `DWTLines` loops once for any line kernel, with 5/3 and 9/7 instances and both fallbacks. `word_visits`: at most the reference meter's proved ceiling plus 3 visits (for a nonempty plane; a ceiling, not a speed ratio). `word_bytes`: at most `64·max(w,h) + 24` bytes of line storage. The public totals still use the reference figures (9.12).
 
+* 9.13: `Header.checkResolutions` bounds Σ (NL+1) over tiles and components by `maxCodeBlocks` (no new `Limits` field) before the tile merge; excess is `limitExceeded codeBlocks`. Streams accepted before can now be refused; none of the 86 JPEG 2000 corpus files is (largest total 5,400 against 4,194,304; 20 PDF containers not opened). The structure `HeaderFits` gained the field `resolutions`, so round-trip theorems that take it as a hypothesis for arbitrary limits assume more; `headerFits_default_iff` and `headerFits_encoderLimits` hold as stated. `headerBudget` gained `resolutionBudget`. The slowest file of about 100 KB found that is still accepted takes about 9 CPU s. The `PacketLocalWork` meters became 9.14.
+
 ## Blocked / questions for the human
 
 * (2026-12-23, from 9.7) Should strict mode reject codestreams with missing tiles? Today they decode, with the missing area at the DC offset (OpenJPEG leaves zeros). Kept as is until answered.
@@ -892,3 +897,4 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 * 2026-12-23 — wave 47 (phases 8 and 9, PR #11, end): 9.8 integrated (POC and empty-component scans); wave complete (8.2h2, 8.2m, 8.2n, 9.8 done); new tasks 9.12, 9.13. Gate: 38 suites (adversarial: 220 streams), hygiene OK (2033 theorems), class 1 52/52, jp2 9/9, segments/coefficients 32/32
 * 2026-12-23 — wave 48 (phases 8 and 9, PR #11, partial): 8.1b2 and 9.9 done. Gate: 38 suites, hygiene OK, class 1 52/52, jp2 9/9, segments/coefficients 32/32. 8.2h1, 8.3d, 9.13 still running; the VM is suspended for long stretches
 * 2026-12-23 — wave 48 (phases 8 and 9, PR #11, cont.): 8.2h1 integrated (cost bounds for the compiled wavelet kernels). Gate: 38 suites, hygiene OK, class 1 52/52, jp2 9/9, segments/coefficients 32/32. 8.3d, 9.13 still running
+* 2026-12-23 — wave 48 (phases 8 and 9, PR #11, cont.): 9.13 integrated (bound on tile-component-resolutions; its packet-local meters became 9.14). Gate: 38 suites, hygiene OK (2067 theorems), class 1 52/52, jp2 9/9, segments/coefficients 32/32. 8.3d still running
