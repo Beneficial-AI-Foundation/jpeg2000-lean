@@ -885,7 +885,29 @@ private def centered {L : Limits} {h : Header} {data : ByteArray} (parsed : Head
   unfold JPEG2000.Decode.centeredTile
   exact widen (chain (layoutWork parsed t) (fun _ _ => pay _ 0)) (by omega)
 
-private def perTile (L : Limits) := layoutBudget L+initBudget L+layoutBudget L
+/-- Geometry charge of one grid tile: the layout for its packets, the initialised precincts and
+the layout for its reconstruction. -/
+def perTile (L : Limits) := layoutBudget L+initBudget L+layoutBudget L
+
+/-- Geometry reserved for one tile read ahead by the compiled tile window, which builds both
+layouts and may initialise every precinct before an earlier tile is known to fail. -/
+def aheadWork {L : Limits} {h : Header} {data : ByteArray} (parsed : Header.parse L data = .ok h)
+    (t : Nat) : Nat :=
+  2*(layoutWork parsed t).work + match layout : Layout.ofHeader h t with
+  | .error _ => 0
+  | .ok (g,_) => (initWork L g (HeaderWork.layout_budget parsed layout).1
+      (HeaderWork.layout_budget parsed layout).2).work
+
+/-- The reservation of a tile read ahead fits the per-tile term of `geometryBudget`. -/
+theorem aheadWork_le {L : Limits} {h : Header} {data : ByteArray} (parsed : Header.parse L data = .ok h)
+    (t : Nat) : aheadWork parsed t ≤ perTile L := by
+  have a := (layoutWork parsed t).within
+  unfold aheadWork perTile
+  split
+  · omega
+  · have := (initWork L _ (HeaderWork.layout_budget parsed ‹_›).1
+      (HeaderWork.layout_budget parsed ‹_›).2).within
+    omega
 
 private def nativeWork {L : Limits} {h : Header} {data : ByteArray} (parsed : Header.parse L data = .ok h)
     (red : Nat) : Counted (JPEG2000.Decode.nativeFromHeader L h data red) (L.maxTiles*perTile L) := by

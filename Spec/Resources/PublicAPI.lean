@@ -113,7 +113,8 @@ theorem reduction_refusal {L : Limits} {data : ByteArray} {opts : DecodeOptions}
   rw [ite_eq_left excess] at result
   exact ⟨result, by rw [diagnostics, dite_eq_right (Nat.not_le_of_lt excess), result]; rfl⟩
 
-private theorem diagnostics_bound (L : Limits) (data : ByteArray) (opts : DecodeOptions) :
+/-- Text construction and the retained record of any image call. -/
+theorem diagnostics_bound (L : Limits) (data : ByteArray) (opts : DecodeOptions) :
     let d := diagnostics L data opts
     d.work ≤ expressionBudget L data.size ∧ d.temporary ≤ expressionBudget L data.size ∧
       d.record ≤ recordBudget L data.size := by
@@ -211,6 +212,28 @@ def nativeBudget (L : Limits) (n : Nat) :=
   NativeCost.budget L n + DiagnosticNative.eventBudget L n * Text.workBound cap 128 24 +
     max 7 (6 + Text.byteBound cap 128 24 + 2 * bits cap)
 
+/-- Text construction and the retained record of any native call. -/
+theorem nativeDiagnostics_bound (L : Limits) (data : ByteArray) (red : Nat) :
+    let d := nativeDiagnostics L data red
+    let cap := DiagnosticNative.scalarCap L data.size
+    let texts := DiagnosticNative.eventBudget L data.size * Text.workBound cap 128 24
+    d.work ≤ texts ∧ d.temporary ≤ texts ∧
+      d.record ≤ max 7 (6 + Text.byteBound cap 128 24 + 2 * bits cap) := by
+  unfold nativeDiagnostics
+  dsimp only
+  split
+  next ok =>
+    obtain ⟨w,s,r⟩ := ofTrace_bound (DiagnosticNative.nativeTrace data ok)
+    exact ⟨w,s,Nat.le_trans r (Nat.le_max_right ..)⟩
+  next no =>
+    have over := Nat.lt_of_not_ge no
+    let opts : DecodeOptions := { reduce := red }
+    have raw := (DiagnosticBox.public_admission_excess (opts := opts) (d := data) (.inl over)).2.1
+    rw [ite_eq_left over] at raw
+    change decodeCodestream L data red = _ at raw
+    rw [raw]
+    exact ⟨Nat.zero_le _,Nat.zero_le _,Nat.le_max_left ..⟩
+
 /-- The native value and inclusive work and logical storage, with all diagnostics. -/
 noncomputable def measureNative (L : Limits) (data : ByteArray) (red : Nat) :
     Observation CodestreamImage :=
@@ -225,22 +248,8 @@ theorem codestream_resources (L : Limits) (data : ByteArray) (red : Nat) :
       m.storage ≤ nativeBudget L data.size ∧
       ∀ img, m.result = .ok img → NativeResources.Within L data red img := by
   obtain ⟨erases,_,_,src,returned⟩ := NativeCost.decode_work L data red
-  refine ⟨erases,?_,?_,returned⟩ <;> unfold measureNative nativeDiagnostics nativeBudget <;> dsimp only
-  all_goals
-    split
-    next ok =>
-      obtain ⟨w,s,r⟩ := ofTrace_bound (DiagnosticNative.nativeTrace data ok)
-      first
-      | exact Nat.add_le_add (Nat.add_le_add src w) (Nat.le_trans r (Nat.le_max_right ..))
-      | exact Nat.add_le_add (Nat.add_le_add src s) (Nat.le_trans r (Nat.le_max_right ..))
-    next no =>
-      have over := Nat.lt_of_not_ge no
-      let opts : DecodeOptions := { reduce := red }
-      have raw := (DiagnosticBox.public_admission_excess (opts := opts) (d := data) (.inl over)).2.1
-      rw [ite_eq_left over] at raw
-      change decodeCodestream L data red = _ at raw
-      rw [raw]
-      exact Nat.add_le_add (Nat.add_le_add src (Nat.zero_le _)) (Nat.le_max_left ..)
+  obtain ⟨w,s,r⟩ := nativeDiagnostics_bound L data red
+  exact ⟨erases,Nat.add_le_add (Nat.add_le_add src w) r,Nat.add_le_add (Nat.add_le_add src s) r,returned⟩
 
 /-- Charge the independent byte conversion's retained record only on paths reaching
 that conversion. A propagated image error has already been charged. -/

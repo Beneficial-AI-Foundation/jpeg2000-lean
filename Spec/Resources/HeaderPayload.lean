@@ -2362,13 +2362,25 @@ private theorem prepared {L : Limits} {d : ByteArray} {red : Nat} {h dst}
   obtain ⟨_,_,hp⟩ := bind_ok hp
   cases hp; exact h
 
-private def visitSelection {L : Limits} {h : Header} {d : ByteArray} (hp : Header.parse L d = .ok h)
+/-- Packed-header selection at one visited tile, zero for a tile without a tile-part. -/
+def visitSelection {L : Limits} {h : Header} {d : ByteArray} (hp : Header.parse L d = .ok h)
     (idx : Array (Array Nat)) (v : PacketTraversal.TileVisit) : Nat :=
   match hit : h.tiles[v.cursor]? with
   | none => 0
   | some tp => if tp.index = v.tile then
       (selectPayload hp (Array.mem_of_getElem? hit) (idx.getD v.cursor #[])).run.2
     else 0
+
+/-- One visit selects at most one packed header. -/
+theorem visitSelection_le {L : Limits} {h : Header} {d : ByteArray} (hp : Header.parse L d = .ok h)
+    (idx : Array (Array Nat)) (v : PacketTraversal.TileVisit) :
+    visitSelection hp idx v ≤ selectionBudget L d.size := by
+  unfold visitSelection
+  split
+  · exact Nat.zero_le _
+  split
+  · exact (selectPayload ..).bound
+  · exact Nat.zero_le _
 
 private theorem visits_bound {L : Limits} {h : Header} {d : ByteArray} (hp : Header.parse L d = .ok h)
     (idx : Array (Array Nat)) (vs : List PacketTraversal.TileVisit) :

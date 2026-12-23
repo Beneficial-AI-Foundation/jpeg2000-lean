@@ -1,6 +1,7 @@
 import Spec.Resources.PacketPrefix
 import Spec.Resources.TileColorPlacement
 import Spec.Resources
+import Spec.Parallel.Attempts
 
 /-!
 # Packet and pass work of the public tile traversal
@@ -557,5 +558,183 @@ theorem placementFromHeader_work {L : Limits} {h : Header} {data : ByteArray} (p
     dsimp only [before,afterRun]
     rw [val]
     cases (grid _ _ _ _).2 <;> rfl
+
+/-! ### Serial visits seen from the tile window (task 8.2h3)
+
+The compiled tile window steps the producer `Decode.packetStep`. The lemmas below identify the
+visits of the public trace with the producer steps of the serial loop. -/
+
+/-- One tile read, reconstructed and placed, as the two callbacks of the tile window. -/
+private theorem visit_steps {P T : Type} {L : Limits} {h : Header} {data : ByteArray}
+    (parsed : Header.parse L data = .ok h) (tile : Nat → Option TileCodeBlocks → Except Error T)
+    (saturated : T → Nat) (write : P → T → Except Error P) (idx : Array (Array Nat)) (t : Nat)
+    (dst : P) (pb sat j : Nat) :
+    (visit L h data tile saturated write idx t (dst,pb,sat,j)).2 =
+      (JPEG2000.Decode.packetStep L h data idx (pb,j) t >>= fun (job,s) =>
+        (tile job.1 job.2 >>= JPEG2000.Decode.placeOut saturated write (dst,sat)) >>= fun d =>
+          pure (d.1,s.1,d.2,s.2)) := by
+  simp only [visit, JPEG2000.Decode.packetStep, presentAt]
+  cases sel : h.tiles[j]? with
+  | none => simp [storeAt, ok_bind, JPEG2000.Decode.placeOut]
+  | some tp =>
+    by_cases ix : tp.index = t
+    · simp [ix, storeAt, lift_before, afterRun, measureStream_erase parsed, bind_assoc,
+        JPEG2000.Decode.placeOut]
+    · simp [ix, storeAt, ok_bind, JPEG2000.Decode.placeOut]
+
+private theorem grid_length {P T : Type} {L : Limits} {h : Header} {data : ByteArray}
+    (parsed : Header.parse L data = .ok h) (tile : Nat → Option TileCodeBlocks → Except Error T)
+    (saturated : T → Nat) (write : P → T → Except Error P) (idx : Array (Array Nat))
+    (n t : Nat) (dst : P) (pb sat j : Nat) :
+    (grid (visit L h data tile saturated write idx) n t (dst,pb,sat,j)).1.length =
+      Parallel.serialAttempts (JPEG2000.Decode.packetStep L h data idx)
+        (fun s job => tile job.1 job.2 >>= JPEG2000.Decode.placeOut saturated write s)
+        (List.range' t n) (pb,j) (dst,sat) := by
+  induction n generalizing t dst pb sat j with
+  | zero => rfl
+  | succ n ih =>
+    have step := visit_steps parsed tile saturated write idx t dst pb sat j
+    simp only [grid, List.range'_succ, Parallel.serialAttempts]
+    generalize visit L h data tile saturated write idx t (dst,pb,sat,j) = v at step ⊢
+    obtain ⟨v,r⟩ := v
+    dsimp only at step ⊢
+    subst step
+    cases JPEG2000.Decode.packetStep L h data idx (pb,j) t with
+    | error => rfl
+    | ok p =>
+      obtain ⟨job,pb',j'⟩ := p
+      simp only [bind, Except.bind]
+      cases tile job.1 job.2 with
+      | error => rfl
+      | ok out =>
+        dsimp only
+        cases JPEG2000.Decode.placeOut saturated write (dst,sat) out with
+        | error => rfl
+        | ok d => exact congrArg Nat.succ (ih (t+1) d.1 pb' d.2 j')
+
+/-- The visits of a public traversal are the producer steps of the serial tile loop, a
+rejected packet stream, reconstruction or placement included. -/
+theorem measureGrid_length {P T : Type} {L : Limits} {h : Header} {data : ByteArray}
+    (parsed : Header.parse L data = .ok h) {idx : Array (Array Nat)}
+    (indexed : (if h.ppm.segments.isEmpty then pure #[] else ppmChunkIndex L h) = .ok idx)
+    (initial : P) (tile : Nat → Option TileCodeBlocks → Except Error T) (saturated : T → Nat)
+    (write : P → T → Except Error P) :
+    (measureGrid L h data initial tile saturated write).1.length =
+      Parallel.serialAttempts (JPEG2000.Decode.packetStep L h data idx)
+        (fun s job => tile job.1 job.2 >>= JPEG2000.Decode.placeOut saturated write s)
+        (List.range (numTiles h.siz)) (0,0) (initial,0) := by
+  have ranks : chunks L h = .ok idx := indexed
+  simp only [measureGrid, ranks, before, grid_length parsed, List.range_eq_range']
+
+/-- Two traces from the same cursors agree tile by tile, whatever their tiles returned: the
+packet log depends only on the header, the input and the cursors. -/
+theorem trace_prefix {L : Limits} {h : Header} {data : ByteArray} {t j pb : Nat}
+    {vs ws : List TileVisit} (a : Trace L h data t j pb vs) (b : Trace L h data t j pb ws)
+    (short : vs.length ≤ ws.length) : vs <+: ws := by
+  induction a generalizing ws with
+  | stop => exact List.nil_prefix
+  | @next t j pb v vs hv _ ih =>
+    cases b with
+    | stop => simp at short
+    | @next _ _ _ w ws hw tail =>
+      have same : v = w := by
+        obtain ⟨i,ix,p⟩ := hv.source
+        obtain ⟨i',ix',q⟩ := hw.source
+        cases ix.symm.trans ix'
+        rw [hv.index,hv.cursor,hv.start] at p
+        rw [hw.index,hw.cursor,hw.start] at q
+        have packets := p.trans q.symm
+        have a := hv.index.trans hw.index.symm
+        have b := hv.cursor.trans hw.cursor.symm
+        have c := hv.start.trans hw.start.symm
+        have d := hv.selection.trans hw.selection.symm
+        cases v; cases w
+        simp only at a b c d packets
+        subst a b c d packets
+        rfl
+      subst same
+      obtain ⟨tail',eq⟩ := ih tail (by simpa using short)
+      exact ⟨tail',by rw [← eq]; rfl⟩
+
+/-- A trace cut after any number of visits is a trace. -/
+theorem trace_take {L : Limits} {h : Header} {data : ByteArray} {t j pb : Nat}
+    {vs : List TileVisit} (a : Trace L h data t j pb vs) (n : Nat) :
+    Trace L h data t j pb (vs.take n) := by
+  induction a generalizing n with
+  | stop hj hp => simpa using Trace.stop hj hp
+  | next hv _ ih =>
+    cases n with
+    | zero =>
+      exact Trace.stop (Nat.le_trans (Nat.le_add_right ..) hv.nextCursor)
+        (Nat.le_trans (Nat.le_add_right ..) hv.nextPasses)
+    | succ n => exact .next hv (ih n)
+
+/-- Every visit that has a successor reconstructed its tile from its own packets. When the grid
+succeeds, so did the last visit. -/
+theorem trace_reconstructed {P T : Type} {L : Limits} {h : Header} {data : ByteArray}
+    (parsed : Header.parse L data = .ok h) {idx : Array (Array Nat)}
+    (indexed : (if h.ppm.segments.isEmpty then pure #[] else ppmChunkIndex L h) = .ok idx)
+    {initial : P} {tile : Nat → Option TileCodeBlocks → Except Error T} {saturated : T → Nat}
+    {write : P → T → Except Error P} {pre v vs}
+    (atVisit : (measureGrid L h data initial tile saturated write).1 = pre ++ v :: vs)
+    (passed : vs ≠ [] ∨ ∃ z, (measureGrid L h data initial tile saturated write).2 = .ok z) :
+    ∃ a s out, JPEG2000.Decode.packetStep L h data idx (v.passesBefore,v.cursor) v.tile =
+      .ok ((v.tile,a),s) ∧ tile v.tile a = .ok out := by
+  have ranks : chunks L h = .ok idx := indexed
+  simp only [measureGrid, ranks, before] at atVisit passed
+  generalize numTiles h.siz = n at atVisit passed
+  generalize (0 : Nat) = t at atVisit passed
+  generalize (initial,t,t,t) = s at atVisit passed
+  suffices H : ∀ n t s pre, (grid (visit L h data tile saturated write idx) n t s).1 =
+      pre ++ v :: vs → (vs ≠ [] ∨ ∃ z, (grid (visit L h data tile saturated write idx) n t s).2 = .ok z) →
+      ∃ a s out, JPEG2000.Decode.packetStep L h data idx
+        (v.passesBefore,v.cursor) v.tile = .ok ((v.tile,a),s) ∧ tile v.tile a = .ok out by
+    exact H _ _ _ _ atVisit passed
+  clear atVisit passed
+  intro n
+  induction n with
+  | zero => intro t s pre eq _; simp [grid] at eq
+  | succ n ih =>
+    rintro t ⟨dst,pb,sat,j⟩ pre eq passed
+    have step := visit_steps parsed tile saturated write idx t dst pb sat j
+    have ids : (visit L h data tile saturated write idx t (dst,pb,sat,j)).1.tile = t ∧
+      (visit L h data tile saturated write idx t (dst,pb,sat,j)).1.cursor = j ∧
+      (visit L h data tile saturated write idx t (dst,pb,sat,j)).1.passesBefore = pb := ⟨rfl,rfl,rfl⟩
+    simp only [grid] at eq passed
+    generalize visit L h data tile saturated write idx t (dst,pb,sat,j) = r at step ids eq passed
+    obtain ⟨u,r⟩ := r
+    dsimp only at step ids eq passed
+    cases r with
+    | error e =>
+      rcases passed with more | ⟨z,bad⟩
+      · have := congrArg List.length eq
+        have := List.length_pos_iff.mpr more
+        simp at *
+        omega
+      · cases bad
+    | ok z =>
+      cases pre with
+      | cons p pre =>
+        simp only [List.cons_append, List.cons.injEq] at eq
+        exact ih _ _ pre eq.2 passed
+      | nil =>
+        simp only [List.nil_append, List.cons.injEq] at eq
+        obtain ⟨rfl,_⟩ := eq
+        obtain ⟨rfl,rfl,rfl⟩ := ids
+        obtain ⟨⟨job,s'⟩,ps,rest⟩ := Tier2Equiv.bind_ok step.symm
+        obtain ⟨d,rest,_⟩ := Tier2Equiv.bind_ok rest
+        obtain ⟨out,made,_⟩ := Tier2Equiv.bind_ok rest
+        have index : job.1 = u.tile := by
+          unfold JPEG2000.Decode.packetStep at ps
+          dsimp only at ps
+          split at ps
+          all_goals
+            repeat obtain ⟨_,_,ps⟩ := Tier2Equiv.bind_ok ps
+            cases ps
+            rfl
+        obtain ⟨job,a⟩ := job
+        dsimp only at index
+        subst index
+        exact ⟨a,s',out,ps,made⟩
 
 end JPEG2000.Spec.Resources.PacketTraversal

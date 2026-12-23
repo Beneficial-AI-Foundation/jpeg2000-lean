@@ -198,6 +198,9 @@ import Spec.Resources.Compiled.Progression
 import Spec.Resources.Compiled.ProgressionLayers
 import Spec.Resources.Compiled.ProgressionBounds
 import Spec.Parallel
+import Spec.Parallel.Attempts
+import Spec.Resources.ParallelWork
+import Spec.Resources.ParallelStorage
 
 /-!
 # Executable specifications

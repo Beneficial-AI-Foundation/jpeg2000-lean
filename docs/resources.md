@@ -563,10 +563,72 @@ metered line kernel (`Wavelet.transform_work`) and its two instances.
 - In-place updates of the plane and the line buffer are assumed, as for the other
   loops; `compact_allocation` prices copies for the reference loops only.
 
-Compiled code without a cost theorem in this section: the parallel tile and
-component schedules (`withTilesPar`, `tilePar`), and the Tier-2 body reader
-(`readBodyFast`). The
+Compiled code without a cost theorem in this section: the Tier-2 body reader
+(`readBodyFast`). The parallel schedules have the next section. The
 scalar replacements `satFast` and `rctSampleFast` contain no loop.
+
+### Parallel windows
+
+The public figures above count the serial decoder. The compiled decoder also
+runs windows of tiles, components and code-blocks. `Spec/Resources/ParallelWork.lean`
+bounds the work that this adds, and `Spec/Resources/ParallelStorage.lean` bounds what
+the windows hold at once. Both use the caller's `Limits` and the parsed sizes.
+
+**Work.** A window adds work only when a tile, component or block fails, because
+it has then started items that the serial decoder never reaches.
+
+| Window | Extra work after the first error | Theorem |
+|---|---|---|
+| Code-blocks | At most 15 block ceilings `blockBudget`. The public component charge already reserves two full Tier-1 walks, so this adds nothing to it. | `tier1_work`, `tier1_reserved` |
+| Components | At most 3 `componentLimit`, and never more than the ceiling of the tile | `tile_work` |
+| Tiles | At most 3 more tiles, at `aheadLimit` each, within `maxTiles` | `ahead_trace`, `aheadVisit_le` |
+
+- `codestream_work` adds these up as `extra L data red`. A successful decode has
+  `extra = 0`: it does exactly the serial work.
+- On every input, the serial charge plus `extra` is at most the public budget plus
+  `3 * GeometryInit.perTile L`. The last term is the geometry of three tiles read
+  ahead, because `geometryBudget` is one figure for the whole grid.
+- `decode_work` states this for `PublicAPI.measure`, and `native_work` for
+  `measureNative`. Both cover work and storage allocated over the run.
+- To compose a total for the compiled code, start from `ParallelWork.decode_work`.
+  To use other prices per block, component or tile, apply `take_extra` (at most
+  `e` items more cost at most `e` ceilings) and `take_all` (never more than the
+  whole list) to the counts in `foldReads_le`, `tile_work` and `ahead_trace`.
+
+**Storage held at once.** `window_storage` takes any set of tiles that the window
+can hold, each at any moment of its reconstruction. Together they fit
+`parallelLimit L N`.
+
+| | Tiles | Running components per tile | Blocks | Ceiling |
+|---|---|---|---|---|
+| Serial (`serial_storage`) | 1 | 1 | 1 | `serialLimit` |
+| Parallel (`window_storage`) | 4 | 4 | 2 × 112 | `parallelLimit` |
+
+- `parallel_eq` gives the difference: 3 more tiles (`tileLimit L 1`), 12 more
+  component transforms (`transformBudget`) and 223 more blocks (`recordLimit`).
+- A tile counts its packet store, finished rasters, both Mallat planes of each
+  running component, all cells its transforms write, and the colour step.
+- A block counts its gathered input, segment descriptors, bordered arrays (up to
+  9 finished limbs on the wide path) and its result (`record_storage`).
+- `records_held` proves the 112 for every `Limits` record, also when tiles have
+  different component counts. The factor 2 is there because tasks of a failed
+  compact attempt can still run while the wide attempt has its own window.
+- These ceilings follow the limits, not typical use. `recordLimit` allows a block
+  to gather `rangeLimit L` copies of the input.
+
+**Not covered.**
+
+- Thread stacks, task objects, closures, queues, and allocator overhead.
+- Tasks that still run after their component or the decoder has returned. Their
+  work is in the figures above. Their storage is not, once a later window opens.
+- Error texts built by a tile read ahead and then dropped. The texts of single
+  code-blocks are covered.
+- Elapsed time, and whether the runtime runs the tasks at the same time.
+- The charge per item is that of the S3 reference meters. The compiled loops of
+  the previous section are not yet composed into it.
+- `window_storage` describes a moment by its parts (`Moment`). That the runtime
+  passes only through such moments is read off the code. The proved links are the
+  window counts (`tiles_held`, `tier1_storage`).
 
 ### Maintenance
 
