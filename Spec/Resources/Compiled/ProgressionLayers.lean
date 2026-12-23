@@ -296,6 +296,15 @@ theorem header_layers {L : Limits} {a z : TPAcc} {c first ppm f r t} (fresh : a.
   rw [same]
   exact tp_loop (by rw [fresh]; intro s h; simp at h) ok
 
+/-- Dropping packet lengths keeps `PartLayers`. -/
+theorem PartLayers.trim {p : TilePartHeader} (h : PartLayers p) (o : Bool) : PartLayers (p.trim o) := by
+  cases o
+  · exact h
+  intro s hs
+  obtain ⟨u, hu, rfl⟩ := Array.mem_map.1 hs
+  have := h u hu
+  cases u <;> exact this
+
 /-- A coding with at least one layer in its default and in every POC entry. -/
 def Layered (c : Coding) : Prop := 1 ≤ c.layers ∧ ∀ e ∈ c.poc, e.layerEnd ≠ 0
 

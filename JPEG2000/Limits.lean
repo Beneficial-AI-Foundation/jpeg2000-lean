@@ -120,7 +120,8 @@ structure Limits where
   the memory of the parsed headers, whose records are larger than the input they come from. Default
   2²⁰: 16 markers for each of 65535 tiles, or 4 for each of `maxTileParts` tile-parts. The records
   then take up to about 190 MB for small segments, and 2.7 GB if every one is the largest `QCC`. The
-  lengths in `PLT` segments come on top (docs/adversarial.md). -/
+  lengths in `PLT` segments come on top: at most `maxPackets` of them are stored, with a peak of about
+  0.5 GiB at the default (docs/adversarial.md). -/
   maxMarkerSegments : Nat := 1 <<< 20
   /-- Maximum number of palette entries of a JP2 `pclr` box (T.800 I.5.3.4: NE is
   1…1024). Default 1024, the format bound. -/

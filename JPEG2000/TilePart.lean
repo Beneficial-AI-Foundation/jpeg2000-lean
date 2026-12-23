@@ -24,7 +24,8 @@ data) up to `EOC` — grouped into tiles, and the pointer marker segments `TLM`,
   (B.3: `⌈(Xsiz−XTOsiz)/XTsiz⌉·⌈(Ysiz−YTOsiz)/YTsiz⌉`) is checked against
   `Limits.maxTiles` before the per-tile array is allocated; tile-part counts against
   `maxTileParts` and `maxTilePartsPerTile`; POC entries (main + tile headers) against
-  `maxPocEntries`; markers (main + tile-part headers) against `maxMarkerSegments`; PLT packet lengths against `maxPackets`.
+  `maxPocEntries`; markers (main + tile-part headers) against `maxMarkerSegments`; PLT packet lengths against `maxPackets`
+  (`JPEG2000/PacketLengths.lean` bounds how many of them the compiled parser stores).
 * `parsePointers`: the main header's raw `TLM` and `PPM` segments (task 1.3 keeps them as
   `RawSegment`s). `TLM`s are returned sorted by `Ztlm`; `PPM`s sorted by `Zppm`, and their
   concatenated data split into the `Nppm`/`Ippm` chunks, one per tile-part in codestream

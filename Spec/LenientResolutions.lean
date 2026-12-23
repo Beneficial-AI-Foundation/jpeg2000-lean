@@ -85,8 +85,15 @@ theorem tileParts_indices {L : Limits} {mh : MainHeader} {r : Reader} {a b : Rep
   unfold tileParts at ok
   obtain ⟨_, _, _, ok⟩ := run_ok ok
   obtain ⟨_, _, _, ok⟩ := run_ok ok
+  obtain ⟨ts, _, ok, last⟩ := run_ok ok
+  cases last
   have := tileLoop_indices _ _ _ _ _ _ _ ⟨by simp, by simp⟩ ok
-  rwa [Nat.zero_add] at this
+  rw [Nat.zero_add] at this
+  refine ⟨fun t ht => ?_, ?_⟩
+  · obtain ⟨u, hu, rfl⟩ := Array.mem_map.1 ht
+    exact this.1 u hu
+  · rw [Array.toList_map, List.map_map]
+    exact this.2
 
 /-- The merged tiles are a sublist of the listed ones, if the merge keeps the tile in its record. -/
 theorem mergeTiles_sublist {ppm : Bool} {f : Tile → Except Error TileParams}

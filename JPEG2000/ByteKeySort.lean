@@ -162,6 +162,11 @@ private theorem traverse_spec {α : Type} (key : α → UInt8) :
       exact ⟨p'.trans p, s'⟩
     · exact ⟨.refl _, fun a b ab hb => inv a b ab (by omega) hb⟩
 
+/-- Insertion sort by key only changes the order. -/
+public theorem sorted_perm {α : Type} (key : α → UInt8) (xs : Array α) :
+    (xs.insertionSort fun a b => decide (key a < key b)).Perm xs :=
+  (traverse_spec key xs.size 0 xs (by omega) (fun _ _ _ h => by omega)).1
+
 /-- The keys after insertion sort are the counted keys. -/
 public theorem sorted_keys {α : Type} (key : α → UInt8) (xs : Array α) :
     (xs.insertionSort fun a b => decide (key a < key b)).toList.map key = countedKeys key xs := by
