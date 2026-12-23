@@ -28,12 +28,12 @@ is stored from its first band coordinate, `Tier2.Geometry.bandRect`).
   `< 2^31 + 2^30` in magnitude, and for a valid stream (`Mb ≤ 30` after ROI) never
   saturates.
 * **Irreversible (9/7)**: fixed point with `F` fractional bits (a parameter, chosen by the
-  9/7 of task 5.3): the output `z` approximates `Spec.Quant.dequantIrrev s Δb c · 2^F`. With
+  9/7 of task 5.3): the output `z` approximates `Spec.Quant.dequantIrrev Mb s Δb c · 2^F`. With
   `n = (2·mag + 2^lsb)·(2^11 + μb)`, `a = Rb + F`, `b = εb + 12`, the exact value is
   `±n · 2^a / 2^b`: when `a ≥ b` the kernel computes `n·2^(a−b)` exactly; otherwise it
   rounds `n / 2^(b−a)` half up on the magnitude (symmetric about 0). Proved
   (`irrevCoeff_bound`): whenever the flag is `true` (no saturation),
-  `|z − dequantIrrev s Δb c · 2^F| ≤ 1/2`, i.e. an error of at most `2^−(F+1)` in sample
+  `|z − dequantIrrev Mb s Δb c · 2^F| ≤ 1/2`, i.e. an error of at most `2^−(F+1)` in sample
   units (the test suite also checks that there is no error at all when `a ≥ b`).
 
 All arithmetic is `UInt64` on magnitudes `< 2^47` (no wrap; the bounds are in the proofs)
@@ -61,9 +61,11 @@ def loc : Location := .at .quant
   (if x < 0 then -x else x).toUInt64
 
 /-- Annex H on a magnitude and its last decoded plane: a magnitude `≥ 2^s` is shifted down
-by `s` (plane lowered by `s`, saturating at 0); a smaller one is kept. -/
-@[inline] def unshift (s : Nat) (m : UInt64) (lsb : Nat) : UInt64 × Nat :=
-  if s < 64 ∧ (m >>> s.toUInt64) != 0 then (m >>> s.toUInt64, lsb - s) else (m, lsb)
+by `s` (plane lowered by `s`, saturating at 0); a smaller one keeps its bits below plane `Mb`.
+Without ROI (`s = 0`) every nonzero magnitude takes the first branch. -/
+@[inline] def unshift (Mb s : Nat) (m : UInt64) (lsb : Nat) : UInt64 × Nat :=
+  if s < 64 ∧ (m >>> s.toUInt64) != 0 then (m >>> s.toUInt64, lsb - s)
+  else if Mb < 64 then (m &&& ((1 : UInt64) <<< Mb.toUInt64 - 1), lsb) else (m, lsb)
 
 /-- Narrows a sign and a magnitude `r` to `Int32`, saturating: `(±r, true)` when it fits,
 otherwise the nearest bound with `false`. -/
@@ -76,10 +78,10 @@ otherwise the nearest bound with `false`. -/
     else (Int32.ofInt 2147483647, false)
 
 /-- Reversible dequantisation of one coefficient `v = ±mag` whose last decoded plane is
-`lsb`, with ROI shift `s`: `±(mag' + ⌊2^lsb' / 2⌋)` after the unshift, saturated to `Int32`
+`lsb`, with `Mb` band planes and ROI shift `s`: `±(mag' + ⌊2^lsb' / 2⌋)` after the unshift, saturated to `Int32`
 (the flag is `false` iff it saturated). Spec: `Spec.Quant.dequantRev` (`revCoeff_eq`). -/
-@[inline] def revCoeff (s : Nat) (v : Int32) (lsb : Nat) : Int32 × Bool :=
-  let ml := unshift s (absU v) lsb
+@[inline] def revCoeff (Mb s : Nat) (v : Int32) (lsb : Nat) : Int32 × Bool :=
+  let ml := unshift Mb s (absU v) lsb
   let m := ml.1
   let l := ml.2
   if m == 0 then (0, true)
@@ -119,11 +121,11 @@ def irrevConsts (q : BandQuant) (F : Nat) : IrrevConsts :=
   else (n + (1 : UInt64) <<< (k.sh - 1).toUInt64) >>> k.sh.toUInt64
 
 /-- Irreversible dequantisation of one coefficient in fixed point with the constants `k`
-(`irrevConsts q F`) and ROI shift `s`: approximately `dequantIrrev s Δb c · 2^F`
+(`irrevConsts q F`), `Mb` and the ROI shift `s`: about `dequantIrrev Mb s Δb c · 2^F`
 (`irrevCoeff_bound`). The flag is `false` when the value saturated or `lsb' > 33`
 (impossible for a Tier-1 output, which has `lsb ≤ 30`). -/
-@[inline] def irrevCoeff (k : IrrevConsts) (s : Nat) (v : Int32) (lsb : Nat) : Int32 × Bool :=
-  let ml := unshift s (absU v) lsb
+@[inline] def irrevCoeff (k : IrrevConsts) (Mb s : Nat) (v : Int32) (lsb : Nat) : Int32 × Bool :=
+  let ml := unshift Mb s (absU v) lsb
   let m := ml.1
   let l := ml.2
   if m == 0 then (0, true)
@@ -186,10 +188,10 @@ def dequantBlock (dst : Plane) (tc : Rect) (nl r : Nat) (b : Band) (cb : Rect) (
   let py := oy + (cb.y0 - band.y0)
   let s := q.roiShift
   if q.reversible then
-    return blockRows (revCoeff s) o px py o.plane.height 0 dst true
+    return blockRows (revCoeff q.Mb s) o px py o.plane.height 0 dst true
   else
     let k := irrevConsts q F
-    return blockRows (irrevCoeff k s) o px py o.plane.height 0 dst true
+    return blockRows (irrevCoeff k q.Mb s) o px py o.plane.height 0 dst true
 
 /-! ## Block placement at machine-word offsets (task 8.2f)
 
@@ -429,23 +431,61 @@ theorem rowsFast_eq (f : Int32 → Nat → Int32 × Bool) (hf : ∀ l, f 0 l = (
     exact rowsFast_eq f hf o px py k (y + 1) _ _
 
 /-- The unshift keeps a zero magnitude. -/
-private theorem unshift_zero (s l : Nat) : (unshift s (absU 0) l).1 = 0 := by
+private theorem unshift_zero (Mb s l : Nat) : (unshift Mb s (absU 0) l).1 = 0 := by
   have a : absU 0 = 0 := by decide
   unfold unshift
   rw [a]
   split
   · rename_i h; simp at h
-  · rfl
+  · split
+    · exact UInt64.zero_and
+    · rfl
 
 /-- The reversible kernel maps zero to zero. -/
-theorem revCoeff_zero (s l : Nat) : revCoeff s 0 l = (0, true) := by
+theorem revCoeff_zero (Mb s l : Nat) : revCoeff Mb s 0 l = (0, true) := by
   simp only [revCoeff, unshift_zero, beq_self_eq_true, ↓reduceIte]
 
 /-- The irreversible kernel maps zero to zero. -/
-theorem irrevCoeff_zero (k : IrrevConsts) (s l : Nat) : irrevCoeff k s 0 l = (0, true) := by
+theorem irrevCoeff_zero (k : IrrevConsts) (Mb s l : Nat) : irrevCoeff k Mb s 0 l = (0, true) := by
   simp only [irrevCoeff, unshift_zero, beq_self_eq_true, ↓reduceIte]
 
-/-- `dequantBlock` with the row loop at machine-word offsets. Same checks, same errors. -/
+/-- `revCoeff` without a region of interest. The unshift would only keep `mb` and `s` alive
+through the loop. -/
+@[inline] def revPlain (v : Int32) (lsb : Nat) : Int32 × Bool :=
+  let m := absU v
+  if m == 0 then (0, true)
+  else
+    let half : UInt64 :=
+      if lsb == 0 then 0 else if lsb ≤ 33 then (1 : UInt64) <<< (lsb - 1).toUInt64
+      else 0x200000000
+    satSigned (v < 0) (m + half)
+
+/-- `irrevCoeff` without a region of interest. -/
+@[inline] def irrevPlain (k : IrrevConsts) (v : Int32) (lsb : Nat) : Int32 × Bool :=
+  let m := absU v
+  if m == 0 then (0, true)
+  else if lsb > 33 then (0, false)
+  else
+    let t := (m <<< (1 : UInt64)) + (1 : UInt64) <<< lsb.toUInt64
+    satSigned (v < 0) (scaleMag k (t * k.mult))
+
+/-- With `s = 0` the unshift is the identity. -/
+theorem unshift_none (Mb : Nat) (m : UInt64) (lsb : Nat) : unshift Mb 0 m lsb = (m, lsb) := by
+  unfold unshift
+  by_cases h : m = 0
+  · subst h; simp
+  · simp [h]
+
+/-- `revPlain` is `revCoeff` at `s = 0`. -/
+theorem revPlain_eq (Mb : Nat) : revPlain = revCoeff Mb 0 := by
+  funext v lsb; simp only [revPlain, revCoeff, unshift_none]
+
+/-- `irrevPlain` is `irrevCoeff` at `s = 0`. -/
+theorem irrevPlain_eq (k : IrrevConsts) (Mb : Nat) : irrevPlain k = irrevCoeff k Mb 0 := by
+  funext v lsb; simp only [irrevPlain, irrevCoeff, unshift_none]
+
+/-- `dequantBlock` with the row loop at machine-word offsets, and a kernel without the unshift for
+blocks without a region of interest. Same checks, same errors. -/
 def dequantBlockFast (dst : Plane) (tc : Rect) (nl r : Nat) (b : Band) (cb : Rect) (q : BandQuant)
     (F : Nat) (o : Tier1.CodeBlockOut) : Except Error (Plane × Bool) := do
   if dst.width ≠ tc.x1 - tc.x0 ∨ dst.height ≠ tc.y1 - tc.y0 then
@@ -460,18 +500,27 @@ def dequantBlockFast (dst : Plane) (tc : Rect) (nl r : Nat) (b : Band) (cb : Rec
   let px := ox + (cb.x0 - band.x0)
   let py := oy + (cb.y0 - band.y0)
   let s := q.roiShift
+  let mb := q.Mb
   if q.reversible then
-    return rowsFast (revCoeff s) o (lastPlane o) (missedPlane o) px py o.plane.height 0 dst true
+    if s = 0 then
+      return rowsFast revPlain o (lastPlane o) (missedPlane o) px py o.plane.height 0 dst true
+    return rowsFast (revCoeff mb s) o (lastPlane o) (missedPlane o) px py o.plane.height 0 dst true
   else
     let k := irrevConsts q F
-    return rowsFast (irrevCoeff k s) o (lastPlane o) (missedPlane o) px py o.plane.height 0 dst true
+    if s = 0 then
+      return rowsFast (irrevPlain k) o (lastPlane o) (missedPlane o) px py o.plane.height 0 dst true
+    return rowsFast (irrevCoeff k mb s) o (lastPlane o) (missedPlane o) px py o.plane.height 0 dst true
 
 /-- The compiled decoder runs `dequantBlockFast`; every proof about `dequantBlock` applies
 unchanged. -/
 @[csimp] theorem dequantBlock_eq_fast : @dequantBlock = @dequantBlockFast := by
   funext dst tc nl r b cb q F o
   unfold dequantBlock dequantBlockFast
-  simp only [rowsFast_eq _ (revCoeff_zero _), rowsFast_eq _ (irrevCoeff_zero _ _)]
+  by_cases h : q.roiShift = 0
+  · simp only [h, ↓reduceIte, revPlain_eq q.Mb, irrevPlain_eq _ q.Mb,
+      rowsFast_eq _ (revCoeff_zero _ _), rowsFast_eq _ (irrevCoeff_zero _ _ _)]
+  · simp only [h, ↓reduceIte, rowsFast_eq _ (revCoeff_zero _ _),
+      rowsFast_eq _ (irrevCoeff_zero _ _ _)]
 
 /-! ## Proofs: the kernels against `Spec.Quant` -/
 
@@ -514,9 +563,24 @@ theorem shl1_toNat (k : Nat) (hk : k < 64) : ((1 : UInt64) <<< k.toUInt64).toNat
 
 /-- `unshift` is `Spec.Quant.roiUnshift` on (magnitude, last plane), for magnitudes
 `< 2^63`. -/
-theorem unshift_spec (s : Nat) (m : UInt64) (lsb : Nat) (hm : m.toNat < 2 ^ 63) :
-    (unshift s m lsb).1.toNat = (if 2 ^ s ≤ m.toNat then m.toNat / 2 ^ s else m.toNat) ∧
-    (unshift s m lsb).2 = (if 2 ^ s ≤ m.toNat then lsb - s else lsb) := by
+theorem unshift_spec (Mb s : Nat) (m : UInt64) (lsb : Nat) (hm : m.toNat < 2 ^ 63) :
+    (unshift Mb s m lsb).1.toNat =
+      (if 2 ^ s ≤ m.toNat then m.toNat / 2 ^ s else m.toNat % 2 ^ Mb) ∧
+    (unshift Mb s m lsb).2 = (if 2 ^ s ≤ m.toNat then lsb - s else lsb) := by
+  have low : (if Mb < 64 then (m &&& ((1 : UInt64) <<< Mb.toUInt64 - 1), lsb) else (m, lsb)).1.toNat
+        = m.toNat % 2 ^ Mb ∧
+      (if Mb < 64 then (m &&& ((1 : UInt64) <<< Mb.toUInt64 - 1), lsb) else (m, lsb)).2 = lsb := by
+    split
+    · rename_i hb
+      refine ⟨?_, rfl⟩
+      have hp : 2 ^ Mb < 2 ^ 64 := Nat.pow_lt_pow_right (by decide) hb
+      have h1 : 1 ≤ 2 ^ Mb := Nat.two_pow_pos _
+      have e : ((1 : UInt64) <<< Mb.toUInt64 - 1).toNat = 2 ^ Mb - 1 := by
+        rw [UInt64.toNat_sub_of_le _ _ (by
+          rw [UInt64.le_iff_toNat_le, shl1_toNat Mb hb]; exact h1), shl1_toNat Mb hb]; rfl
+      rw [UInt64.toNat_and, e, Nat.and_two_pow_sub_one_eq_mod]
+    · refine ⟨(Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le hm ?_)).symm, rfl⟩
+      exact Nat.pow_le_pow_right (by decide) (by omega)
   unfold unshift
   by_cases hs : s < 64
   · have hd : (m >>> s.toUInt64 != 0) = decide (2 ^ s ≤ m.toNat) := by
@@ -532,11 +596,12 @@ theorem unshift_spec (s : Nat) (m : UInt64) (lsb : Nat) (hm : m.toNat < 2 ^ 63) 
     simp only [hs, true_and, hd, decide_eq_true_eq]
     split
     · exact ⟨shr_toNat m s hs, rfl⟩
-    · simp
+    · exact low
   · have hlt : m.toNat < 2 ^ s :=
       Nat.lt_of_lt_of_le hm (Nat.pow_le_pow_right (by decide) (by omega))
     have hn : ¬ 2 ^ s ≤ m.toNat := by omega
-    simp [hs, hn]
+    simp only [hs, hn, false_and, ↓reduceIte]
+    exact low
 
 /-- The spec coefficient `±|v|` with last plane `lsb` (sign of a zero is irrelevant). -/
 def coeffOf (v : Int32) (lsb : Nat) : Coeff :=
@@ -601,38 +666,38 @@ theorem satSigned_spec (neg : Bool) (r : UInt64) (R : Nat)
       simp only [hn1, ↓reduceIte]
       exact ⟨trivial, by simp; omega⟩
 
-/-- **Reversible kernel = spec.** `revCoeff s v lsb` is `Spec.Quant.dequantRev s c`
+/-- **Reversible kernel = spec.** `revCoeff Mb s v lsb` is `Spec.Quant.dequantRev Mb s c`
 saturated to `Int32`, for every spec coefficient `c` with value `v` and last plane `lsb`
 (e.g. the Tier-1 spec coefficient at the same position, by C3); the flag says that no
 saturation happened. -/
-theorem revCoeff_eq (s : Nat) (v : Int32) (c : Coeff) (hv : c.value = v.toInt) :
-    (revCoeff s v c.lsbPlane).1 = DWT53.sat32 (Spec.Quant.dequantRev s c) ∧
-    ((revCoeff s v c.lsbPlane).2 = true ↔
-      (-2 ^ 31 ≤ Spec.Quant.dequantRev s c ∧ Spec.Quant.dequantRev s c < 2 ^ 31)) := by
-  rw [Spec.Quant.dequantRev_congr s c (coeffOf v c.lsbPlane) (by rw [hv, coeffOf_value]) rfl]
+theorem revCoeff_eq (Mb s : Nat) (v : Int32) (c : Coeff) (hv : c.value = v.toInt) :
+    (revCoeff Mb s v c.lsbPlane).1 = DWT53.sat32 (Spec.Quant.dequantRev Mb s c) ∧
+    ((revCoeff Mb s v c.lsbPlane).2 = true ↔
+      (-2 ^ 31 ≤ Spec.Quant.dequantRev Mb s c ∧ Spec.Quant.dequantRev Mb s c < 2 ^ 31)) := by
+  rw [Spec.Quant.dequantRev_congr Mb s c (coeffOf v c.lsbPlane) (by rw [hv, coeffOf_value]) rfl]
   have hab := absU_toNat v
   have h1 := v.toInt_lt
   have h2 := v.le_toInt
   have hmlt : (absU v).toNat < 2 ^ 63 := by omega
-  obtain ⟨hu1, hu2⟩ := unshift_spec s (absU v) c.lsbPlane hmlt
-  have hcs : (Spec.Quant.roiUnshift s (coeffOf v c.lsbPlane)).sign = decide (v.toInt < 0) := by
+  obtain ⟨hu1, hu2⟩ := unshift_spec Mb s (absU v) c.lsbPlane hmlt
+  have hcs : (Spec.Quant.roiUnshift Mb s (coeffOf v c.lsbPlane)).sign = decide (v.toInt < 0) := by
     unfold Spec.Quant.roiUnshift coeffOf; split <;> rfl
   unfold revCoeff Spec.Quant.dequantRev
-  generalize hml : unshift s (absU v) c.lsbPlane = ml at hu1 hu2
+  generalize hml : unshift Mb s (absU v) c.lsbPlane = ml at hu1 hu2
   obtain ⟨m, l⟩ := ml
   simp only at hu1 hu2 ⊢
   rw [hab] at hu1
-  have hcm : (Spec.Quant.roiUnshift s (coeffOf v c.lsbPlane)).mag = m.toNat := by
+  have hcm : (Spec.Quant.roiUnshift Mb s (coeffOf v c.lsbPlane)).mag = m.toNat := by
     rw [hu1]; unfold Spec.Quant.roiUnshift coeffOf; split <;> rfl
-  have hcl : (Spec.Quant.roiUnshift s (coeffOf v c.lsbPlane)).lsbPlane = l := by
+  have hcl : (Spec.Quant.roiUnshift Mb s (coeffOf v c.lsbPlane)).lsbPlane = l := by
     rw [hu2, hab]; unfold Spec.Quant.roiUnshift coeffOf; split <;> rfl
-  generalize Spec.Quant.roiUnshift s (coeffOf v c.lsbPlane) = c' at hcs hcm hcl
+  generalize Spec.Quant.roiUnshift Mb s (coeffOf v c.lsbPlane) = c' at hcs hcm hcl
   unfold Spec.Quant.reconstructRev
   rw [hcs, hcm, hcl]
   have hmb : m.toNat ≤ 2 ^ 31 := by
     rw [hu1]; split
     · exact Nat.le_trans (Nat.div_le_self _ _) (by omega)
-    · omega
+    · exact Nat.le_trans (Nat.mod_le _ _) (by omega)
   by_cases hm0 : m = 0
   · have : m.toNat = 0 := by rw [hm0]; rfl
     simp only [hm0, beq_self_eq_true, ↓reduceIte]
@@ -734,42 +799,42 @@ theorem scaled_value (M l R F e mu : Nat) :
 /-- **Irreversible kernel error bound (C8 for dequantisation).** For every spec coefficient
 `c` with value `v` and last plane `lsb` (by C3, the Tier-1 spec coefficient at the same
 position), if the kernel reports no saturation, its output differs from the exact
-`dequantIrrev s Δb c · 2^F` by at most `1/2` (one half unit in the last place of the
+`dequantIrrev Mb s Δb c · 2^F` by at most `1/2` (one half unit in the last place of the
 `F`-bit fixed point). -/
-theorem irrevCoeff_bound (q : BandQuant) (F s : Nat) (v : Int32) (c : Coeff)
+theorem irrevCoeff_bound (q : BandQuant) (F Mb s : Nat) (v : Int32) (c : Coeff)
     (hv : c.value = v.toInt) (hmu : q.mantissa < 2048)
-    (hok : (irrevCoeff (irrevConsts q F) s v c.lsbPlane).2 = true) :
-    ((irrevCoeff (irrevConsts q F) s v c.lsbPlane).1.toInt : Rat) -
-        Spec.Quant.dequantIrrevScaled s q.delta F c ≤ 1 / 2 ∧
-      -(1 / 2) ≤ ((irrevCoeff (irrevConsts q F) s v c.lsbPlane).1.toInt : Rat) -
-        Spec.Quant.dequantIrrevScaled s q.delta F c := by
+    (hok : (irrevCoeff (irrevConsts q F) Mb s v c.lsbPlane).2 = true) :
+    ((irrevCoeff (irrevConsts q F) Mb s v c.lsbPlane).1.toInt : Rat) -
+        Spec.Quant.dequantIrrevScaled Mb s q.delta F c ≤ 1 / 2 ∧
+      -(1 / 2) ≤ ((irrevCoeff (irrevConsts q F) Mb s v c.lsbPlane).1.toInt : Rat) -
+        Spec.Quant.dequantIrrevScaled Mb s q.delta F c := by
   unfold Spec.Quant.dequantIrrevScaled
-  rw [Spec.Quant.dequantIrrev_congr s q.delta c (coeffOf v c.lsbPlane)
+  rw [Spec.Quant.dequantIrrev_congr Mb s q.delta c (coeffOf v c.lsbPlane)
     (by rw [hv, coeffOf_value]) rfl]
   have hab := absU_toNat v
   have h1 := v.toInt_lt
   have h2 := v.le_toInt
   have hmlt : (absU v).toNat < 2 ^ 63 := by omega
-  obtain ⟨hu1, hu2⟩ := unshift_spec s (absU v) c.lsbPlane hmlt
-  have hcs : (Spec.Quant.roiUnshift s (coeffOf v c.lsbPlane)).sign = decide (v.toInt < 0) := by
+  obtain ⟨hu1, hu2⟩ := unshift_spec Mb s (absU v) c.lsbPlane hmlt
+  have hcs : (Spec.Quant.roiUnshift Mb s (coeffOf v c.lsbPlane)).sign = decide (v.toInt < 0) := by
     unfold Spec.Quant.roiUnshift coeffOf; split <;> rfl
   unfold irrevCoeff at hok ⊢
   unfold Spec.Quant.dequantIrrev
-  generalize hml : unshift s (absU v) c.lsbPlane = ml at hu1 hu2 hok
+  generalize hml : unshift Mb s (absU v) c.lsbPlane = ml at hu1 hu2 hok
   obtain ⟨m, l⟩ := ml
   simp only at hu1 hu2 hok ⊢
   rw [hab] at hu1
-  have hcm : (Spec.Quant.roiUnshift s (coeffOf v c.lsbPlane)).mag = m.toNat := by
+  have hcm : (Spec.Quant.roiUnshift Mb s (coeffOf v c.lsbPlane)).mag = m.toNat := by
     rw [hu1]; unfold Spec.Quant.roiUnshift coeffOf; split <;> rfl
-  have hcl : (Spec.Quant.roiUnshift s (coeffOf v c.lsbPlane)).lsbPlane = l := by
+  have hcl : (Spec.Quant.roiUnshift Mb s (coeffOf v c.lsbPlane)).lsbPlane = l := by
     rw [hu2, hab]; unfold Spec.Quant.roiUnshift coeffOf; split <;> rfl
-  generalize Spec.Quant.roiUnshift s (coeffOf v c.lsbPlane) = c' at hcs hcm hcl
+  generalize Spec.Quant.roiUnshift Mb s (coeffOf v c.lsbPlane) = c' at hcs hcm hcl
   unfold Spec.Quant.reconstructIrrev
   rw [hcs, hcm, hcl]
   have hmb : m.toNat ≤ 2 ^ 31 := by
     rw [hu1]; split
     · exact Nat.le_trans (Nat.div_le_self _ _) (by omega)
-    · omega
+    · exact Nat.le_trans (Nat.mod_le _ _) (by omega)
   by_cases hm0 : m = 0
   · have : m.toNat = 0 := by rw [hm0]; rfl
     simp only [hm0, beq_self_eq_true, ↓reduceIte]

@@ -36,8 +36,9 @@ theorem zeroChecked_eq (L : Limits) (rect : Rect)
 
 /-- Annex H agrees on both the quantisation index and the last decoded plane,
 including shifts greater than a machine word. -/
-theorem unshift_eq (s : Nat) (c : Coeff) :
-    unshift s (cellOf c) = ((Quant.roiUnshift s c).mag, (Quant.roiUnshift s c).lsbPlane) := by
+theorem unshift_eq (Mb s : Nat) (c : Coeff) :
+    unshift Mb s (cellOf c) =
+      ((Quant.roiUnshift Mb s c).mag, (Quant.roiUnshift Mb s c).lsbPlane) := by
   unfold unshift Quant.roiUnshift
   simp only [cellOf, Nat.shiftRight_eq_div_pow]
   split <;> rfl
@@ -52,18 +53,18 @@ theorem prepare_zero (q : BandQuant) (F : Nat) (c : JPEG2000.Tier1.WidePlain.Cel
 
 private theorem kernel_form (q : BandQuant) (F : Nat) (c : Coeff)
     (hc : c.sig = false → c.mag = 0) :
-    let u := Quant.roiUnshift q.roiShift c
+    let u := Quant.roiUnshift q.Mb q.roiShift c
     prepare q F (cellOf c) = if u.mag = 0 then 0 else
       if u.sign then -(magnitude q F u.mag u.lsbPlane) else magnitude q F u.mag u.lsbPlane := by
   dsimp only
-  have sign : (Quant.roiUnshift q.roiShift c).sign = c.sign := by
+  have sign : (Quant.roiUnshift q.Mb q.roiShift c).sign = c.sign := by
     unfold Quant.roiUnshift; split <;> rfl
   rw [sign]
   cases hs : c.sig with
   | false =>
     have hm := hc hs
     have hb : c.mag < 2 ^ q.roiShift := hm ▸ Nat.two_pow_pos _
-    rw [prepare_zero _ _ _ (.inl hs), Quant.roiUnshift_background _ _ hb, ite_eq_left hm]
+    rw [prepare_zero _ _ _ (.inl hs), Quant.roiUnshift_background _ _ _ hb (hm ▸ Nat.two_pow_pos _), ite_eq_left hm]
   | true =>
     simp only [prepare, show (cellOf c).sig = true from hs, Bool.not_true, Bool.false_eq_true,
       ite_false, unshift_eq]
@@ -73,7 +74,7 @@ private theorem kernel_form (q : BandQuant) (F : Nat) (c : Coeff)
 significance invariant is the zero-magnitude clause of `Tier1Equiv.Base`. -/
 theorem reversible_eq (q : BandQuant) (F : Nat) (c : Coeff) (hr : q.reversible = true)
     (hc : c.sig = false → c.mag = 0) :
-    prepare q F (cellOf c) = Quant.dequantRev q.roiShift c := by
+    prepare q F (cellOf c) = Quant.dequantRev q.Mb q.roiShift c := by
   rw [kernel_form q F c hc]
   simp [Quant.dequantRev, Quant.reconstructRev, magnitude, hr]
 
@@ -81,7 +82,7 @@ theorem reversible_eq (q : BandQuant) (F : Nat) (c : Coeff) (hr : q.reversible =
 plane gives the rational E-6 midpoint with unit step size. -/
 theorem reversible_midpoint (q : BandQuant) (F : Nat) (c : Coeff) (hr : q.reversible = true)
     (hc : c.sig = false → c.mag = 0) :
-    let u := Quant.roiUnshift q.roiShift c
+    let u := Quant.roiUnshift q.Mb q.roiShift c
     (u.lsbPlane = 0 → prepare q F (cellOf c) = u.value) ∧
     (1 ≤ u.lsbPlane → (prepare q F (cellOf c) : Rat) = Quant.reconstructIrrev 1 u) := by
   rw [reversible_eq q F c hr hc]
@@ -103,12 +104,12 @@ the independent E-3/E-6 rational at the requested binary scale. -/
 theorem irreversible_eq (q : BandQuant) (F : Nat) (c : Coeff) (hr : q.reversible = false)
     (hc : c.sig = false → c.mag = 0) :
     prepare q F (cellOf c) =
-      roundSigned c.sign (Quant.dequantIrrevScaled q.roiShift q.delta F c) := by
+      roundSigned c.sign (Quant.dequantIrrevScaled q.Mb q.roiShift q.delta F c) := by
   rw [kernel_form q F c hc]
-  have hs : (Quant.roiUnshift q.roiShift c).sign = c.sign := by
+  have hs : (Quant.roiUnshift q.Mb q.roiShift c).sign = c.sign := by
     unfold Quant.roiUnshift; split <;> rfl
   unfold Quant.dequantIrrevScaled Quant.dequantIrrev Quant.reconstructIrrev
-  generalize Quant.roiUnshift q.roiShift c = u at hs ⊢
+  generalize Quant.roiUnshift q.Mb q.roiShift c = u at hs ⊢
   rw [← hs]
   by_cases hm : u.mag = 0
   · have hz := WideOutput.roundFix_eq_roundHalf 0 0
@@ -121,10 +122,10 @@ theorem irreversible_eq (q : BandQuant) (F : Nat) (c : Coeff) (hr : q.reversible
 irreversible cell, with no width, range or saturation premise. -/
 theorem irreversible_error (q : BandQuant) (F : Nat) (c : Coeff) (hr : q.reversible = false)
     (hc : c.sig = false → c.mag = 0) :
-    ((prepare q F (cellOf c) : Rat) - Quant.dequantIrrevScaled q.roiShift q.delta F c).abs ≤
+    ((prepare q F (cellOf c) : Rat) - Quant.dequantIrrevScaled q.Mb q.roiShift q.delta F c).abs ≤
       1 / 2 := by
   rw [irreversible_eq q F c hr hc]
-  generalize Quant.dequantIrrevScaled q.roiShift q.delta F c = x
+  generalize Quant.dequantIrrevScaled q.Mb q.roiShift q.delta F c = x
   apply Spec.DWT97.abs_le_iff.mpr
   cases c.sign <;> simp only [roundSigned, Decode.roundHalf, Bool.false_eq_true, ↓reduceIte]
   · have := Rat.floor_le (x + 1/2)
@@ -341,8 +342,8 @@ theorem dequantBlock_sample {coeffs : Array Coeff}
     let v := QuantBlock.my dst.rect lvl b ((cb.y0 + y : Nat) : Int)
     let q := Quant.bandQuant p depth r b
     out.samples.toArray[v.toNat * dst.rect.width + u.toNat]? =
-      some (if q.reversible then Quant.dequantRev q.roiShift c else
-        roundSigned c.sign (Quant.dequantIrrevScaled q.roiShift q.delta F c)) := by
+      some (if q.reversible then Quant.dequantRev q.Mb q.roiShift c else
+        roundSigned c.sign (Quant.dequantIrrevScaled q.Mb q.roiShift q.delta F c)) := by
   let off := blockOffset dst.rect (p.levels - red) r b cb
   let q := Quant.bandQuant p depth r b
   obtain ⟨_, fit, _⟩ := written ok
@@ -366,13 +367,16 @@ private def extrema (rev : Bool) : BandQuant :=
   { reversible := rev, roiShift := 255, guard := 7, range := 31, exponent := 31, mantissa := 0 }
 
 -- The maximum E-2/RGN magnitude, the highest truncated negative plane, the
--- largest background index and the threshold itself exercise both sides of H.2.
+-- largest background index (only its 37 low planes survive H-1), a background bit at plane 37
+-- and one below it, and the threshold itself exercise both sides of H.1.
 set_option exponentiation.threshold 292 in
 example :
     let f := prepare (extrema true) 0
     f { sig := true, mag := 2^292 - 1 } = 2^37 - 1 ∧
     f { sig := true, sign := true, mag := 2^291, lsbPlane := 291 } = -(2^36 + 2^35) ∧
-    f { sig := true, mag := 2^255 - 1 } = 2^255 - 1 ∧
+    f { sig := true, mag := 2^255 - 1 } = 2^37 - 1 ∧
+    f { sig := true, sign := true, mag := 2^37 + 2^36, lsbPlane := 36 } = -(2^36 + 2^35) ∧
+    f { sig := true, mag := 2^37, lsbPlane := 37 } = 0 ∧
     f { sig := true, mag := 2^255, lsbPlane := 254 } = 1 := by decide
 
 -- Both signed half-unit ties, including a rounded value beyond the largest

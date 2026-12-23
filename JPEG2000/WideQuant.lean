@@ -18,10 +18,14 @@ open Tier2.Geometry
 open Tier1.WidePlain (Cell)
 open Spec.Quant (BandQuant)
 
-/-- Annex H magnitude and last decoded plane after max-shift removal. -/
-def unshift (s : Nat) : Cell → Nat × Nat :=
+/-- Annex H magnitude and last decoded plane after max-shift removal. A background magnitude
+(below `2^s`) keeps its planes below `Mb` (H-1); the threshold and the modulus are shared
+across the block. -/
+def unshift (Mb s : Nat) : Cell → Nat × Nat :=
   let threshold := 2 ^ s
-  fun c => if threshold ≤ c.mag then (c.mag >>> s, c.lsbPlane - s) else (c.mag, c.lsbPlane)
+  let modulus := 2 ^ Mb
+  fun c => if threshold ≤ c.mag then (c.mag >>> s, c.lsbPlane - s)
+    else (c.mag % modulus, c.lsbPlane)
 
 /-- Prepare a nonzero coefficient's unsigned reconstruction. The irreversible numerator is
 `(2m + 2^l)(2048 + μ)2^(R+F)` and the denominator is `2^(ε+12)`.
@@ -37,7 +41,7 @@ def magnitude (q : BandQuant) (F : Nat) : Nat → Nat → Int :=
 /-- Prepare the Annex H/E kernel for a block. Insignificant and zero cells produce zero.
 The sign is applied after the reversible midpoint or irreversible magnitude rounding. -/
 def prepare (q : BandQuant) (F : Nat) : Cell → Int :=
-  let roi := unshift q.roiShift
+  let roi := unshift q.Mb q.roiShift
   let recon := magnitude q F
   fun c =>
     if !c.sig then 0 else
