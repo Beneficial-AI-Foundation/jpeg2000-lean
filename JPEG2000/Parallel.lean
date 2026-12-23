@@ -582,6 +582,23 @@ theorem foldSlide_bounds (L : Limits) (weight : α → Nat) (f : α → β) (g :
 four keeps the whole decoder serial, as documented for `Limits.tier1BatchSize`. -/
 def transformWidth (L : Limits) : Nat := if L.tier1BatchSize < 4 then 1 else 4
 
+/-- Fewest samples, counted over all components, for which a tile gets a task of its own.
+Creating and joining a task takes about 10 µs of processor time (task 9.16); a tile of 256 coded
+samples takes several times that. -/
+def tileTaskSamples : Nat := 256
+
+/-- Fewest samples per component for a tile to get a task of its own. With fewer, almost all the
+work is small objects, whose reference counts cost more once a task shares them between threads. -/
+def tileTaskMean : Nat := 16
+
+/-- Whether tiles of `comps` components with `samples` samples in all are worth one task each. -/
+def worthTileTask (samples comps : Nat) : Bool :=
+  max tileTaskSamples (comps * tileTaskMean) ≤ samples
+
+/-- Fewest samples per component for which the components of a tile get tasks of their own. It is
+higher than `tileTaskSamples` because small tiles already run side by side. -/
+def compTaskSamples : Nat := 1024
+
 /-- Spawn one task per item of a window of at most `w` items, join the whole window in order,
 then start the next window. The first error in list order ends the traversal. -/
 def windowMap (w : Nat) (pos : 0 < w) (f : α → Except ε β) (xs : List α) (acc : Array β) :

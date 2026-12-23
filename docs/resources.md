@@ -595,6 +595,16 @@ it has then started items that the serial decoder never reaches.
   `e` items more cost at most `e` ceilings) and `take_all` (never more than the
   whole list) to the counts in `foldReads_le`, `tile_work` and `ahead_trace`.
 
+**Tiny tiles (task 9.16).** The tile window opens only when a full tile has at least 256
+samples and 16 per component (`Parallel.worthTileTask`), and the component window only from
+1024 samples per component. Below that the serial loops run on the calling thread, so
+the window bounds hold with room to spare. `tilesRead` follows the same condition.
+The compiled loop also keeps `Decode.tileTable`, one pointer per tile of the grid (at
+most `maxTiles`), built twice per decode. Each Tier-2 step and each reconstruction gets
+a header record that lists only its own tile. The meters do not count the table or
+these records. `packetStepAt_eq` shows that the compiled step is the `packetStep` of
+the theorems.
+
 **Storage held at once.** `window_storage` takes any set of tiles that the window
 can hold, each at any moment of its reconstruction. Together they fit
 `parallelLimit L N`.

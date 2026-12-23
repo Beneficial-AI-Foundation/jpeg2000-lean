@@ -619,6 +619,24 @@ def DcShift.make (signed : Bool) (depth F : Nat) : Except Error DcShift :=
   else .error (.unsupported loc
     s!"component range (signed {signed}, {depth} bits, {F} fractional bits) exceeds Int32")
 
+/-- `DcShift.make` with a machine-word power (task 9.16). -/
+def DcShift.makeFast (signed : Bool) (depth F : Nat) : Except Error DcShift :=
+  let off := dcOffset signed depth
+  let lo := sampleMin signed depth
+  let hi := sampleMax signed depth
+  let half : Int := pow2I F / 2
+  if 1 ≤ depth ∧ F ≤ 31 ∧ -2147483648 ≤ lo ∧ hi ≤ 2147483647 ∧ 0 ≤ off ∧ off ≤ 1073741824 ∧
+      0 ≤ half ∧ half ≤ 1073741824 then
+    .ok { signed, depth, F, off := Int64.ofInt off, lo := Int64.ofInt lo, hi := Int64.ofInt hi,
+          half := Int64.ofInt half, sh := Int64.ofNat F }
+  else .error (.unsupported loc
+    s!"component range (signed {signed}, {depth} bits, {F} fractional bits) exceeds Int32")
+
+/-- Compiled code runs `DcShift.makeFast`. -/
+@[csimp] theorem DcShift.make_eq_fast : @DcShift.make = @DcShift.makeFast := by
+  funext signed depth F
+  simp only [DcShift.make, DcShift.makeFast, pow2I_eq]
+
 /-- The invariant `make` establishes. -/
 def DcShift.WF (p : DcShift) : Prop :=
   p.off.toInt = dcOffset p.signed p.depth ∧ p.lo.toInt = sampleMin p.signed p.depth ∧

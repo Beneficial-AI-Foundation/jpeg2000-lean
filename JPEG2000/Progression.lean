@@ -134,10 +134,30 @@ def refX (g : Layout) (i r px : Nat) : Nat :=
   let p := g.ppx i r
   max g.tile.x0 ((g.comp i).dx * 2 ^ (p + (g.levels i - r)) * ((g.resRect i r).x0 / 2 ^ p + px))
 
+/-- `refX` with machine-word powers (`pow2`, task 9.16). -/
+def refXFast (g : Layout) (i r px : Nat) : Nat :=
+  let p := g.ppx i r
+  max g.tile.x0 ((g.comp i).dx * pow2 (p + (g.levels i - r)) * ((g.resRect i r).x0 / pow2 p + px))
+
+/-- Compiled code runs `refXFast`. -/
+@[csimp] theorem refX_eq_fast : @refX = @refXFast := by
+  funext a b c d
+  simp only [refX, refXFast, pow2_eq]
+
 /-- Reference-grid `y` of precinct row `py`. -/
 def refY (g : Layout) (i r py : Nat) : Nat :=
   let p := g.ppy i r
   max g.tile.y0 ((g.comp i).dy * 2 ^ (p + (g.levels i - r)) * ((g.resRect i r).y0 / 2 ^ p + py))
+
+/-- `refY` with machine-word powers (`pow2`, task 9.16). -/
+def refYFast (g : Layout) (i r py : Nat) : Nat :=
+  let p := g.ppy i r
+  max g.tile.y0 ((g.comp i).dy * pow2 (p + (g.levels i - r)) * ((g.resRect i r).y0 / pow2 p + py))
+
+/-- Compiled code runs `refYFast`. -/
+@[csimp] theorem refY_eq_fast : @refY = @refYFast := by
+  funext a b c d
+  simp only [refY, refYFast, pow2_eq]
 
 /-- The packet set of the tile (B.9): `l < L`, `i < Csiz`, `r ≤ NL_i`,
 `k < numprecincts(i, r)`. -/

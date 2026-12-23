@@ -489,14 +489,16 @@ theorem aheadVisit_le {L : Limits} {h : Header} {data : ByteArray} (parsed : Hea
 private abbrev Dest := Array JPEG2000.NativeOutput.OutputComponent
 
 /-- Tiles whose packets the compiled `withTilesPar` reads: the steps of the sliding window when
-it opens, else those of the serial loop on the calling thread. -/
+it opens, else those of the serial loop on the calling thread. The compiled step `packetStepAt`
+is `packetStep` (`Decode.packetStepAt_eq`). -/
 def tilesRead (L : Limits) (h : Header) (data : ByteArray) (red : Nat) (idx : Array (Array Nat))
     (initial : Dest) : Nat :=
   let tile := JPEG2000.Decode.centeredTile L h data red
   let place := JPEG2000.Decode.placeOut (fun t : JPEG2000.Decode.CenteredTile => t.saturated)
     (fun (dst : Dest) t => JPEG2000.NativeOutput.writeTile L h.siz red t.layout t.coding dst t.sources)
   let grid := List.range (TilePart.numTiles h.siz)
-  if 2 ≤ transformWidth L ∧ 2 ≤ TilePart.numTiles h.siz then
+  if (2 ≤ transformWidth L ∧ 2 ≤ TilePart.numTiles h.siz) ∧
+      worthTileTask (JPEG2000.Decode.tileSamples h.siz) h.siz.csiz then
     Spec.Parallel.slideAttempts (transformWidth L) (JPEG2000.Decode.packetStep L h data idx)
       (fun job => Task.spawn fun _ => tile job.1 job.2) (fun s job => job.get >>= place s)
       grid (0,0) [] none (initial,0)

@@ -5,7 +5,7 @@ inputs for every class of malformed input that has a CVE history in OpenJPEG or 
 (Plan.md §8.7). It is a regression suite for **this** decoder. It checks the second half of
 milestone M9: every CVE-class stream is rejected or bounded.
 
-* **229 streams**, each decoded by `JPEG2000.decode` and rendered by `interleaved8` under
+* **231 streams**, each decoded by `JPEG2000.decode` and rendered by `interleaved8` under
   `Limits.strict` and under the default limits. The suite asserts the exact outcome: the `Error`
   constructor, its stage and the check that fired (or the `LimitKind` and its bound), or success
   with the exact size and channel count. Where a lie must be harmless, the pixels are also
@@ -83,6 +83,49 @@ machine, all tile-components empty):
 | 3000 tiles × 1398 components × 1, `COD` and `QCD` in each tile | 109354 | 8.3–8.6 s | 838 MB |
 | 8 tiles × 15887 components × 33 | 48101 | 7.7–7.9 s | 476 MB |
 
+### A6: missing, empty and tiny tiles (found by 9.11, fixed in task 9.16)
+
+A 334-byte file declares 65535 one-sample tiles of 64 components and contains one of them. It decodes
+correctly, but took 38 CPU s with one worker thread and 82 CPU s with eight. The limits allow no more
+tile-components than this (`maxCodeBlocks`). Three costs had nothing to do with samples:
+
+* **Tasks.** Each tile got a task, and so did three of every four components. Creating and joining
+  them was over half of the CPU time. Tiles below 256 samples, or 16 samples per component, now run
+  on the calling thread, as do components below 1024 samples (`Parallel.worthTileTask`,
+  `Parallel.compTaskSamples`).
+* **Powers of two.** Compiled `2 ^ k` allocates GMP integers. It was 74 % of the instructions: a third
+  of the total in `Header.checkWork`, the rest in the geometry, the sample range and the DC shift.
+  `pow2` shifts one machine word.
+* **Header search.** Tier-2 and reconstruction each searched the tile-parts for their tile, which is
+  quadratic: 2 s for 65535 tiles. `Decode.tileTable` finds all of them in one pass.
+
+All three are `@[csimp]` replacements proved equal for every input, first errors included
+(`tile_eq_par`, `withTiles_eq_par`, `nativeFromHeader_eq_fast`, `pow2_eq`). No limit changed, the same
+streams are accepted, and missing tiles still decode to the DC level.
+
+`bench --native-pass`, default limits, single runs on a shared machine. All streams have 8-bit
+components, one layer and one resolution unless stated:
+
+| Stream | Bytes | CPU before, 1 / 8 threads | CPU after, 1 / 8 threads |
+|---|---|---|---|
+| 65535 tiles × 64, one present | 334 | 38 s / 82 s | 1.7 s / 1.5 s |
+| 65535 tiles × 64, all present and empty | 5111986 | 90 s / not run | 4.2 s / 4.1 s |
+| 65535 tiles × 64, each sample in a block of 16 passes | 17694706 | 122 s / not run | 10.3 s / 10.6 s |
+| 65535 tiles × 1, all present and empty | 983092 | 2.8 s / not run | 0.17 s / not run |
+| 253 tiles × 16384 components without samples, `COD` and `QCD` in each tile | 57818 | 73 s / not run | 2.8 s / 3.1 s |
+| 253 tiles × 16384 components without samples | 52758 | 101 s / not run | 2.5 s / 2.7 s |
+| 3000 tiles × 1398, all empty, `COD` and `QCD` in each tile | 4300258 | 48 s / not run | 4.6 s / 5.0 s |
+| 8 tiles × 15887 components without samples × 33 resolutions | 48861 | 10.9 s / not run | 1.8 s / 1.7 s |
+
+The A4 table above shows 8 to 9 s for streams like the last four because it was measured with a serial
+decoder (`tier1BatchSize` = 1), without tasks.
+
+**What remains.** Up to 4 M tile-components cost about 0.4 µs each when missing, 1 µs when present and
+empty, and 2.5 µs with a coded sample. The profile is flat: nearly half of it is allocating and
+freeing small objects (rectangles, precinct states, tag trees, planes, blocks). The slowest stream
+found needs 18 MB of input, about 0.6 µs per byte. Going further would need flat arrays for the
+precinct states of Tier-2 (`initPrecincts`, `PrecState`).
+
 ### A1 after task 9.8
 
 The compiled packet path evaluates each precinct count of a tile once (`Progression.Index`) and skips
@@ -158,6 +201,8 @@ The stage is in parentheses. "Same" means the same outcome as under `Limits.stri
 | tiles: 2^32-1 square, 1x1 tiles | 82 | limit `imageSide` (marker) | same |
 | tiles: 4096 declared, one present | 82 | limit `tiles` (marker) | decodes, 256 × 256, 1 ch. |
 | tiles: 65025 tiles x 100 components | 379 | limit `components` (marker) | limit `codeBlocks` (marker) |
+| tiles: 16384 one-sample tiles x 64 components, one present | 334 | limit `components` (marker) | decodes, 16384 × 1, 64 ch. |
+| tiles: 8192 one-sample tiles x 64 components, all empty | 639232 | limit `components` (marker) | decodes, 8192 × 1, 64 ch. |
 | tiles: Isot = number of tiles | 247 | malformed (marker) | same |
 | tiles: Isot = 65535 | 247 | malformed (marker) | same |
 | tiles: 17 tile-parts of one tile | 471 | limit `tilePartsPerTile` (marker) | decodes, 16 × 16, 1 ch. |
