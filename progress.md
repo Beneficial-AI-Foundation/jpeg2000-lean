@@ -18,7 +18,7 @@ Design document: Plan.md
 
 ## Current wave
 
-Wave 49 (started 2026-12-23; integration checkout `/home/agent/orca/workspaces/jpeg2000-lean/sablefish`), all in worktrees: 8.2h3, 9.10 (integrated), 9.11, 9.14.
+Wave 49 (started 2026-12-23; integration checkout `/home/agent/orca/workspaces/jpeg2000-lean/sablefish`), all in worktrees: 8.2h3, 9.10 (integrated), 9.11, 9.14 (integrated).
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -347,9 +347,9 @@ Plan.md §7 row 9, §8.6–8.7. Exit: **M9**: no crash or limit escape in N CPU-
 | 9.10 | A3 (found by 9.2, minor): `Color.mapSource` checks a running total, so 256 palette channels are built (3.7 s, about 1 GiB calculated) before `limitExceeded workSamples`; check the known final total first | 9.2 | `JPEG2000/Color.lean`, matching `Spec/*`, `Tests/Adversarial.lean`, `docs/adversarial.md` | wt | done (2026-12-23) |
 | 9.15 | A5 (found by 9.10): `decode` checks the up-sampled cells and output bytes only after mapping and sYCC conversion: 256 palette channels over a 1024×1024 component at `XRsiz = YRsiz = 2` cost about 2 s and 1.1 GB before `limitExceeded workSamples`. Compute the total first. sYCC changes which channels need up-sampling, and `display_refusal`, `displayInputs`, `DisplayPrefix` follow the current order. Add a test case | 9.10 | `JPEG2000/Image.lean`, `JPEG2000/Color.lean`, matching `Spec/*`, `Tests/Adversarial.lean`, `docs/adversarial.md` | wt | todo |
 | 9.11 | Fuzz harness follow-ups of 9.7: `opjDiff` compares `decodeCodestreamNarrow` (not the public decoder; its exact-rational 9/7 fallback stalls `--opj` for minutes, seed 700 case 1135) — compare `decodeCodestream`, and count the known groups A, B, D of `docs/fuzz-findings.md` separately. Add its two small streams as regression tests. Bound `decodeCodestreamNarrow` or document it as unsafe for untrusted input | 9.7 | `Fuzz/Main.lean`, `Tests/FuzzRegressions.lean`, docstring in `JPEG2000/Decode.lean` | wt | doing (2026-12-23) |
-| 9.12 | Public S3 totals for the compiled decoder: the combined native bound and `PublicAPI` still add up the reference meters. Compose the `Spec.Resources.Compiled` bounds (8.2h1–8.2h3) into one total for the code that runs, and meter `readBodyFast` and `blitRowFast` (8.2c) | 8.2h1, 8.2h3 | `Spec/Resources/*`, `docs/resources.md` | wt | todo |
+| 9.12 | Public S3 totals for the compiled decoder: the combined native bound and `PublicAPI` still add up the reference meters. Compose the `Spec.Resources.Compiled` bounds (8.2h1–8.2h3) into one total for the code that runs, and meter `readBodyFast` and `blitRowFast` (8.2c). Packet stage: cite `Compiled.PacketIndex.packet_stage` (9.14), whose `traversalLimit` already includes packet visits and tests, so do not add those of `PublicPacketWork` again | 8.2h1, 8.2h3 | `Spec/Resources/*`, `docs/resources.md` | wt | todo |
 | 9.13 | A4 (found by 9.8, `docs/adversarial.md`): work is constant per tile × component × resolution and the default limits allow about 138 M of those: 264 CPU s for a 90 KB file (256 tiles × 16384 empty components × 33 resolutions). `checkGeometry` bounds tiles × components only. Count tile-component-resolutions against `maxCodeBlocks` before `Header.checkWork` does per-resolution work (see Decisions); every corpus, conformance and benchmark stream must still be accepted. Also update the stale `preflight`/`volumeBudget` meters in `Spec/Resources/PacketLocalWork.lean` | 9.8 | `JPEG2000/Header.lean`, matching `Spec/*`, `Tests/Adversarial.lean`, `docs/adversarial.md`, `docs/resources.md` | wt | done (2026-12-23) |
-| 9.14 | Split from 9.13: `preflight`, `volumeBudget` and `setupLimit` in `Spec/Resources/PacketLocalWork.lean` still model the reference component rescans. Meter the `Progression.Index` build and `forVolumesIdx` instead (via `forPackets_eq_idx`, `active_scan`), so the bounds describe the compiled path | 9.13 | `Spec/Resources/PacketLocalWork.lean`, `Spec/Resources/*`, `docs/resources.md` | wt | doing (2026-12-23) |
+| 9.14 | Split from 9.13: `preflight`, `volumeBudget` and `setupLimit` in `Spec/Resources/PacketLocalWork.lean` still model the reference component rescans. Meter the `Progression.Index` build and `forVolumesIdx` instead (via `forPackets_eq_idx`, `active_scan`), so the bounds describe the compiled path | 9.13 | `Spec/Resources/PacketLocalWork.lean`, `Spec/Resources/*`, `docs/resources.md` | wt | done (2026-12-23) |
 | 9.5 | M9 check (fuzz campaign) | 9.1–9.4, 9.7–9.15 | — | solo | todo |
 Exit criterion checked: [ ]
 
@@ -673,6 +673,8 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 
 * 9.10: executables in a copied `.lake/build/bin` can be older than the commit: rebuild the base before an A/B run. Restating a `match` in a proof creates a different matcher: `exact h.trans …` can work where `simpa using` fails.
 
+* 9.14: a volume with zero layers makes `iterationWork` 0 while its precincts would still be listed: bounds that charge work to packets need `parsed_layers`. `rw [range_size] at h` also rewrites inside a meter's arguments: state the cost equation with the original arguments. `simp only [Run.charge]` creates new `omega` atoms: use `Nat.le_trans (Nat.add_le_add_left … _)`. `split` on `addSegment` sticks on `Bool.rec`: generalize each marker test to a Bool and use `cases`.
+
 ## Decisions and deviations from the design document
 * 2026-12-12 — Recovered the parked wave 41 (local only, never pushed): commits for 8.1b1, 8.2b1, 8.2d1 and the uncommitted 8.3a merge, plus its ledger. Completed the merge, registered `Spec.Parallel` and 8 unlisted theorems, merged `origin/main` (Phases 0–7, 10 and docs, all merged). Gate green. PR #7 had merged empty, so Phase 8 gets a new PR.
 
@@ -815,6 +817,8 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 
 * 9.10: `Color.applyMapping` checks the exact total of the palette channels (`paletteArea`) against `maxWorkSamples` before building any; the same mappings are accepted with the same channels (`applyMapping_ok_iff`). `limitExceeded color workSamples` now carries that exact total. For direct calls with an unvalidated mapping this error can come before "component missing" and similar ones. `mappingBudget` has `7C` instead of `5C` for the extra scan, so the budgets built on it grow by `2C`.
 
+* 9.14: `Spec/Resources/Compiled/Progression*.lean` meters the packet index and traversal that run; `packet_stage` bounds one tile (at default limits at most 2^22 before the packet check and 2^31 for the iteration, against reference bounds of at least 2^41 and 2^90). The reference meters and their theorems stay. Apart from the index builds, nothing is summed over the tile grid yet (9.12).
+
 ## Blocked / questions for the human
 
 * (2026-12-23, from 9.7) Should strict mode reject codestreams with missing tiles? Today they decode, with the missing area at the DC offset (OpenJPEG leaves zeros). Kept as is until answered.
@@ -910,3 +914,4 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 * 2026-12-23 — wave 48 (phases 8 and 9, PR #11, cont.): 9.13 integrated (bound on tile-component-resolutions; its packet-local meters became 9.14). Gate: 38 suites, hygiene OK (2067 theorems), class 1 52/52, jp2 9/9, segments/coefficients 32/32. 8.3d still running
 * 2026-12-23 — wave 48 (phases 8 and 9, PR #11) complete: 8.1b2, 8.2h1, 8.3d, 9.9, 9.13 done; 9.14 added. Gate: 38 suites, hygiene OK (2086 theorems), class 1 52/52, jp2 9/9, segments/coefficients 32/32
 * 2026-12-23 — wave 49 (phases 8 and 9, PR #11, partial): 9.10 done, 9.15 added. Gate: 38 suites, hygiene OK, class 1 52/52, jp2 9/9, segments/coefficients 32/32. 8.2h3, 9.11, 9.14 still running
+* 2026-12-23 — wave 49 (phases 8 and 9, PR #11, cont.): 9.14 integrated. Gate: 38 suites, hygiene OK, class 1 52/52, jp2 9/9, segments/coefficients 32/32. 8.2h3, 9.11 still running
