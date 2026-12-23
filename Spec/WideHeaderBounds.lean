@@ -358,6 +358,7 @@ private theorem parsed_codings {L : Limits} {data : ByteArray} {h : Header}
   obtain ⟨_, hdef, parsed⟩ := bind_ok parsed
   obtain ⟨_, _, parsed⟩ := bind_ok parsed
   obtain ⟨tiles, htiles, parsed⟩ := bind_ok parsed
+  obtain ⟨_, _, parsed⟩ := bind_ok parsed
   obtain ⟨_, hov, parsed⟩ := bind_ok parsed
   obtain ⟨tps, htps, parsed⟩ := bind_ok parsed
   obtain ⟨_, _, parsed⟩ := bind_ok parsed

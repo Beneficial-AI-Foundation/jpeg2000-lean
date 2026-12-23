@@ -43,6 +43,7 @@ actual data structures. The principal quantities are listed below.
 |---|---|---|
 | input length | `maxInputBytes` | `parse_within`, `decode_size` |
 | declared image side, area, tiles, `tiles × Csiz` (full resolution) | `maxImageSide`, `maxImageArea`, `maxTiles`, `maxCodeBlocks` | `checkGeometry_ok_iff` (`GeometryWithin`), `parse_within` |
+| tile-component-resolutions Σ (`NL` + 1) over the tile grid, empty ones included (exact total, `Header.checkResolutions`, before the tiles' parameters are merged) | `maxCodeBlocks` | `HeaderResolutions.parse_resolutions`, `tileResolutions_eq`, `checkResolutions_error` |
 | code-blocks, precincts, packets of the whole tile grid (exact totals, `Header.checkWork`) | `maxCodeBlocks`, `maxPrecincts`, `maxPackets` | `checkWork_within` |
 | `reduce` | `maxDecompLevels` | `decodeCodestream_resources` |
 | output component planes at the requested `reduce` (cells `outputCells` / bytes `outputBytes` at `bytesPerSample`); each plane exactly `width × height` | `maxWorkSamples` / `maxDecodedBytes` | `allocOutput_ok`, `allocOutput_ok_iff`, `decodeCodestream_resources` |
@@ -427,6 +428,9 @@ tiles and a logical price `B` for a wide integer slot, the combined header
 and placement charge is bounded by
 `headerBudget L N + rankBudget L + V * (selectionBudget L N + placementBudget B L)`.
 `V ≤ maxTiles` gives the bound in terms of caller limits and input length.
+`headerBudget` includes `resolutionBudget`, the charge of `Header.checkResolutions`: for each
+present tile the scan of its segments, its `COC` table and one lookup per component, never a visit
+per resolution.
 
 ### Combined native decoder bound
 
@@ -579,7 +583,9 @@ cannot emit a duplicate-component diagnostic.
 `DiagnosticGeometry.geometry_refusal` gives the first excessive value in
 header geometry order. `work_refusal` identifies the tile, component and
 running totals at the first excess in code-blocks, precincts or packets,
-including tiles with default coding and no tile-part. Both checks retain the
+including tiles with default coding and no tile-part. The resolution count between them
+(`DiagnosticHeader.resolutionTrace`) is at most `2^64 * 16384 * 256` and also constructs no text.
+Both checks retain the
 marker location at offset 2 on raw and JP2 inputs. Each constructs zero text
 messages. For `P = 256 * 2^64`, the computed work-check value fits the maximum
 of `maxCodeBlocks + 3*P`, `maxPrecincts + P` and `maxPackets + 65535*P`

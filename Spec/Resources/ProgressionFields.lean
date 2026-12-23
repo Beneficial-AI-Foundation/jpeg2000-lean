@@ -287,6 +287,7 @@ private theorem codings {L : Limits} {data : ByteArray} {h : Header} (ok : Heade
   obtain ⟨_,_,ok⟩ := bind_ok ok
   obtain ⟨tiles,tileReads,ok⟩ := bind_ok ok
   obtain ⟨_,_,ok⟩ := bind_ok ok
+  obtain ⟨_,_,ok⟩ := bind_ok ok
   obtain ⟨tps,hmap,ok⟩ := bind_ok ok
   obtain ⟨_,_,ok⟩ := bind_ok ok
   cases ok

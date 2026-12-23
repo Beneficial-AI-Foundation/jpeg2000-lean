@@ -1224,7 +1224,7 @@ theorem parse_tile_storage {L : Limits} {data : ByteArray} {h : Header} (ok : He
   iterate 2 obtain ⟨_,_,ok⟩ := bind_ok ok
   obtain ⟨⟨_,_⟩,_,ok⟩ := bind_ok ok
   obtain ⟨ts,hts,ok⟩ := bind_ok ok
-  obtain ⟨_,_,ok⟩ := bind_ok ok
+  iterate 2 obtain ⟨_,_,ok⟩ := bind_ok ok
   obtain ⟨tps,hmap,ok⟩ := bind_ok ok
   obtain ⟨_,_,ok⟩ := bind_ok ok
   cases ok

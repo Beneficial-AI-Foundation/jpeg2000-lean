@@ -761,6 +761,26 @@ theorem checkWork_enc (L : Limits) (p : Params) (img : Image) (guard : Nat) (exp
   simp [Std.Legacy.Range.size, hi, hc, addTile_enc L p img guard exps hw hh hw0 hh0 hcb hpr hpk,
     bind, Except.bind, pure, Except.pure]
 
+/-- The resolution check passes for the encoder's stream: its one tile has no `COD` or `COC`. -/
+theorem checkResolutions_enc (L : Limits) (p : Params) (img : Image) (guard : Nat)
+    (exps : Array Nat) (pos n : Nat)
+    (hw : img.width ≤ 2 ^ 17) (hh : img.height ≤ 2 ^ 17) (hw0 : 0 < img.width) (hh0 : 0 < img.height)
+    (fits : img.comps.size * (p.levels + 1) ≤ L.maxCodeBlocks) :
+    checkResolutions L (encSIZ img) (encCoding p img guard exps) #[encTile pos n] = .ok () := by
+  have hn := (numTiles_enc img hw hh hw0 hh0).2.2
+  have fold (k a : Nat) (q : CompParams) :
+      (List.replicate k q).foldl (fun a p => a + (p.levels + 1)) a = a + k * (q.levels + 1) := by
+    induction k generalizing a with
+    | zero => simp
+    | succ k ih => rw [List.replicate_succ, List.foldl_cons, ih, Nat.succ_mul]; omega
+  have base : (encCoding p img guard exps).resolutions = img.comps.size * (p.levels + 1) := by
+    simp only [Coding.resolutions, encCoding, ← Array.foldl_toList, Array.toList_replicate, fold,
+      Nat.zero_add]
+    rfl
+  have segs : tileSegs (encTile pos n) = {} := rfl
+  refine (Limits.check_eq_ok_iff ..).2 ?_
+  simpa [declaredResolutions, tileResolutions, segs, hn, base, Limits.bound] using fits
+
 /-- The `Header` the decoder must return for the encoder's codestream with packet bytes `data`: SIZ,
 defaults `encCoding`, one tile (index 0, whole image, `encCoding`, `encTile` at the end of the
 main header), no TLM/PPM, main header `encMain`, the whole input as raw codestream. -/
@@ -775,7 +795,9 @@ def encHeader (p : Params) (img : Image) (guard : Nat) (exps : Array Nat) (data 
 
 /-- The decoder's `Limits` admit the encoder's stream of `size` bytes: input size, components,
 levels, one layer, image side and area, one tile and tile-part, and the tile-component,
-code-block, precinct and packet totals. -/
+code-block, precinct, packet and tile-component-resolution totals (the last is
+`Header.checkResolutions`: an empty resolution has no code-block, so `codeBlocks` does not
+imply it). -/
 structure HeaderFits (L : Limits) (p : Params) (img : Image) (guard : Nat) (exps : Array Nat)
     (size : Nat) : Prop where
   inputBytes : size ≤ L.maxInputBytes
@@ -792,6 +814,7 @@ structure HeaderFits (L : Limits) (p : Params) (img : Image) (guard : Nat) (exps
   codeBlocks : img.comps.size * (encCounts p img guard exps).1 ≤ L.maxCodeBlocks
   precincts : img.comps.size * (encCounts p img guard exps).2 ≤ L.maxPrecincts
   packets : img.comps.size * (encCounts p img guard exps).2 ≤ L.maxPackets
+  resolutions : img.comps.size * (p.levels + 1) ≤ L.maxCodeBlocks
 
 private theorem rd_of {r : JPEG2000.Bytes.Reader} {l : List UInt8} (hd : r.data = Encode.Marker.pack l)
     (hp : r.pos = 0) (hs : r.stop = l.length) : Rd r l := by
@@ -902,8 +925,10 @@ theorem parse_encCodestream (L : Limits) (p : Params) (img : Image) (guard : Nat
     hL.packets tp rfl rfl
   have hcr : (encSIZ img).components.map (compRect (encRect img)) = img.comps.map (fun _ => encRect img) := by
     simp [encSIZ, compRect, encRect, cdiv]
-  rw [hov]
-  simp only [hz, Nat.zero_add, Array.mapM_eq_mapM_toList, List.mapM_cons, List.mapM_nil,
+  rw [hz, checkResolutions_enc L p img guard exps _ _ hw hh hw0 hh0 hL.resolutions]
+  rw [hz] at hov
+  simp only [hov]
+  simp only [Nat.zero_add, Array.mapM_eq_mapM_toList, List.mapM_cons, List.mapM_nil,
     tileCoding_enc, bind, Except.bind, pure, Except.pure]
   have hti : (encTile (encMainBytes p img guard exps).length data.size).index = 0 := rfl
   simp only [tp] at hW

@@ -809,6 +809,7 @@ private theorem parseCodestreamIn_wf {L : Limits} {data : ByteArray} {rg : Box.B
   obtain ⟨defaults, hdef, hp⟩ := bind_ok hp
   obtain ⟨_, -, hp⟩ := bind_ok hp
   obtain ⟨tiles, htiles, hp⟩ := bind_ok hp
+  obtain ⟨_, -, hp⟩ := bind_ok hp
   obtain ⟨mainOv, hov, hp⟩ := bind_ok hp
   obtain ⟨tps, htps, hp⟩ := bind_ok hp
   obtain ⟨_, -, hp⟩ := bind_ok hp

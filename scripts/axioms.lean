@@ -1253,6 +1253,13 @@ end AxiomsSelfCheck
 
 -- Phase 7, task 7.1e: HeaderWF, final C9 (Spec/HeaderWF.lean, Spec/C9.lean)
 #print axioms JPEG2000.Spec.HeaderWF.headerWF
+-- Phase 9, task 9.13: tile-component-resolutions (Spec/HeaderResolutions.lean)
+#print axioms JPEG2000.Spec.HeaderResolutions.resolutions_eq
+#print axioms JPEG2000.Spec.HeaderResolutions.tileResolutions_eq
+#print axioms JPEG2000.Spec.HeaderResolutions.parseTileParts_indices
+#print axioms JPEG2000.Spec.HeaderResolutions.parse_resolutions
+#print axioms JPEG2000.Spec.HeaderResolutions.checkResolutions_error
+#print axioms JPEG2000.Spec.HeaderResolutions.declaredResolutions_le
 #print axioms JPEG2000.Spec.HeaderWF.parse_wf
 #print axioms JPEG2000.Spec.C9.c9
 
@@ -1340,6 +1347,7 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.Spec.RoundTrip.tileRect_enc
 #print axioms JPEG2000.Spec.RoundTrip.checkWork_enc
 #print axioms JPEG2000.Spec.RoundTrip.parseFile_raw
+#print axioms JPEG2000.Spec.RoundTrip.checkResolutions_enc
 #print axioms JPEG2000.Spec.RoundTrip.parse_encCodestream
 #print axioms JPEG2000.Spec.RoundTrip.data_bytes
 #print axioms JPEG2000.Spec.RoundTrip.parse_encodeDetailed
