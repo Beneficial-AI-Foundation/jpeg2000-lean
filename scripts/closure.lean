@@ -63,5 +63,6 @@ elab "#check_closure " id:ident : command => do
 #check_closure JPEG2000.Image.interleaved8
 #check_closure JPEG2000.Image.interleaved16
 #check_closure JPEG2000.decodeCodestreamLenient
+#check_closure JPEG2000.decodeLenient
 
 end ClosureAudit

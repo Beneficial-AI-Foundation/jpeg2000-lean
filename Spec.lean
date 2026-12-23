@@ -17,6 +17,8 @@ import Spec.LenientSteps
 import Spec.LenientTile
 import Spec.Lenient
 import Spec.LenientLocal
+import Spec.LenientWork
+import Spec.LenientImage
 import Spec.Equiv
 import Spec.Tier2
 import Spec.Tier2Equiv.Bits

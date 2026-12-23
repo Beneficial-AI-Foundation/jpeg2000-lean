@@ -2441,3 +2441,17 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.Spec.Lenient.lenient_output
 #print axioms JPEG2000.Spec.Lenient.undamaged_tile
 #print axioms JPEG2000.decodeCodestreamLenient
+-- Task 9.3b: lenient display decoding and work budgets.
+#print axioms JPEG2000.decode_eq_display
+#print axioms JPEG2000.Spec.Lenient.decodeLenient_of_codestream
+#print axioms JPEG2000.Spec.Lenient.decodeLenient_of_strict
+#print axioms JPEG2000.Spec.Lenient.decode_of_clean
+#print axioms JPEG2000.Spec.Lenient.decodeLenient_damaged
+#print axioms JPEG2000.Spec.Lenient.decodeLenient_display_error
+#print axioms JPEG2000.Spec.Lenient.decodeLenient_limit
+#print axioms JPEG2000.Spec.Lenient.display_within
+#print axioms JPEG2000.Spec.Lenient.decodeLenient_output
+#print axioms JPEG2000.Spec.Lenient.parseHeader_within
+#print axioms JPEG2000.Spec.Lenient.tilePackets_work
+#print axioms JPEG2000.Spec.Lenient.lenient_work
+#print axioms JPEG2000.decodeLenient

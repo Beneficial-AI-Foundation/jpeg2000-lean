@@ -540,6 +540,27 @@ so every statement about `decode` applies unchanged. -/
   rw [← checkDisplay_eq]
   cases displayPlanes L opts d info <;> rfl
 
+/-! ## Display of a decoded codestream (task 9.3b) -/
+
+namespace Image
+
+/-- The part of `decode` after the codestream: colour space, palette, sYCC conversion,
+up-sampling and channel layout for the planes `d`. `checkDisplay` refuses an excess from the
+channel shapes first. `decode` (`decode_eq_display`) and `decodeLenient` both run it. -/
+def display (L : Limits) (data : ByteArray) (opts : DecodeOptions) (d : CodestreamImage) :
+    Except Error Image := do
+  let info ← Color.resolve L data (d.header.container.bind (·.header)) d.header.siz.components
+  checkDisplay L opts d info
+  compose data opts d info (← displayPlanes L opts d info)
+
+end Image
+
+/-- Strict decoding is the codestream decoder followed by `Image.display`. -/
+theorem decode_eq_display (L : Limits) (data : ByteArray) (opts : DecodeOptions) :
+    decode L data opts = (decodeCodestream L data opts.reduce >>= Image.display L data opts) := by
+  rw [decode_eq_fast]
+  rfl
+
 /-! ## Bit-depth scaling and interleaving -/
 
 /-- How samples are scaled to the output depth (see the module doc). -/
