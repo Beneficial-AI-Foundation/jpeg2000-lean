@@ -684,6 +684,17 @@ def paletteCases : List Case :=
   -- `n` palette channels over a grey 1024 × 1024 image (task 9.10).
   let mapped (n : Nat) := jp2WithColour 1024 1024 1 7
     (colr 16 ++ pclr 2 3 6 ++ cmap (List.replicate n (0, 1, 0))) (build (plain 1024 1024 1 0 (zeros 1)))
+  -- `n` palette channels over a grey `w × w` component with `XRsiz = YRsiz = 2` (task 9.15).
+  let halved (w n cs : Nat) : ByteArray :=
+    let s := plain (2 * w) (2 * w) 1 0 (zeros 1)
+    let s := { s with siz := { s.siz with
+      components := #[{ signed := false, depth := 8, dx := 2, dy := 2 }] } }
+    jp2WithColour (2 * w) (2 * w) 1 7
+      (colr cs ++ pclr 2 3 6 ++ cmap (List.replicate n (0, 1, 0))) (build s)
+  -- `n` palette channels of a two-entry column of `depth` bits over a grey 1024 × 1024 image.
+  let deep (n depth : Nat) := jp2WithColour 1024 1024 1 7
+    (colr 16 ++ box "pclr" (be 2 2 ++ [1, (depth - 1).toUInt8] ++ List.replicate (2 * ((depth + 7) / 8)) 0) ++
+      cmap (List.replicate n (0, 1, 0))) (build (plain 1024 1024 1 0 (zeros 1)))
   [ { name := "palette: indices past the last entry", data := grey (pclr 2 3 6 ++ ok3),
       strict := .image 16 16 3 },
     { name := "palette: NE = 0", data := grey (pclr 0 3 0 ++ ok3), strict := .malformed .box "NE 0" },
@@ -716,6 +727,21 @@ def paletteCases : List Case :=
     -- 2²² samples: exactly `maxWorkSamples` of the strict limits.
     { name := "palette: 4 mapped channels of 1024x1024, at the strict limit", data := mapped 4,
       strict := .image 1024 1024 3 },
+    -- A5: the palette area is at the limit, the up-sampled cells are four times above it.
+    { name := "palette: 256 mapped channels of 1024x1024, sub-sampled by 2", data := halved 1024 256 16,
+      strict := .limit .marker .imageArea, dflt := .limitAt .color .workSamples (256 <<< 22) },
+    { name := "palette: the same, declared sYCC", data := halved 1024 256 18,
+      strict := .limit .marker .imageArea, dflt := .limitAt .color .workSamples (256 <<< 22) },
+    { name := "palette: 65 mapped channels, sub-sampled by 2, one above the limit",
+      data := halved 1024 65 16,
+      strict := .limit .marker .imageArea, dflt := .limitAt .color .workSamples (65 <<< 22) },
+    -- 2²² up-sampled cells and bytes: exactly both strict limits.
+    { name := "palette: 4 mapped channels of 512x512, sub-sampled by 2, at the strict limit",
+      data := halved 512 4 16, strict := .image 1024 1024 3 },
+    { name := "palette: 256 mapped channels of 38 bits", data := deep 256 38,
+      strict := .limit .color .components, dflt := .limitAt .color .decodedBytes (256 <<< 23) },
+    { name := "palette: 4 mapped channels of 16 bits, twice the strict bytes", data := deep 4 16,
+      strict := .limitAt .color .decodedBytes (4 <<< 21), dflt := .image 1024 1024 3 },
     { name := "cdef: N = 0", data := rgb (box "cdef" [0, 0]), strict := .malformed .box "N = 0" },
     { name := "cdef: N = 65535, one entry", data := rgb (box "cdef" ([0xFF, 0xFF] ++ be 6 1)),
       strict := .truncated .box "cdef" },

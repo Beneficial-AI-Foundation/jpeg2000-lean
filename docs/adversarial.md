@@ -5,7 +5,7 @@ inputs for every class of malformed input that has a CVE history in OpenJPEG or 
 (Plan.md §8.7). It is a regression suite for **this** decoder. It checks the second half of
 milestone M9: every CVE-class stream is rejected or bounded.
 
-* **229 streams**, each decoded by `JPEG2000.decode` and rendered by `interleaved8` under
+* **235 streams**, each decoded by `JPEG2000.decode` and rendered by `interleaved8` under
   `Limits.strict` and under the default limits. The suite asserts the exact outcome: the `Error`
   constructor, its stage and the check that fired (or the `LimitKind` and its bound), or success
   with the exact size and channel count. Where a lie must be harmless, the pixels are also
@@ -21,8 +21,8 @@ milestone M9: every CVE-class stream is rejected or bounded.
 
 ## Findings
 
-These inputs are accepted or rejected correctly, but too slowly. A1 (task 9.8), A2 (task 9.9),
-A3 (task 9.10) and A4 (task 9.13) are fixed, see the table and the next sections; A5 is open. Times are single runs on a shared 8-core arm64 machine; CPU times subtract process start-up.
+These inputs were accepted or rejected correctly, but too slowly. A1 (task 9.8), A2 (task 9.9),
+A3 (task 9.10), A4 (task 9.13) and A5 (task 9.15) are fixed, see the table and the next sections. Times are single runs on a shared 8-core arm64 machine; CPU times subtract process start-up.
 
 | Id | Input | Measured | Cause |
 |---|---|---|---|
@@ -30,10 +30,11 @@ A3 (task 9.10) and A4 (task 9.13) are fixed, see the table and the next sections
 | A2 (fixed) | Code-blocks with 37 bit-planes and no data | Before: 0.5 s for 256 × 256 (146 bytes), 2.1 s for 512 × 512 (338 bytes), 21.6 s for 2048 × 2048 (4178 bytes); about 35 minutes extrapolated at `maxImageArea`. After (task 9.9): 39 ms for 512 × 512, about 0.7 s for 2048 × 2048, about 40 s extrapolated at `maxImageArea` | More than 31 bit-planes selected a wide tier-1 path on boxed coefficients. The compiled path now runs the compact kernels with magnitudes in limbs of 31 planes (`WideSegments.decodeCodeBlockSegs_eq_limbs`), about 2 times the time of a 31-plane block. `maxCodingPasses` still does not weight passes by code-block area |
 | A3 (fixed) | `cmap` with 16384 palette channels over 1024 × 1024 | 3.7 s and up to 1 GiB before `limitExceeded workSamples` | `Color.mapSource` checks the running total, so 256 channels were built before the 257th failed. The total is known beforehand and is now checked first |
 | A4 (fixed) | 256 tiles × 16384 empty tile-components × 33 resolutions (90 KB, tile-components at the `maxCodeBlocks` bound) | CPU: 264 s; 9.0 s with one resolution | Every stage does constant work per tile, component and resolution: about 76 s in `Header.checkWork`; stack samples put the rest at about 3:1 in `initPrecincts` and `Index.build`. `checkGeometry` bounds tiles × components, not × resolutions, and an empty tile-component adds nothing to the other totals |
-| A5 | 256 palette channels over a 1024 × 1024 component with `XRsiz` = `YRsiz` = 2 | CPU: about 2.1 s and 1.1 GB before `limitExceeded workSamples` | The palette area is exactly at the limit, so all channels are built. `decode` (`JPEG2000/Image.lean`) computes the up-sampled cells and the output bytes only after mapping and sYCC conversion. The late work is bounded by `maxWorkSamples` |
+| A5 (fixed) | 256 palette channels over a 1024 × 1024 component with `XRsiz` = `YRsiz` = 2 | CPU: about 2.1 s and 1.1 GB before `limitExceeded workSamples` | The palette area is exactly at the limit, so all channels were built before `decode` (`JPEG2000/Image.lean`) computed the up-sampled cells and the output bytes. The compiled `decode` now computes both from the channel shapes first |
 
 Reproducers: `passes: 1024 full blocks …` (A2); `palette: 16384 mapped channels …` and `palette: 257
-mapped channels …` (A3). A5 has no case in the suite yet. `Limits.strict` admits at most 4 components
+mapped channels …` (A3); `palette: 256 mapped channels of 1024x1024, sub-sampled by 2` and the five
+cases after it (A5). `Limits.strict` admits at most 4 components
 or channels. That excludes the streams of A1, A3 and A4 and bounds A5 to 4 channels. It bounds A2 to
 about 0.2 s (2²⁰ samples).
 
@@ -54,6 +55,30 @@ interleaved runs on a shared machine), 1024 × 1024 index component:
 | 16384 | limit `workSamples` | 2.0–2.2 s, 1121 MB | 0.03–0.04 s, 90 MB |
 | 257 | limit `workSamples` | 1.9–2.0 s, 1114 MB | 0.03 s, 87 MB |
 | 256 | decodes, same output | 3.8–3.9 s, 1116 MB | 3.7–4.7 s, 1116 MB |
+
+### A5 after task 9.15
+
+The compiled `decode` (`decodeFast`) first runs mapping, sYCC conversion and the up-sampling checks on
+channel **shapes** (grid size and format, `Image.checkDisplay`): one pass over the channels, no lookup
+column and no raster. `Image.checkDisplay_eq` proves that this gives the verdict and the exact error
+of the stages that build samples, and `decode_eq_fast` that every result and every error of `decode` is
+unchanged. So no input changes its error, and the totals reported are still the exact ones.
+`EarlyRefusal.passed` proves that no limit can refuse the image after the shapes have passed. That
+covers the up-sampled cells, the output bytes, and the checks of sYCC conversion.
+
+The codestream itself is still decoded first, so a display refusal costs at most that decode.
+
+CPU seconds and peak memory of `image-dump` (process start-up included, `LEAN_NUM_THREADS=1`, three
+interleaved runs on a shared machine). Start-up alone is 0.014 s and 63 to 80 MB, depending on how the
+binary's pages are cached:
+
+| Input | Outcome | Before | After |
+|---|---|---|---|
+| A5: 256 channels, 1024 × 1024, sub-sampled by 2 | limit `workSamples` = 2³⁰ | 1.8–1.9 s, 1098 MB | 0.02–0.03 s, 88 MB |
+| the same, declared sYCC | limit `workSamples` = 2³⁰ | 1.8–1.9 s, 1111 MB | 0.02–0.03 s, 88 MB |
+| 65 channels, sub-sampled by 2 | limit `workSamples` = 65 · 2²² | 0.46–0.47 s, 329 MB | 0.02–0.03 s, 88 MB |
+| 256 channels of 38 bits, not sub-sampled | limit `decodedBytes` = 2³¹ | 1.8–1.9 s, 1098 MB | 0.02–0.03 s, 88 MB |
+| 4 channels, 512 × 512, sub-sampled by 2 | decodes, same output | 0.09–0.10 s, 87 MB | 0.09 s, 103 MB |
 
 ### A4 after task 9.13
 
@@ -129,7 +154,7 @@ no record could be tied to a class, the table says so instead of guessing.
 | Image, tile and depth overflow in `SIZ` | CVE-2016-5139, CVE-2016-5158 (`opj_tcd_init_tile`); CVE-2016-5152 (`opj_tcd_get_decoded_tile_size`); CVE-2016-5157 (crafted coordinates); CVE-2016-9387 (`jpc_dec_process_siz`); CVE-2016-10249 (`jpc_dec_tiledecode`) | 17 |
 | Zero, huge and unequal sub-sampling | CVE-2016-8691 (`XRsiz`), CVE-2016-8692 (`YRsiz`); CVE-2016-10506, CVE-2016-9112 (division by zero in `opj_pi_next_*`); CVE-2016-3183, CVE-2021-3575 (sYCC conversion) | 9 |
 | `SIZ` against `ihdr`/`bpcc`/`colr` | CVE-2021-3272 (channels against components, `jp2_decode`); CVE-2014-8137, CVE-2016-1577, CVE-2016-2116 (ICC profile) | 12 |
-| `pclr`, `cmap`, `cdef` indices | CVE-2021-3443 (component references); CVE-2021-3467 (`cdef`); CVE-2018-19541 (`jas_image_depalettize`); CVE-2017-6850 (`jp2_cdef_destroy`) | 21 |
+| `pclr`, `cmap`, `cdef` indices | CVE-2021-3443 (component references); CVE-2021-3467 (`cdef`); CVE-2018-19541 (`jas_image_depalettize`); CVE-2017-6850 (`jp2_cdef_destroy`) | 27 |
 | Box length overflow, order, count, nesting | CVE-2016-8887, CVE-2016-10250 (clean-up of box data on error); none verified that names a box length | 18 |
 | Packed packet header inconsistencies | CVE-2015-1239 (`j2k_read_ppm_v3`); CVE-2017-13745 (`jpc_ppmstabtostreams`) | 16 |
 | `TLM`/`PLT`/`CRG` and segment-length lies | CVE-2011-4517 (`CRG`); none verified for `TLM` or `PLT` | 16 |
@@ -336,6 +361,12 @@ The stage is in parentheses. "Same" means the same outcome as under `Limits.stri
 | palette: 16384 mapped channels of 1024x1024 | 65731 | limit `components` (color) | limit `workSamples` (color) |
 | palette: 257 mapped channels of 1024x1024, one above the limit | 1223 | limit `components` (color) | limit `workSamples` (color) |
 | palette: 4 mapped channels of 1024x1024, at the strict limit | 211 | decodes, 1024 × 1024, 3 ch. | same |
+| palette: 256 mapped channels of 1024x1024, sub-sampled by 2 | 1219 | limit `imageArea` (marker) | limit `workSamples` (color) |
+| palette: the same, declared sYCC | 1219 | limit `imageArea` (marker) | limit `workSamples` (color) |
+| palette: 65 mapped channels, sub-sampled by 2, one above the limit | 455 | limit `imageArea` (marker) | limit `workSamples` (color) |
+| palette: 4 mapped channels of 512x512, sub-sampled by 2, at the strict limit | 211 | decodes, 1024 × 1024, 3 ch. | same |
+| palette: 256 mapped channels of 38 bits | 1221 | limit `components` (color) | limit `decodedBytes` (color) |
+| palette: 4 mapped channels of 16 bits, twice the strict bytes | 207 | limit `decodedBytes` (color) | decodes, 1024 × 1024, 3 ch. |
 | cdef: N = 0 | 790 | malformed (box) | same |
 | cdef: N = 65535, one entry | 796 | truncated (box) | same |
 | cdef: channel 3 of 3 | 808 | malformed (color) | same |

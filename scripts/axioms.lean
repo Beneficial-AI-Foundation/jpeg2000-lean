@@ -679,6 +679,15 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.scaleNat_linear_le
 #print axioms JPEG2000.interleaveCompact_eq
 #print axioms JPEG2000.interleave_eq_fast
+-- Task 9.15: display refusals from channel shapes.
+#print axioms JPEG2000.Color.applyMapping_shape
+#print axioms JPEG2000.Color.syccToRgb_shape
+#print axioms JPEG2000.Image.checkDisplay_eq
+#print axioms JPEG2000.decode_eq_fast
+#print axioms JPEG2000.Spec.ColorResources.EarlyRefusal.shapes_size
+#print axioms JPEG2000.Spec.ColorResources.EarlyRefusal.refused
+#print axioms JPEG2000.Spec.ColorResources.EarlyRefusal.passed
+#print axioms JPEG2000.Spec.ColorResources.EarlyRefusal.early_refusal
 
 -- Phase 7, task 7.1a: Spec.decode, C9 composition (Spec/Equiv.lean)
 #print axioms JPEG2000.Spec.Equiv.ERel.bind

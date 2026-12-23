@@ -371,6 +371,14 @@ mode and either alpha choice. Its bound is `interleavingBudget L budget`, where
 `budget.maxDecodedBytes` is the caller's limit for that interleaving request. Even an
 empty selection can traverse the pixel grid.
 
+These meters follow `decode` as defined, where a display refusal comes after mapping and
+conversion. The compiled `decodeFast` runs `Image.checkDisplay` before the mapping: the same checks on
+at most `C` channel shapes (`EarlyRefusal.shapes_size`), with no lookup column and no raster. Results
+and errors are equal (`decode_eq_fast`). `EarlyRefusal.early_refusal` shows that an excess of
+replicated cells or output bytes is refused there with the exact totals, and `EarlyRefusal.passed` that
+no limit is left to fail afterwards. The scan itself has no meter: it adds a few visits per component and source
+to the charge above for an accepted image.
+
 **Declared versus allocated (task 6.5).** The header bounds what the stream *declares*
 (side, area, tiles, tile-components, at full resolution: absurd headers are refused before
 the tile-parts are read); `maxWorkSamples`/`maxDecodedBytes` bound what is *allocated*, at
