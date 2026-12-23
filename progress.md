@@ -18,7 +18,7 @@ Design document: Plan.md
 
 ## Current wave
 
-Wave 49 (started 2026-12-23; integration checkout `/home/agent/orca/workspaces/jpeg2000-lean/sablefish`), all in worktrees: 8.2h3 (integrated), 9.10 (integrated), 9.11 (integrated), 9.14 (integrated); added when slots freed up: 9.3 (integrated), 9.15, 9.16, 9.17.
+Wave 49 (started 2026-12-23; integration checkout `/home/agent/orca/workspaces/jpeg2000-lean/sablefish`), all in worktrees: 8.2h3 (integrated), 9.10 (integrated), 9.11 (integrated), 9.14 (integrated); added when slots freed up: 9.3 (integrated), 9.15, 9.16, 9.17, 9.4.
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -342,7 +342,7 @@ Plan.md §7 row 9, §8.6–8.7. Exit: **M9**: no crash or limit escape in N CPU-
 | 9.2 | Adversarial stream per OpenJPEG/JasPer CVE class | 6.2 | `Tests/adversarial/`, `Tests/Adversarial.lean` | new | done (2026-12-22) |
 | 9.3 | Lenient mode + conservativity theorem (lenient = strict on valid streams) | 7.1e | `JPEG2000/Lenient.lean`, `Spec/Lenient*.lean`, `Tests/Lenient.lean`, `docs/deviations-from-spec.md` | wt | done (2026-12-23) |
 | 9.3b | Lenient JP2 display decode: factor the colour and compose step out of `Image.decode`, add `decodeLenient` with the conservativity theorem of 9.3. Tests for the PPM, PPT and PLT recovery branches of `Lenient.lean`. State the packet and Tier-1 work bounds for the lenient path | 9.3, 9.15 | `JPEG2000/Image.lean`, `JPEG2000/Lenient*.lean`, `Spec/Lenient*.lean`, `Tests/Lenient.lean`, `docs/deviations-from-spec.md`, `scripts/closure.lean` | wt | todo |
-| 9.4 | Independent kernel re-check (lean4lean, as safe-pdf) | 7.5 | `scripts/lean4lean-check.sh` | new | todo |
+| 9.4 | Independent kernel re-check (lean4lean, as safe-pdf) | 7.5 | `scripts/lean4lean-check.sh`, `docs/verification.md` | wt | doing (2026-12-23) |
 | 9.8 | BUG A1 (found by 9.2, `docs/adversarial.md`; violates Plan §3 rule 3): `Progression.iterationWork` → `Volume.re` recomputes `Layout.maxLevels` (a pass over all components) for every component of every POC volume, before the `maxPackets` check it feeds. 3.0 CPU s for a 9 KB file, about 3 CPU hours extrapolated for a 100 KB file under default limits. Compute `maxLevels` once per tile (also wherever the traversal itself uses it), prove equality with the reference, keep C5/C9/resource statements; raise the scaled `POC: 32 volumes over 1024 components` case | 9.2 | `JPEG2000/Progression.lean`, `JPEG2000/Tier2/Packet.lean`, matching `Spec/*`, `Tests/Adversarial.lean`, `docs/adversarial.md` | wt | done (2026-12-23) |
 | 9.9 | BUG A2 (found by 9.2): code-blocks with 37 bit-planes and no data select the wide Tier-1 path (about 30 times slower) and `maxCodingPasses` ignores block area: 2.1 s for a 338-byte 512×512 stream, about 35 min extrapolated at `maxImageArea`. Bound area-weighted work or skip blocks with no codeword bytes cheaply; keep C3/C9 and resource statements | 9.2 | wide Tier-1 modules, `JPEG2000/Limits.lean` if needed, matching `Spec/*`, `Tests/Adversarial.lean`, `docs/adversarial.md` | wt | done (2026-12-23) |
 | 9.10 | A3 (found by 9.2, minor): `Color.mapSource` checks a running total, so 256 palette channels are built (3.7 s, about 1 GiB calculated) before `limitExceeded workSamples`; check the known final total first | 9.2 | `JPEG2000/Color.lean`, matching `Spec/*`, `Tests/Adversarial.lean`, `docs/adversarial.md` | wt | done (2026-12-23) |
