@@ -435,6 +435,384 @@ def interleave (L : Limits) (width height : Nat) (chs : Array Channel) (wide : B
     return interleaveLoop (fun p s i => s.apply ((p.get? i).getD 0)) wide planes out 0 n
   return interleaveLoop (fun p s i => s.applyNative ((p.get? i).getD 0)) wide cs out 0 n
 
+/-! ### Interleaving at machine-word offsets (task 8.2l)
+
+`interleaveLoop` appends one byte at a time and walks the channel list for every pixel, with
+`Nat` plane indices. The compiled `interleaveFast` allocates the output once and fills it one
+*byte column* at a time: column `c` of `K` holds the output bytes `c, c + K, c + 2K, …`, one per
+pixel, read from one plane (8-bit output has one column per channel, 16-bit output two). The
+columns of `columnBlock` pixels are filled together to stay in cache. `interleave_eq_fast`
+proves the two equal and swaps the fast one in (`@[csimp]`); wide planes, views, and outputs of
+4 GiB keep `interleaveLoop`. -/
+
+/-- One byte column of the output: the plane, its scaler, and the right shift that selects the
+byte of the scaled sample. -/
+abbrev ByteColumn := Plane × Scaler × UInt64
+
+/-- The output byte of a cell. -/
+@[inline] def columnByte (s : Scaler) (sh : UInt64) (v : Int32) : UInt8 := (s.apply v >>> sh).toUInt8
+
+/-- Writes `g` of the cells at byte offsets `o, o + 4, … < e` of `a` to the bytes
+`j, j + step, …` of `out`, in place. `i` in `inv` is the pixel index. -/
+@[specialize] def fillColumn (g : Int32 → UInt8) {K c m S : Nat} (a : ByteArray) (e step : USize)
+    (ha : a.size < USize.size) (he : e.toNat = 4 * m) (hm : 4 * m ≤ a.size)
+    (hK : step.toNat = K) (hc : c < K) (hS : m * K ≤ S) (hz : S + K < USize.size)
+    (out : { b : ByteArray // b.size = S }) (o j : USize)
+    (inv : ∃ i, i ≤ m ∧ o.toNat = 4 * i ∧ j.toNat = i * K + c) : { b : ByteArray // b.size = S } :=
+  if lt : o < e then
+    have h : o.toNat + 4 ≤ a.size := by
+      have := USize.lt_iff_toNat_lt.mp lt
+      obtain ⟨i, _, _, _⟩ := inv; omega
+    have hj : j.toNat < S := by
+      have := USize.lt_iff_toNat_lt.mp lt
+      obtain ⟨i, _, h1, h2⟩ := inv
+      have h3 : (i + 1) * K ≤ m * K := Nat.mul_le_mul_right K (by omega)
+      rw [Nat.succ_mul] at h3; omega
+    fillColumn g a e step ha he hm hK hc hS hz
+      ⟨out.1.uset j (g (loadCell a o h ha)) (by rw [out.2]; exact hj),
+        (Array.size_set ..).trans out.2⟩ (o + 4) (j + step) (by
+        have := USize.lt_iff_toNat_lt.mp lt
+        obtain ⟨i, _, h1, h2⟩ := inv
+        refine ⟨i + 1, by omega, by rw [offset_next h ha]; omega, ?_⟩
+        rw [offset_add (n := S + K) (by omega) hz, Nat.succ_mul]; omega)
+  else out
+termination_by e.toNat - o.toNat
+decreasing_by
+  have := USize.lt_iff_toNat_lt.mp lt
+  rw [offset_next h ha]; omega
+
+/-- Fills pixels `lo … hi - 1` of the columns `c, c + 1, …` from the list. -/
+def fillColumns {K n S : Nat} (step : USize) (hK : step.toNat = K) (hS : n * K ≤ S)
+    (hz : S + K < USize.size) (hn : 4 * n < USize.size) (lo hi : Nat) (hl : lo ≤ hi) (hh : hi ≤ n) :
+    (cs : List ByteColumn) → (∀ p ∈ cs, p.1.data.size = 4 * n) → (c : Nat) → c + cs.length = K →
+    { b : ByteArray // b.size = S } → { b : ByteArray // b.size = S }
+  | [], _, _, _, out => out
+  | (p, ⟨off, maxIn, ident, down, shift, mul, half, den⟩, sh) :: rest, hp, c, hc, out =>
+    have hd : p.data.size = 4 * n := hp _ (List.mem_cons_self ..)
+    have hc' : c < K := by simp only [List.length_cons] at hc; omega
+    have hk : hi * K ≤ n * K := Nat.mul_le_mul_right K hh
+    have lk : lo * K ≤ hi * K := Nat.mul_le_mul_right K hl
+    have e4 (i : Nat) (h : i ≤ n) : (4 * i).toUSize.toNat = 4 * i :=
+      USize.toNat_ofNat_of_lt' (Nat.lt_of_le_of_lt (by omega) hn)
+    have inv : ∃ i, i ≤ hi ∧ (4 * lo).toUSize.toNat = 4 * i ∧ (lo * K + c).toUSize.toNat = i * K + c :=
+      ⟨lo, hl, e4 lo (by omega),
+        USize.toNat_ofNat_of_lt' (Nat.lt_of_le_of_lt (by omega : lo * K + c ≤ S + K) hz)⟩
+    let out := if ident then
+        fillColumn (fun v => columnByte ⟨off, maxIn, true, down, shift, mul, half, den⟩ sh v) p.data
+          (4 * hi).toUSize step (hd ▸ hn) (e4 hi hh) (by omega) hK hc' (by omega) hz out
+          (4 * lo).toUSize (lo * K + c).toUSize inv
+      else
+        fillColumn (fun v => columnByte ⟨off, maxIn, false, down, shift, mul, half, den⟩ sh v) p.data
+          (4 * hi).toUSize step (hd ▸ hn) (e4 hi hh) (by omega) hK hc' (by omega) hz out
+          (4 * lo).toUSize (lo * K + c).toUSize inv
+    fillColumns step hK hS hz hn lo hi hl hh rest (fun q hq => hp q (List.mem_cons_of_mem _ hq))
+      (c + 1) (by simp only [List.length_cons] at hc; omega) out
+
+/-- Pixels filled per column before moving to the next column. -/
+def columnBlock : Nat := 1024
+
+/-- Fills all columns from pixel `lo` on, `columnBlock` pixels at a time. -/
+def fillBlocks {K n S : Nat} (step : USize) (hK : step.toNat = K) (hS : n * K ≤ S)
+    (hz : S + K < USize.size) (hn : 4 * n < USize.size) (cs : List ByteColumn)
+    (hp : ∀ p ∈ cs, p.1.data.size = 4 * n) (hc : 0 + cs.length = K) (lo : Nat)
+    (out : { b : ByteArray // b.size = S }) : { b : ByteArray // b.size = S } :=
+  if h : lo < n then
+    fillBlocks step hK hS hz hn cs hp hc (min n (lo + columnBlock))
+      (fillColumns step hK hS hz hn lo (min n (lo + columnBlock)) (by simp only [columnBlock]; omega)
+        (Nat.min_le_left ..) cs hp 0 hc out)
+  else out
+termination_by n - lo
+decreasing_by simp only [columnBlock]; omega
+
+/-- The byte columns of the channels, in output order. -/
+def byteColumns (wide : Bool) (cs : List (Plane × Scaler)) : List ByteColumn :=
+  cs.flatMap fun (p, s) => if wide then [(p, s, 8), (p, s, 0)] else [(p, s, 0)]
+
+/-- The compact interleaving loop from an empty buffer, by columns when the sizes fit. -/
+def interleaveCompact (wide : Bool) (cs : List (Plane × Scaler)) (n : Nat) (size : Nat) : ByteArray :=
+  let cols := byteColumns wide cs
+  if h : (∀ p ∈ cols, p.1.data.size = 4 * n) ∧ size = n * cols.length ∧
+      size + cols.length ≤ 4294967295 ∧ 4 * n ≤ 4294967295 then
+    (fillBlocks (S := size) cols.length.toUSize
+      (USize.toNat_ofNat_of_lt' (addressable (by omega))) (Nat.le_of_eq h.2.1.symm)
+      (addressable h.2.2.1) (addressable h.2.2.2) cols h.1 (Nat.zero_add _) 0
+      ⟨pushZeros (ByteArray.emptyWithCapacity size) size, by
+        rw [size_pushZeros]; exact Nat.zero_add _⟩).1
+  else interleaveLoop (fun p s i => s.apply ((p.get? i).getD 0)) wide cs (ByteArray.emptyWithCapacity size) 0 n
+
+/-- `interleave` with the compact planes packed by `interleaveCompact`. -/
+def interleaveFast (L : Limits) (width height : Nat) (chs : Array Channel) (wide : Bool)
+    (mode : Scaling := .linear) : Except Error ByteArray := do
+  for c in chs do
+    if c.plane.width != width || c.plane.height != height then
+      throw (.malformed Image.loc "channel size differs from the image size")
+  let n := width * height
+  let size := n * chs.size * (if wide then 2 else 1)
+  L.check Image.loc .decodedBytes size
+  let t := if wide then 16 else 8
+  let cs := chs.toList.map fun c => (c.plane, Scaler.make mode c.depth c.signed t)
+  if h : cs.all (fun c => c.1.compact?.isSome) then
+    let planes := cs.attach.map fun ⟨c, hc⟩ => (c.1.compact?.get (List.all_eq_true.mp h c hc), c.2)
+    return interleaveCompact wide planes n size
+  return interleaveLoop (fun p s i => s.applyNative ((p.get? i).getD 0)) wide cs
+    (ByteArray.emptyWithCapacity size) 0 n
+
+/-! The proof reads both buffers byte by byte: byte `t` of the output is column `t % K` of pixel
+`t / K`. -/
+
+/-- The byte a column holds for pixel `i`. -/
+private def byteAt (i : Nat) (c : ByteColumn) : UInt8 := columnByte c.2.1 c.2.2 ((c.1.get? i).getD 0)
+
+/-- Byte `r` of pixel `i`. -/
+private def pixelByte (cs : List ByteColumn) (r i : Nat) : UInt8 := (cs[r]?.map (byteAt i)).getD 0
+
+private theorem ite_yes {α : Type} {c : Prop} [Decidable c] (h : c) (a b : α) :
+    (if c then a else b) = a := by simp only [h, ↓reduceIte]
+
+private theorem ite_no {α : Type} {c : Prop} [Decidable c] (h : ¬c) (a b : α) :
+    (if c then a else b) = b := by simp only [h, ↓reduceIte]
+
+/-- Byte position to column and pixel. -/
+private theorem position {K c : Nat} (hc : c < K) (i : Nat) :
+    (i * K + c) / K = i ∧ (i * K + c) % K = c := by
+  rw [Nat.mul_comm, Nat.mul_add_div (by omega), Nat.mul_add_mod, Nat.div_eq_of_lt hc,
+    Nat.mod_eq_of_lt hc]
+  exact ⟨rfl, rfl⟩
+
+private theorem getD_set (a : Array UInt8) (j t : Nat) (v : UInt8) (hj : j < a.size) :
+    (a.set j v hj).getD t 0 = if j = t then v else a.getD t 0 := by
+  simp only [Array.getD_eq_getD_getElem?, Array.getElem?_set]
+  split <;> rfl
+
+private theorem getD_uset (a : ByteArray) (j : USize) (t : Nat) (v : UInt8) (hj : j.toNat < a.size) :
+    (a.uset j v hj).data.getD t 0 = if j.toNat = t then v else a.data.getD t 0 :=
+  getD_set a.data j.toNat t v hj
+
+/-- The bytes `fillColumn` writes. -/
+private theorem fillColumn_get (g : Int32 → UInt8) {K c m S : Nat} (p : Plane) (e step : USize)
+    (ha : p.data.size < USize.size) (he : e.toNat = 4 * m) (hm : 4 * m ≤ p.data.size)
+    (hK : step.toNat = K) (hc : c < K) (hS : m * K ≤ S) (hz : S + K < USize.size) (t : Nat) :
+    ∀ (k i : Nat) (out : { b : ByteArray // b.size = S }) (o j : USize)
+      (inv : ∃ i, i ≤ m ∧ o.toNat = 4 * i ∧ j.toNat = i * K + c), i + k = m → o.toNat = 4 * i →
+      j.toNat = i * K + c →
+      (fillColumn g p.data e step ha he hm hK hc hS hz out o j inv).1.data.getD t 0 =
+        if (i ≤ t / K ∧ t / K < m) ∧ t % K = c then g ((p.get? (t / K)).getD 0)
+        else out.1.data.getD t 0
+  | 0, i, out, o, j, inv, hi, ho, hj => by
+    have lt : ¬ o < e := fun c => by have := USize.lt_iff_toNat_lt.mp c; omega
+    unfold fillColumn
+    simp only [lt, ↓reduceDIte]
+    rw [ite_no (by omega)]
+  | k + 1, i, out, o, j, inv, hi, ho, hj => by
+    have lt : o < e := USize.lt_iff_toNat_lt.mpr (by omega)
+    have h : o.toNat + 4 ≤ p.data.size := by omega
+    have hp := p.size_eq
+    have hi' : i < p.width * p.height := by omega
+    have h3 : (i + 1) * K ≤ m * K := Nat.mul_le_mul_right K (by omega)
+    have h4 : (i + 1) * K = i * K + K := Nat.succ_mul ..
+    unfold fillColumn
+    simp only [lt, ↓reduceDIte]
+    rw [fillColumn_get g p e step ha he hm hK hc hS hz t k (i + 1) _ _ _ _ (by omega)
+      (by rw [offset_next h ha]; omega) (by rw [offset_add (n := S + K) (by omega) hz]; omega)]
+    dsimp only
+    rw [getD_uset, load_eq_get p i hi' o ho h ha, hj]
+    obtain ⟨q1, q2⟩ := position hc i
+    by_cases h5 : i * K + c = t
+    · subst h5
+      rw [q1, q2, ite_no (by omega), ite_yes rfl, ite_yes (by omega)]
+      simp only [Plane.get?, hi', ↓reduceDIte, Option.getD_some]
+    · have h6 : ¬ (t / K = i ∧ t % K = c) := fun ⟨a, b⟩ => h5 (by
+        rw [← a, ← b, Nat.mul_comm]; exact Nat.div_add_mod t K)
+      rw [ite_no h5]
+      by_cases h7 : (i + 1 ≤ t / K ∧ t / K < m) ∧ t % K = c
+      · rw [ite_yes h7, ite_yes (by omega)]
+      · rw [ite_no h7, ite_no (by omega)]
+
+/-- The bytes `fillColumns` writes. -/
+private theorem fillColumns_get {K n S : Nat} (step : USize) (hK : step.toNat = K) (hS : n * K ≤ S)
+    (hz : S + K < USize.size) (hn : 4 * n < USize.size) (lo hi : Nat) (hl : lo ≤ hi) (hh : hi ≤ n)
+    (t : Nat) : ∀ (cs : List ByteColumn) (hp : ∀ p ∈ cs, p.1.data.size = 4 * n) (c : Nat)
+      (hc : c + cs.length = K) (out : { b : ByteArray // b.size = S }) (_pos : 0 < K),
+      (fillColumns step hK hS hz hn lo hi hl hh cs hp c hc out).1.data.getD t 0 =
+        if (lo ≤ t / K ∧ t / K < hi) ∧ c ≤ t % K then pixelByte cs (t % K - c) (t / K)
+        else out.1.data.getD t 0
+  | [], hp, c, hc, out, pos => by
+    have := Nat.mod_lt t pos
+    simp only [List.length_nil] at hc
+    simp only [fillColumns]
+    rw [ite_no (by omega)]
+  | (p, s, sh) :: rest, hp, c, hc, out, pos => by
+    have hd : p.data.size = 4 * n := hp _ (List.mem_cons_self ..)
+    have hc' : c < K := by simp only [List.length_cons] at hc; omega
+    have hk : hi * K ≤ n * K := Nat.mul_le_mul_right K hh
+    have lk : lo * K ≤ hi * K := Nat.mul_le_mul_right K hl
+    have e4 (i : Nat) (h : i ≤ n) : (4 * i).toUSize.toNat = 4 * i :=
+      USize.toNat_ofNat_of_lt' (Nat.lt_of_le_of_lt (by omega) hn)
+    have ej : (lo * K + c).toUSize.toNat = lo * K + c :=
+      USize.toNat_ofNat_of_lt' (Nat.lt_of_le_of_lt (by omega : lo * K + c ≤ S + K) hz)
+    have key : ∀ out' : { b : ByteArray // b.size = S },
+        out'.1.data.getD t 0 = (if (lo ≤ t / K ∧ t / K < hi) ∧ t % K = c then byteAt (t / K) (p, s, sh)
+          else out.1.data.getD t 0) →
+        (fillColumns step hK hS hz hn lo hi hl hh rest (fun q hq => hp q (List.mem_cons_of_mem _ hq))
+          (c + 1) (by simp only [List.length_cons] at hc; omega) out').1.data.getD t 0 =
+        if (lo ≤ t / K ∧ t / K < hi) ∧ c ≤ t % K then pixelByte ((p, s, sh) :: rest) (t % K - c) (t / K)
+        else out.1.data.getD t 0 := by
+      intro out' e
+      rw [fillColumns_get step hK hS hz hn lo hi hl hh t rest _ _ _ out' pos, e]
+      by_cases a : lo ≤ t / K ∧ t / K < hi
+      · by_cases b : c + 1 ≤ t % K
+        · rw [ite_yes ⟨a, b⟩, ite_yes ⟨a, by omega⟩, show t % K - c = t % K - (c + 1) + 1 by omega]
+          simp only [pixelByte, List.getElem?_cons_succ]
+        · rw [ite_no (fun x => b x.2)]
+          by_cases b' : t % K = c
+          · rw [ite_yes ⟨a, b'⟩, ite_yes ⟨a, by omega⟩, b', Nat.sub_self]
+            simp only [pixelByte, List.getElem?_cons_zero, Option.map_some, Option.getD_some]
+          · rw [ite_no (fun x => b' x.2), ite_no (by omega)]
+      · rw [ite_no (fun x => a x.1), ite_no (fun x => a x.1), ite_no (fun x => a x.1)]
+    obtain ⟨off, maxIn, ident, down, shift, mul, half, den⟩ := s
+    cases ident
+    · exact key _ (fillColumn_get _ p _ step _ _ _ hK hc' _ hz t (hi - lo) lo out _ _ _ (by omega)
+        (e4 lo (by omega)) ej)
+    · exact key _ (fillColumn_get _ p _ step _ _ _ hK hc' _ hz t (hi - lo) lo out _ _ _ (by omega)
+        (e4 lo (by omega)) ej)
+
+/-- The bytes `fillBlocks` writes. -/
+private theorem fillBlocks_get {K n S : Nat} (step : USize) (hK : step.toNat = K) (hS : n * K ≤ S)
+    (hz : S + K < USize.size) (hn : 4 * n < USize.size) (cs : List ByteColumn)
+    (hp : ∀ p ∈ cs, p.1.data.size = 4 * n) (hc : 0 + cs.length = K) (pos : 0 < K) (t lo : Nat)
+    (out : { b : ByteArray // b.size = S }) :
+    (fillBlocks step hK hS hz hn cs hp hc lo out).1.data.getD t 0 =
+      if lo ≤ t / K ∧ t / K < n then pixelByte cs (t % K) (t / K) else out.1.data.getD t 0 := by
+  unfold fillBlocks
+  split
+  · rw [fillBlocks_get step hK hS hz hn cs hp hc pos t (min n (lo + columnBlock)), fillColumns_get
+      (_pos := pos), Nat.sub_zero]
+    simp only [Nat.zero_le, and_true]
+    by_cases a : min n (lo + columnBlock) ≤ t / K ∧ t / K < n
+    · rw [ite_yes a, ite_yes (by omega)]
+    · rw [ite_no a]
+      by_cases b : lo ≤ t / K ∧ t / K < min n (lo + columnBlock)
+      · rw [ite_yes b, ite_yes (by omega)]
+      · rw [ite_no b, ite_no (by omega)]
+  · rw [ite_no (by omega)]
+termination_by n - lo
+decreasing_by simp only [columnBlock]; omega
+
+private theorem pushPixel_columns (wide : Bool) (i : Nat) : ∀ (cs : List (Plane × Scaler)) (out : ByteArray),
+    pushPixel (fun p s i => s.apply ((p.get? i).getD 0)) wide i out cs =
+      (byteColumns wide cs).foldl (fun b c => b.push (byteAt i c)) out
+  | [], _ => rfl
+  | (p, s) :: rest, out => by
+    have h0 (u : UInt64) : u >>> 0 = u := by
+      apply UInt64.toNat_inj.mp; simp
+    simp only [pushPixel, byteColumns, List.flatMap_cons, List.foldl_append]
+    rw [pushPixel_columns wide i rest]
+    cases wide <;>
+      simp only [↓reduceIte, Bool.false_eq_true, List.foldl_cons, List.foldl_nil, byteAt, columnByte,
+        h0, byteColumns]
+
+private theorem getD_push (a : ByteArray) (v : UInt8) (t : Nat) :
+    (a.push v).data.getD t 0 = if t = a.size then v else a.data.getD t 0 := by
+  change (a.data.push v).getD t 0 = _
+  simp only [Array.getD_eq_getD_getElem?, Array.getElem?_push]
+  change (if t = a.size then some v else a.data[t]?).getD 0 = _
+  split <;> rfl
+
+private theorem push_get (i t : Nat) : ∀ (cs : List ByteColumn) (out : ByteArray),
+    (cs.foldl (fun b c => b.push (byteAt i c)) out).size = out.size + cs.length ∧
+    (cs.foldl (fun b c => b.push (byteAt i c)) out).data.getD t 0 =
+      if out.size ≤ t ∧ t < out.size + cs.length then pixelByte cs (t - out.size) i
+      else out.data.getD t 0
+  | [], out => ⟨rfl, by simp only [List.foldl_nil, List.length_nil]; rw [ite_no (by omega)]⟩
+  | c :: rest, out => by
+    obtain ⟨h1, h2⟩ := push_get i t rest (out.push (byteAt i c))
+    simp only [List.foldl_cons, List.length_cons]
+    rw [h1, h2, getD_push, ByteArray.size_push]
+    refine ⟨by omega, ?_⟩
+    by_cases a : t = out.size
+    · subst a
+      rw [ite_no (by omega), ite_yes rfl, ite_yes (by omega), Nat.sub_self]
+      simp only [pixelByte, List.getElem?_cons_zero, Option.map_some, Option.getD_some]
+    · by_cases b : out.size + 1 ≤ t ∧ t < out.size + 1 + rest.length
+      · rw [ite_yes b, ite_yes (by omega), show t - out.size = t - (out.size + 1) + 1 by omega]
+        simp only [pixelByte, List.getElem?_cons_succ]
+      · rw [ite_no b, ite_no a, ite_no (by omega)]
+
+private theorem interleaveLoop_get (wide : Bool) (cs : List (Plane × Scaler)) (t : Nat) :
+    ∀ (k i : Nat) (out : ByteArray), out.size = i * (byteColumns wide cs).length →
+    let q := interleaveLoop (fun p s i => s.apply ((p.get? i).getD 0)) wide cs out i k
+    q.size = (i + k) * (byteColumns wide cs).length ∧
+    (t < q.size → q.data.getD t 0 = if i ≤ t / (byteColumns wide cs).length then
+      pixelByte (byteColumns wide cs) (t % (byteColumns wide cs).length) (t / (byteColumns wide cs).length)
+      else out.data.getD t 0)
+  | 0, i, out, hs => by
+    simp only [interleaveLoop, Nat.add_zero]
+    refine ⟨hs, fun ht => ?_⟩
+    rw [ite_no]
+    have := Nat.div_lt_of_lt_mul (Nat.mul_comm .. ▸ hs ▸ ht :
+      t < (byteColumns wide cs).length * i)
+    omega
+  | k + 1, i, out, hs => by
+    simp only [interleaveLoop]
+    rw [pushPixel_columns]
+    obtain ⟨p1, p2⟩ := push_get i t (byteColumns wide cs) out
+    generalize (byteColumns wide cs).foldl (fun b c => b.push (byteAt i c)) out = next at p1 p2
+    obtain ⟨q1, q2⟩ := interleaveLoop_get wide cs t k (i + 1) next (by rw [p1, hs, Nat.succ_mul])
+    generalize (byteColumns wide cs) = cols at *
+    refine ⟨by rw [q1]; congr 1; omega, fun ht => ?_⟩
+    rw [q2 ht, p2, hs]
+    have pos : 0 < cols.length := by
+      rcases Nat.eq_zero_or_pos cols.length with z | z
+      · rw [q1, z, Nat.mul_zero] at ht; omega
+      · exact z
+    have dm := Nat.div_add_mod t cols.length
+    have ml := Nat.mod_lt t pos
+    rw [Nat.mul_comm] at dm
+    by_cases a : i + 1 ≤ t / cols.length
+    · rw [ite_yes a, ite_yes (by omega)]
+    · rw [ite_no a]
+      by_cases b : t / cols.length = i
+      · rw [b] at dm ⊢
+        rw [ite_yes (by omega), ite_yes (Nat.le_refl _), show t - i * cols.length = t % cols.length by omega]
+      · have : (t / cols.length + 1) * cols.length ≤ i * cols.length :=
+          Nat.mul_le_mul_right _ (by omega)
+        rw [Nat.succ_mul] at this
+        rw [ite_no (by omega), ite_no (by omega)]
+
+/-- `interleaveCompact` computes the push loop from an empty buffer. -/
+theorem interleaveCompact_eq (wide : Bool) (cs : List (Plane × Scaler)) (n size : Nat) :
+    interleaveCompact wide cs n size =
+      interleaveLoop (fun p s i => s.apply ((p.get? i).getD 0)) wide cs
+        (ByteArray.emptyWithCapacity size) 0 n := by
+  unfold interleaveCompact
+  simp only
+  split
+  · rename_i h
+    have hs := (interleaveLoop_get wide cs 0 n 0 (ByteArray.emptyWithCapacity size)
+      (Nat.zero_mul _).symm).1
+    rw [Nat.zero_add] at hs
+    refine ByteArray.ext (Array.ext ?_ fun t h1 h2 => ?_)
+    · exact Eq.trans (Subtype.property (p := fun b : ByteArray => b.size = size) _) (h.2.1.trans hs.symm)
+    · have get := (interleaveLoop_get wide cs t n 0 (ByteArray.emptyWithCapacity size)
+        (Nat.zero_mul _).symm).2 h2
+      have ht : t < n * (byteColumns wide cs).length := hs ▸ h2
+      have pos : 0 < (byteColumns wide cs).length := by
+        rcases Nat.eq_zero_or_pos (byteColumns wide cs).length with z | z
+        · rw [z, Nat.mul_zero] at ht; omega
+        · exact z
+      have at_get (a : Array UInt8) (h : t < a.size) : a[t] = a.getD t 0 := by
+        simp only [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem h, Option.getD_some]
+      rw [at_get _ h1, at_get _ h2, get, fillBlocks_get (pos := pos), ite_yes (Nat.zero_le _),
+        ite_yes ⟨Nat.zero_le _, Nat.div_lt_of_lt_mul (Nat.mul_comm .. ▸ ht)⟩]
+  · rfl
+
+/-- The compiled `interleaved8` and `interleaved16` pack through `interleaveFast`; every
+statement about `interleave` applies unchanged. -/
+@[csimp] theorem interleave_eq_fast : @interleave = @interleaveFast := by
+  funext L width height chs wide mode
+  unfold interleave interleaveFast
+  simp only [interleaveCompact_eq]
+
 namespace Image
 
 /-- The channels interleaved: colours, then (with `withAlpha`) the opacity channel. -/

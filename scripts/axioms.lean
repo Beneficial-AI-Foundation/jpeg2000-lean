@@ -616,6 +616,8 @@ end AxiomsSelfCheck
 
 -- Phase 6, task 6.2: consumer image API (JPEG2000/Image.lean)
 #print axioms JPEG2000.scaleNat_linear_le
+#print axioms JPEG2000.interleaveCompact_eq
+#print axioms JPEG2000.interleave_eq_fast
 
 -- Phase 7, task 7.1a: Spec.decode, C9 composition (Spec/Equiv.lean)
 #print axioms JPEG2000.Spec.Equiv.ERel.bind
@@ -1499,6 +1501,9 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.Spec.WideDWT97.idwt97_spec
 #print axioms JPEG2000.Spec.WideDWT97.level_work
 #print axioms JPEG2000.Spec.WideDWT97.idwt97_of_bandsClose
+#print axioms JPEG2000.NativeOutput.mapRowFast_eq
+#print axioms JPEG2000.NativeOutput.placeNarrow_eq
+#print axioms JPEG2000.NativeOutput.writeComponent_eq_fast
 #print axioms JPEG2000.Spec.NativeOutput.allocOutput_spec
 #print axioms JPEG2000.Spec.NativeOutput.writeComponent_badGeometry
 #print axioms JPEG2000.Spec.NativeOutput.writeComponent_spec
