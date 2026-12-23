@@ -416,7 +416,16 @@ def passCases : List Case :=
       strict := .limit .tier2 .passesPerCodeBlock, dflt := .image 512 512 1 },
     { name := "passes: 4096 blocks of 109 passes",
       data := build (((deep (plain 256 256 1 0 (times 4096 (blk 109 0 .empty)))).precincts 2)),
-      strict := .limit .tier2 .codingPasses, dflt := .image 256 256 1 } ]
+      strict := .limit .tier2 .codingPasses, dflt := .image 256 256 1 },
+    -- Task 9.17 (docs/adversarial.md, A7): seven guard bits take the 9/7 coefficients of the one
+    -- coded block past 32 bits. Every sample then went through arbitrary-precision lifting, which
+    -- took longer than `timeBoundMs`.
+    { name := "passes: 9/7 coefficients above 32 bits, 4096x2048",
+      data :=
+        let s := plain 4096 2048 1 6 (blk 1 0 (zeros 6) ++ zeros 6)
+        build { s.style ({ · with transform := .irreversible97 }) with
+          qcd := { guardBits := 7, quant := .expounded (Array.replicate 19 { exponent := 8, mantissa := 0 }) } },
+      strict := .limit .marker .imageArea, dflt := .image 4096 2048 1 } ]
 
 /-- Class 6: truncated tile-parts and `Psot`/`TNsot` lies. -/
 def tilePartCases : List Case :=
