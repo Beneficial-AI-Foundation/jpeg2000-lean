@@ -5,7 +5,7 @@ inputs for every class of malformed input that has a CVE history in OpenJPEG or 
 (Plan.md §8.7). It is a regression suite for **this** decoder. It checks the second half of
 milestone M9: every CVE-class stream is rejected or bounded.
 
-* **238 streams**, each decoded by `JPEG2000.decode` and rendered by `interleaved8` under
+* **240 streams**, each decoded by `JPEG2000.decode` and rendered by `interleaved8` under
   `Limits.strict` and under the default limits. The suite asserts the exact outcome: the `Error`
   constructor, its stage and the check that fired (or the `LimitKind` and its bound), or success
   with the exact size and channel count. Where a lie must be harmless, the pixels are also
@@ -23,7 +23,7 @@ milestone M9: every CVE-class stream is rejected or bounded.
 
 These inputs were accepted or rejected correctly, but too slowly. A1 (task 9.8), A2 (task 9.9),
 A3 (task 9.10), A4 (task 9.13), A5 (task 9.15) and A6 (task 9.16) are fixed, see the table and the
-next sections. A7 (tasks 9.17 and 9.18) is fixed for the 9/7 path. Times are single runs on a shared 8-core arm64 machine; CPU times subtract process start-up.
+next sections. A7 (tasks 9.17, 9.18 and 9.19) is fixed too. Times are single runs on a shared 8-core arm64 machine; CPU times subtract process start-up.
 
 | Id | Input | Measured | Cause |
 |---|---|---|---|
@@ -32,7 +32,7 @@ next sections. A7 (tasks 9.17 and 9.18) is fixed for the 9/7 path. Times are sin
 | A3 (fixed) | `cmap` with 16384 palette channels over 1024 × 1024 | 3.7 s and up to 1 GiB before `limitExceeded workSamples` | `Color.mapSource` checks the running total, so 256 channels were built before the 257th failed. The total is known beforehand and is now checked first |
 | A4 (fixed) | 256 tiles × 16384 empty tile-components × 33 resolutions (90 KB, tile-components at the `maxCodeBlocks` bound) | CPU: 264 s; 9.0 s with one resolution | Every stage does constant work per tile, component and resolution: about 76 s in `Header.checkWork`; stack samples put the rest at about 3:1 in `initPrecincts` and `Index.build`. `checkGeometry` bounds tiles × components, not × resolutions, and an empty tile-component adds nothing to the other totals |
 | A5 (fixed) | 256 palette channels over a 1024 × 1024 component with `XRsiz` = `YRsiz` = 2 | CPU: about 2.1 s and 1.1 GB before `limitExceeded workSamples` | The palette area is exactly at the limit, so all channels were built before `decode` (`JPEG2000/Image.lean`) computed the up-sampled cells and the output bytes. The compiled `decode` now computes both from the channel shapes first |
-| A7 (fixed for 9/7) | One 9/7 coefficient above 32 bits, for example from seven guard bits | Before: 14.9 s for 4096 × 2048 (131 bytes), 27.5 s for 2048 × 2048 × 3 with ICT (154 bytes), about 590 s extrapolated at `maxWorkSamples`. After: 0.8 s, 1.9 s and about 40 s. With an `RGN` shift of 255: 47 s for 2048 × 2048 × 3, 34 s after task 9.17, under 1 s after task 9.18 | The compact path refuses the component, and every sample then went through arbitrary-precision lifting, colour transform and rounding. Compiled code now uses 64-bit cells up to 2⁵⁶ |
+| A7 (fixed) | One 9/7 coefficient above 32 bits, for example from seven guard bits | Before: 14.9 s for 4096 × 2048 (131 bytes), 27.5 s for 2048 × 2048 × 3 with ICT (154 bytes), about 590 s extrapolated at `maxWorkSamples`. After: 0.8 s, 1.9 s and about 40 s. With an `RGN` shift of 255: 47 s for 2048 × 2048 × 3, 34 s after task 9.17, under 1 s after task 9.18 | The compact path refuses the component, and every sample then went through arbitrary-precision lifting, colour transform and rounding. Compiled code now uses 64-bit cells up to 2⁵⁶ |
 
 Reproducers: `passes: 1024 full blocks …` (A2); `palette: 16384 mapped channels …` and `palette: 257
 mapped channels …` (A3); `palette: 256 mapped channels of 1024x1024, sub-sampled by 2` and the five
@@ -61,9 +61,36 @@ CPU seconds of `bench --native-pass` with one thread (shared machine, single run
 | 4096 × 2048, one coded block, seven guard bits (in the suite) | 131 | 14.9 | 0.8 |
 | 2048 × 2048 × 3 with ICT, the same | 154 | 27.5 | 1.9 |
 | 2048 × 2048 × 3, `RGN` shift 255, value near 2²⁵⁰ (fixed by task 9.18) | 175 | 47.0 | 34.0 |
-| 2048 × 2048 × 3, reversible 5/3 on its wide path (**open**) | 138 | 9.4 | 8.8 |
+| 2048 × 2048 × 3, reversible 5/3 on its wide path (fixed by task 9.19, below) | 138 | 9.4 | 8.8 |
 
-The wide 5/3 path costs about 0.7 µs per sample; task 9.17 did not change its lifting.
+### A7, reversible path, after task 9.19
+
+A 138-byte file with 37 bit-planes (seven guard bits, exponent 31) sends 2048 × 2048 × 3 samples through
+the wide 5/3 path. Two stages took nearly all of the time: the lifting (57 %) and the write to the
+output (43 %), which evaluated the whole inverse RCT once for each of the three colours. Both now use
+64-bit cells: `WideLift53` runs the 5/3 steps in the sweeps of `WideLift`, and `viewsFast` computes the
+three colours once per pixel. `wideSource_eq_fast` and `views_eq_fast` prove them equal to the
+reference on every input, errors included, so lossless streams stay exact at every precision.
+
+CPU seconds of `bench --native-pass` with one thread (shared machine; ranges are over
+alternating runs, the others are single runs):
+
+| Stream | Bytes | Before | After |
+|---|---|---|---|
+| 2048 × 2048 × 3 with RCT | 138 | 7.0–10.0 | 1.8–2.7 |
+| the same without RCT | 138 | 4.8 | 1.1 |
+| 4096 × 2048, one component | 110 | 3.0 | 0.7 |
+| 4096 × 4096, one component (in the suite) | 110 | 7.7–8.5 | 1.7–2.0 |
+
+Extrapolated to `maxWorkSamples` (2²⁸ samples), the first stream takes about 40 to 60 s instead of 150
+to 215 s. Its peak memory fell from 877 MB to 264 MB. What remains is mostly the allocation of one big
+integer per sample wherever a stage hands a value above 32 bits to the next one.
+
+Which streams still reach the big integers? This is a calculation, not a theorem. Without a region of
+interest a coefficient has at most 37 bit-planes, so it is below 2³⁷. One level adds at most the sum of
+the three detail magnitudes and a few units of rounding, so 32 levels give less than 97 · 2³⁷ < 2⁴⁴,
+far below the limit of 2⁵⁶. Reaching the limit needs a coefficient above 2⁴⁹, which no accepted
+stream has since task 9.18 (`WideQuantBound.parsed_coefficients`).
 
 ### A7 after task 9.18
 

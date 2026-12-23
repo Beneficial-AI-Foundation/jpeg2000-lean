@@ -11,6 +11,7 @@ import JPEG2000.WideICT
 import JPEG2000.WideDWT97
 import JPEG2000.WideWord
 import JPEG2000.WideLift
+import JPEG2000.WideLift53
 import JPEG2000.Box
 import JPEG2000.Marker
 import JPEG2000.TilePart

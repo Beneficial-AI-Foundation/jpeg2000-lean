@@ -468,7 +468,14 @@ def passCases : List Case :=
     -- big-integer lifting, ICT and rounding for more than 30 s.
     { name := "passes: background bit in plane 250 under RGN shift 255, 2048x2048x3",
       data := roiPlane 2048 6 18, ms := some 6000,
-      strict := .limit .marker .imageArea, dflt := .image 2048 2048 3 } ]
+      strict := .limit .marker .imageArea, dflt := .image 2048 2048 3 },
+    -- Task 9.19 (docs/adversarial.md, A7): 37 bit-planes send the 5/3 coefficients to the wide path.
+    -- Lifting in arbitrary precision took longer than the bound given here.
+    { name := "passes: 5/3 coefficients of 37 bits, 4096x4096",
+      data :=
+        let s := plain 4096 4096 1 6 (blk 1 0 (zeros 4) ++ zeros 6)
+        build { s with qcd := { guardBits := 7, quant := .none (Array.replicate 19 31) } },
+      strict := .limit .marker .imageArea, dflt := .image 4096 4096 1, ms := some 3500 } ]
 
 /-- Class 6: truncated tile-parts and `Psot`/`TNsot` lies. -/
 def tilePartCases : List Case :=

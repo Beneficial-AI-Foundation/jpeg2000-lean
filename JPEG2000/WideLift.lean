@@ -17,6 +17,9 @@ the kernel that replaces it in compiled code when every coefficient lies in `[-2
   against `2^56` before each of the two passes of a level (`bounded`); a failed check makes
   the caller use the reference.
 
+`synthWith` and its proof `synthWith_spec` do not depend on the filter: `WideLift53` instantiates them for
+the 5/3 (task 9.19).
+
 The correctness statements are `filterH_spec` and `filterV_spec` (closed forms of a pass over a
 raster); `WideDWT97` links them to the reference.
 -/
@@ -590,7 +593,8 @@ private theorem word_of_holds {c M : Nat} {x : Int} (h : Holds c x) (m : Mag M x
   unfold Holds Mag at *
   exact Nat.mod_eq_of_lt (by omega : c < 18446744073709551616)
 
-private theorem sweep_lines {idx : Nat → Nat → Nat} {cnt n k0 M M' : Nat} {f : CellOp}
+/-- One sweep on lines: `φ` at the positions of parity `k0`, the other samples unchanged. -/
+theorem sweep_lines {idx : Nat → Nat → Nat} {cnt n k0 M M' : Nat} {f : CellOp}
     {φ : Int → Int → Int} {a a' : Array Nat} {L : Nat → Nat → Int} (hn : 2 ≤ n)
     (S : Swept idx cnt n f k0 a a') (C : Computes f φ M M') (le : M ≤ M')
     (hM : M ≤ 549755813888000000) (h : Lines idx cnt n M a L) :
@@ -778,17 +782,21 @@ structure Raster (w h M : Nat) (a : Array Nat) (F : Nat → Nat → Int) : Prop 
 def halve (a : Array Nat) : Array Nat :=
   a.map fun c => ((c.toUInt64 + 4611686018427387904) / 2).toNat
 
+/-- Synthesis along one axis (lines of length `n` with origin `i0`) of a `w × h` raster; `none`
+when a sample leaves the checked range. `pass` handles lines of two or more samples. -/
+@[inline] def axisWith (pass : Nat → Nat → Nat → Array Nat → Array Nat) (i0 n w h : Nat)
+    (a : Array Nat) : Option (Array Nat) :=
+  if !bounded a then none
+  else if n ≤ 1 then some (if i0 % 2 = 0 then a else halve a)
+  else some (pass i0 w h a)
+
 /-- Horizontal synthesis; `none` when a sample leaves the checked range. -/
 @[noinline] def axisH (x0 w h : Nat) (a : Array Nat) : Option (Array Nat) :=
-  if !bounded a then none
-  else if w ≤ 1 then some (if x0 % 2 = 0 then a else halve a)
-  else some (filterH x0 w h a)
+  axisWith filterH x0 w w h a
 
 /-- Vertical synthesis; `none` when a sample leaves the checked range. -/
 @[noinline] def axisV (y0 w h : Nat) (a : Array Nat) : Option (Array Nat) :=
-  if !bounded a then none
-  else if h ≤ 1 then some (if y0 % 2 = 0 then a else halve a)
-  else some (filterV y0 w h a)
+  axisWith filterV y0 h w h a
 
 private theorem getD_eq (a : Array Nat) (i d : Nat) (h : i < a.size) : a.getD i d = a[i] :=
   (Array.getElem_eq_getD (h := h) d).symm
@@ -836,10 +844,33 @@ private theorem Raster.congr {w h M : Nat} {a : Array Nat} {F G : Nat → Nat �
     (H : Raster w h M a F) (e : ∀ y x, y < h → x < w → F y x = G y x) : Raster w h M a G :=
   ⟨H.size, fun y x hy hx => by rw [← e y x hy hx]; exact H.cell y x hy hx⟩
 
-private theorem axisH_spec {x0 w h : Nat} {a b : Array Nat} {F : Nat → Nat → Int}
-    (H : Raster w h 2305843009213693952 a F) (e : axisH x0 w h a = some b) :
-    Raster w h 2305843009213693952 b fun y => lineVal x0 w (F y) := by
-  unfold axisH at e
+/-- `line` on a line of at most one sample: an odd-origin sample is halved (F.3.6). -/
+def Singleton (line : Nat → Nat → (Nat → Int) → Nat → Int) : Prop :=
+  ∀ i0 n x k, n ≤ 1 → line i0 n x k = if i0 % 2 = 0 then x k else x k / 2
+
+/-- `pass` applies `line` to every row. -/
+def PassH (pass : Nat → Nat → Nat → Array Nat → Array Nat)
+    (line : Nat → Nat → (Nat → Int) → Nat → Int) : Prop :=
+  ∀ (x0 w h : Nat) (a : Array Nat) (L : Nat → Nat → Int), 2 ≤ w → a.size = h * w →
+    Lines (fun u k => u * w + k) h w 72057594037927936 a L →
+    (pass x0 w h a).size = h * w ∧
+      Lines (fun u k => u * w + k) h w 2305843009213693952 (pass x0 w h a) fun u => line x0 w (L u)
+
+/-- `pass` applies `line` to every column. -/
+def PassV (pass : Nat → Nat → Nat → Array Nat → Array Nat)
+    (line : Nat → Nat → (Nat → Int) → Nat → Int) : Prop :=
+  ∀ (y0 w h : Nat) (a : Array Nat) (L : Nat → Nat → Int), 2 ≤ h → a.size = h * w →
+    Lines (fun x k => k * w + x) w h 72057594037927936 a L →
+    (pass y0 w h a).size = h * w ∧
+      Lines (fun x k => k * w + x) w h 2305843009213693952 (pass y0 w h a) fun x => line y0 h (L x)
+
+/-- A successful horizontal axis holds `line` of every row. -/
+theorem axisWith_rows {pass : Nat → Nat → Nat → Array Nat → Array Nat}
+    {line : Nat → Nat → (Nat → Int) → Nat → Int} (one : Singleton line) (P : PassH pass line)
+    {x0 w h : Nat} {a b : Array Nat} {F : Nat → Nat → Int}
+    (H : Raster w h 2305843009213693952 a F) (e : axisWith pass x0 w w h a = some b) :
+    Raster w h 2305843009213693952 b fun y => line x0 w (F y) := by
+  unfold axisWith at e
   cases hb : bounded a
   · simp [hb] at e
   have B := bounded_spec H hb
@@ -847,21 +878,22 @@ private theorem axisH_spec {x0 w h : Nat} {a b : Array Nat} {F : Nat → Nat →
   by_cases hw : w ≤ 1
   · simp only [hw, ↓reduceIte, Option.some.injEq] at e
     subst e
-    unfold lineVal
-    by_cases p : x0 % 2 = 0 <;> simp only [hw, p, ↓reduceIte]
+    refine Raster.congr ?_ fun y x _ _ => (one x0 w (F y) x hw).symm
+    by_cases p : x0 % 2 = 0 <;> simp only [p, ↓reduceIte]
     · exact H
     · exact halve_spec B
   · simp only [hw, ↓reduceIte, Option.some.injEq] at e
     subst e
-    unfold lineVal
-    simp only [hw, ↓reduceIte]
-    have r := filterH_spec x0 w h a F (by omega) H.size fun u k hu hk => B.cell u k hu hk
+    have r := P x0 w h a F (by omega) H.size fun u k hu hk => B.cell u k hu hk
     exact ⟨r.1, r.2⟩
 
-private theorem axisV_spec {y0 w h : Nat} {a b : Array Nat} {F : Nat → Nat → Int}
-    (H : Raster w h 2305843009213693952 a F) (e : axisV y0 w h a = some b) :
-    Raster w h 2305843009213693952 b fun y x => lineVal y0 h (fun k => F k x) y := by
-  unfold axisV at e
+/-- A successful vertical axis holds `line` of every column. -/
+theorem axisWith_cols {pass : Nat → Nat → Nat → Array Nat → Array Nat}
+    {line : Nat → Nat → (Nat → Int) → Nat → Int} (one : Singleton line) (P : PassV pass line)
+    {y0 w h : Nat} {a b : Array Nat} {F : Nat → Nat → Int}
+    (H : Raster w h 2305843009213693952 a F) (e : axisWith pass y0 h w h a = some b) :
+    Raster w h 2305843009213693952 b fun y x => line y0 h (fun k => F k x) y := by
+  unfold axisWith at e
   cases hb : bounded a
   · simp [hb] at e
   have B := bounded_spec H hb
@@ -869,17 +901,33 @@ private theorem axisV_spec {y0 w h : Nat} {a b : Array Nat} {F : Nat → Nat →
   by_cases hh : h ≤ 1
   · simp only [hh, ↓reduceIte, Option.some.injEq] at e
     subst e
-    unfold lineVal
-    by_cases p : y0 % 2 = 0 <;> simp only [hh, p, ↓reduceIte]
+    refine Raster.congr ?_ fun y x _ _ => (one y0 h (fun k => F k x) y hh).symm
+    by_cases p : y0 % 2 = 0 <;> simp only [p, ↓reduceIte]
     · exact H
     · exact halve_spec B
   · simp only [hh, ↓reduceIte, Option.some.injEq] at e
     subst e
-    unfold lineVal
-    simp only [hh, ↓reduceIte]
-    have r := filterV_spec y0 w h a (fun x k => F k x) (by omega) H.size
-      fun u k hu hk => B.cell k u hk hu
+    have r := P y0 w h a (fun x k => F k x) (by omega) H.size fun u k hu hk => B.cell k u hk hu
     exact ⟨r.1, fun y x hy hx => r.2 x y hx hy⟩
+
+private theorem lineVal_one : Singleton lineVal := by
+  intro i0 n x k h
+  unfold lineVal
+  rw [ite_eq_left h]
+
+private theorem lineVal_passH : PassH filterH lineVal := by
+  intro x0 w h a L hw hs H
+  have e : (fun u => lineVal x0 w (L u)) = fun u => synthLine (x0 % 2) w (L u) := by
+    funext u k; unfold lineVal; rw [ite_eq_right (by omega)]
+  rw [e]
+  exact filterH_spec x0 w h a L hw hs H
+
+private theorem lineVal_passV : PassV filterV lineVal := by
+  intro y0 w h a L hh hs H
+  have e : (fun x => lineVal y0 h (L x)) = fun x => synthLine (y0 % 2) h (L x) := by
+    funext u k; unfold lineVal; rw [ite_eq_right (by omega)]
+  rw [e]
+  exact filterV_spec y0 w h a L hh hs H
 
 /-! ## Interleaving -/
 
@@ -1054,30 +1102,42 @@ private theorem weaveRows_rows (ll p : Array Nat) (stride lw lh w x0 y0 : Nat) :
 open Header (Rect)
 open DWT53 (halfRect)
 
-/-- `n` synthesis levels ending at rectangle `r`, on the Mallat plane `p` of cells. -/
-def synth (p : Array Nat) (stride : Nat) (r : Rect) : Nat → Option (Array Nat)
+/-- `n` synthesis levels ending at rectangle `r`, on the Mallat plane `p` of cells, with the given
+horizontal and vertical synthesis. -/
+def synthWith (axH axV : Nat → Nat → Nat → Array Nat → Option (Array Nat)) (p : Array Nat)
+    (stride : Nat) (r : Rect) : Nat → Option (Array Nat)
   | 0 => some (copyRows p stride r.width r.height 0 (Array.mkEmpty (r.width * r.height)))
   | n + 1 =>
     let low := halfRect r
-    match synth p stride low n with
+    match synthWith axH axV p stride low n with
     | none => none
     | some ll =>
-      match axisH r.x0 r.width r.height (weaveRows ll p stride low.width low.height r.width r.x0 r.y0
+      match axH r.x0 r.width r.height (weaveRows ll p stride low.width low.height r.width r.x0 r.y0
           r.height 0 (Array.mkEmpty (r.width * r.height))) with
       | none => none
-      | some a => axisV r.y0 r.width r.height a
+      | some a => axV r.y0 r.width r.height a
 
-/-- The samples `synth` stands for: row `y`, column `x` of the synthesized rectangle. -/
-def synthVal (p : Nat → Int) (stride : Nat) (r : Rect) : Nat → Nat → Nat → Int
+/-- `synthWith` for the 9/7 filter. -/
+def synth (p : Array Nat) (stride : Nat) (r : Rect) (n : Nat) : Option (Array Nat) :=
+  synthWith axisH axisV p stride r n
+
+/-- The samples `synthWith` stands for when each axis applies `line`: row `y`, column `x` of the
+synthesized rectangle. -/
+def synthValWith (line : Nat → Nat → (Nat → Int) → Nat → Int) (p : Nat → Int) (stride : Nat)
+    (r : Rect) : Nat → Nat → Nat → Int
   | 0 => fun y x => p (y * stride + x)
   | n + 1 =>
     let low := halfRect r
-    let ll := synthVal p stride low n
+    let ll := synthValWith line p stride low n
     let read := fun y x =>
       if (r.x0 + x) % 2 = 0 ∧ (r.y0 + y) % 2 = 0 then
         ll (srcIdx r.y0 low.height y) (srcIdx r.x0 low.width x)
       else p (srcIdx r.y0 low.height y * stride + srcIdx r.x0 low.width x)
-    fun y x => lineVal r.y0 r.height (fun k => lineVal r.x0 r.width (read k) x) y
+    fun y x => line r.y0 r.height (fun k => line r.x0 r.width (read k) x) y
+
+/-- The samples `synth` stands for. -/
+def synthVal (p : Nat → Int) (stride : Nat) (r : Rect) (n : Nat) : Nat → Nat → Int :=
+  synthValWith lineVal p stride r n
 
 /-- The low band covers every even absolute position. -/
 theorem low_lt {a0 a1 sn k : Nat} (hs : sn = (a1 + 1) / 2 - (a0 + 1) / 2) (hk : k < a1 - a0)
@@ -1087,27 +1147,34 @@ theorem low_lt {a0 a1 sn k : Nat} (hs : sn = (a1 + 1) / 2 - (a0 + 1) / 2) (hk : 
 private theorem empty_rows (w n : Nat) (g : Nat → Nat → Nat) : Rows w 0 (Array.mkEmpty n) g :=
   ⟨by rw [Nat.zero_mul]; rfl, fun v x hv => by omega⟩
 
-/-- A successful `synth` holds `synthVal`, when the cells of `q` hold `p`. -/
-theorem synth_spec (q : Array Nat) (p : Nat → Int) (stride : Nat)
+/-- A successful `synthWith` holds `synthValWith`, when the cells of `q` hold `p` and each axis
+applies `line`. -/
+theorem synthWith_spec {axH axV : Nat → Nat → Nat → Array Nat → Option (Array Nat)}
+    {line : Nat → Nat → (Nat → Int) → Nat → Int}
+    (hH : ∀ {x0 w h a b F}, Raster w h 2305843009213693952 a F → axH x0 w h a = some b →
+      Raster w h 2305843009213693952 b fun y => line x0 w (F y))
+    (hV : ∀ {y0 w h a b F}, Raster w h 2305843009213693952 a F → axV y0 w h a = some b →
+      Raster w h 2305843009213693952 b fun y x => line y0 h (fun k => F k x) y)
+    (q : Array Nat) (p : Nat → Int) (stride : Nat)
     (hq : ∀ i, Holds (q.getD i zeroCell) (p i) ∧ Mag 72057594037927936 (p i)) :
-    ∀ (n : Nat) (r : Rect) (a : Array Nat), synth q stride r n = some a →
-      Raster r.width r.height 2305843009213693952 a (synthVal p stride r n) := by
+    ∀ (n : Nat) (r : Rect) (a : Array Nat), synthWith axH axV q stride r n = some a →
+      Raster r.width r.height 2305843009213693952 a (synthValWith line p stride r n) := by
   have wk : ∀ i, Mag 2305843009213693952 (p i) := fun i => by
     have := (hq i).2; unfold Mag at *; omega
   intro n
   induction n with
   | zero =>
     intro r a h
-    simp only [synth, Option.some.injEq] at h
+    simp only [synthWith, Option.some.injEq] at h
     subst h
     have R := copyRows_rows q stride r.width r.height 0 _ (empty_rows r.width (r.width * r.height) _)
     rw [Nat.zero_add] at R
     exact ⟨R.size, fun y x hy hx => by rw [R.cell y x hy hx]; exact ⟨(hq _).1, wk _⟩⟩
   | succ n ih =>
     intro r a h
-    unfold synth at h
+    unfold synthWith at h
     dsimp only at h
-    cases e1 : synth q stride (halfRect r) n with
+    cases e1 : synthWith axH axV q stride (halfRect r) n with
     | none => rw [e1] at h; exact absurd h (by simp)
     | some ll =>
       rw [e1] at h
@@ -1118,13 +1185,13 @@ theorem synth_spec (q : Array Nat) (p : Nat → Int) (stride : Nat)
       rw [Nat.zero_add] at R
       generalize weaveRows ll q stride (halfRect r).width (halfRect r).height r.width r.x0 r.y0
         r.height 0 (Array.mkEmpty (r.width * r.height)) = b at h R
-      cases e2 : axisH r.x0 r.width r.height b with
+      cases e2 : axH r.x0 r.width r.height b with
       | none => rw [e2] at h; exact absurd h (by simp)
       | some c =>
         rw [e2] at h
         have I : Raster r.width r.height 2305843009213693952 b fun y x =>
             if (r.x0 + x) % 2 = 0 ∧ (r.y0 + y) % 2 = 0 then
-              synthVal p stride (halfRect r) n (srcIdx r.y0 (halfRect r).height y)
+              synthValWith line p stride (halfRect r) n (srcIdx r.y0 (halfRect r).height y)
                 (srcIdx r.x0 (halfRect r).width x)
             else p (srcIdx r.y0 (halfRect r).height y * stride + srcIdx r.x0 (halfRect r).width x) := by
           refine ⟨R.size, fun y x hy hx => ?_⟩
@@ -1140,7 +1207,16 @@ theorem synth_spec (q : Array Nat) (p : Nat → Int) (stride : Nat)
             rwa [getD_eq _ _ _ i, ← getD_eq _ _ 0 i]
           · simp only [c, ↓reduceIte]
             exact ⟨(hq _).1, wk _⟩
-        exact axisV_spec (axisH_spec I e2) h
+        exact hV (hH I e2) h
+
+/-- A successful `synth` holds `synthVal`, when the cells of `q` hold `p`. -/
+theorem synth_spec (q : Array Nat) (p : Nat → Int) (stride : Nat)
+    (hq : ∀ i, Holds (q.getD i zeroCell) (p i) ∧ Mag 72057594037927936 (p i)) :
+    ∀ (n : Nat) (r : Rect) (a : Array Nat), synth q stride r n = some a →
+      Raster r.width r.height 2305843009213693952 a (synthVal p stride r n) :=
+  synthWith_spec (axH := axisH) (axV := axisV) (line := lineVal)
+    (fun H e => axisWith_rows lineVal_one lineVal_passH H e)
+    (fun H e => axisWith_cols lineVal_one lineVal_passV H e) q p stride hq
 
 /-! ## Entry and exit -/
 
