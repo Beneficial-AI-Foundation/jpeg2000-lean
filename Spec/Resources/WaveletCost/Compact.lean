@@ -14,12 +14,11 @@ level straight from the plane into an unboxed line, which is allocated per line 
 before the next; they are metered separately (`compactRun97`).
 
 The 5/3 meter follows `DWT53.idwt53Fast`, the reference form. Compiled code runs the equal
-function `DWT53.idwt53Word` (`idwt53Fast_eq_word`), whose own visits are not metered here;
-its line buffer has `scratchCells` entries of 8 bytes, twice the packed bytes. Likewise the
-9/7 line meter follows `DWT97.idwt97Fast`, while compiled code runs the equal function
-`DWT97.idwt97Word` (`idwt97Fast_eq_word`): its visits are not metered here, and it holds one
-line buffer of `max width (batch · height)` 8-byte entries instead of a fresh line per row or
-column.
+function `DWT53.idwt53Word` (`idwt53Fast_eq_word`). Likewise the 9/7 line meter follows
+`DWT97.idwt97Fast`, while compiled code runs the equal function `DWT97.idwt97Word`
+(`idwt97Fast_eq_word`). `Spec.Resources.Compiled.Wavelet` meters both compiled functions and
+relates their visits and their line buffer (`scratchCells` entries of 8 bytes, twice the packed
+bytes) to the bounds here.
 -/
 
 namespace JPEG2000.Spec.Resources.WaveletCost
@@ -147,7 +146,9 @@ private def line53 {N : Nat} (off n par : Nat) (hN : off+n ≤ N) (b : Buf N) (o
     exact pay (1+a.visits) (pass53 _ _ _ _ _ _ _ _) (by have := a.bounded; omega)
   · exact finish 10 (by omega)
 
-private def kernelL (n par : Nat) (v : Vector Int32 n) (ok : Bool) :
+/-- The five passes of the reference 9/7 kernel on a loaded line of `n` entries. The compiled
+9/7 also runs them, on lines of fewer than four positions. -/
+def kernelL (n par : Nat) (v : Vector Int32 n) (ok : Bool) :
     Run (DWT97.kernel97 n par v ok) (6 + 23*n) := by
   unfold DWT97.kernel97
   split

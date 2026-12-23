@@ -222,7 +222,8 @@ or 9/7 attempt visits at most `4 + 32*A + D*(5*D + 4500*A + 5)` operations.
 Repeated halving of the four rectangle coordinates is included at every level.
 The row and batched-column scratch buffer contains at most `8*A` packed cells.
 `WaveletCost.compact_allocation` separately bounds copies when the backing is
-shared across updates.
+shared across updates. These bounds follow the reference transforms; the word
+loops that run instead are covered under "Compiled loops".
 
 For either checked wide transform, `wide53_work` and `wide97_work` bound visits
 by `5 + 2*A + D*(10 + 100*A)`, array headers by `1 + D*(3 + 12*A)`, outer
@@ -473,6 +474,7 @@ return the same result, and is bounded below. All names are in
 | Compact ICT | `compactICT_fast_work` | at most one tile area `A` of pixels when the areas agree, else the three areas | three output planes, `4A` bytes each, also on an overflow refusal |
 | Component placement | `place_work` | `h(1 + 2w)` | none for a packed source with fixed-width G.1 parameters, else one plane of `4wh` bytes |
 | 8- and 16-bit packing | `pack_work`, `columns_count` | `2nK + ⌈n/1024⌉(K+1) + n` for `n` pixels of `K` bytes | none besides the returned buffer |
+| Inverse 5/3 and 9/7 word loops | `Wavelet.word_work`, `word_visits`, `word_bytes` | `4 + 8A + D(5D + cA + 13)`, `c = 48` for 5/3 and `176` for 9/7; never more than 3 visits above the reference ceiling | one line buffer of `max w (8h)` entries, 8 bytes each, plus 3 entries for a short 9/7 line: at most `64·max w h + 24` bytes |
 | Dequantisation | `dequant_work` | exactly `h(w+1)` on success | none |
 | Zero fill | `zero_fill_work` | `⌊n/4096⌋ + 1` slice copies moving `n` bytes | one shared 4,096-byte constant |
 
@@ -496,9 +498,33 @@ These bounds have the following limits.
 - The public totals below still add the reference meters. The theorems here
   relate each compiled loop to its stage; they are not composed into a new total.
 
-Compiled code without a cost theorem in this section: the inverse wavelet word
-kernels (`idwt53Word`, `idwt97Word`), the parallel tile and component schedules
-(`withTilesPar`, `tilePar`), and the Tier-2 body reader (`readBodyFast`). The
+The wavelet row covers the shared loops of `JPEG2000/DWTLines.lean` for any
+metered line kernel (`Wavelet.transform_work`) and its two instances.
+
+- `A` is the component area and `D` the number of levels. `levels_work` proves
+  that every level loads and stores each of its cells exactly once per direction.
+  The kernels take at most `5n + 2` (`line53_work`) and `9n + 62` (`line97_work`)
+  steps on `n` positions; 62 pays for the reference kernel on 9/7 lines of fewer
+  than four positions.
+- The unit is that of `compact_work`: a loop test, a line entry or a plane byte,
+  plus a step for each computed value and each overflow check. Address arithmetic
+  and register moves are not counted.
+- `compact_work` allows `4 + 32A + D(5D + 4500A + 5)` visits. The comparison is
+  with that ceiling. The reference meter's count on the same plane has no proved
+  lower bound, so the constants are no speed ratio. On very small 9/7 planes the
+  compiled count is the larger one (1 × 1 with 5 levels: 183 against 116).
+- Planes of `2^30` cells or more, or with `max w (8h) ≥ 2^30`, run the reference
+  transform. They are charged its metered visits and three tests. Their storage
+  is not metered but taken as `scratchCells` entries of 8 bytes, which is read off
+  the definitions: the 5/3 packed scratch needs half of that, a 9/7 line no more.
+- The line buffer has twice the bytes of the packed scratch that `compact_work`
+  counts. The total `ReconstructionCost` still uses the packed figure.
+- In-place updates of the plane and the line buffer are assumed, as for the other
+  loops; `compact_allocation` prices copies for the reference loops only.
+
+Compiled code without a cost theorem in this section: the parallel tile and
+component schedules (`withTilesPar`, `tilePar`), and the Tier-2 body reader
+(`readBodyFast`). The
 scalar replacements `satFast` and `rctSampleFast` contain no loop.
 
 ### Maintenance

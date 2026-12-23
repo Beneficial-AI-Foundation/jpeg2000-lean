@@ -2119,6 +2119,24 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.Spec.Resources.Compiled.rowCells_work
 #print axioms JPEG2000.Spec.Resources.Compiled.dequant_work
 #print axioms JPEG2000.Spec.Resources.Compiled.zero_fill_work
+#print axioms JPEG2000.Spec.Resources.Compiled.Wavelet.copy_work
+#print axioms JPEG2000.Spec.Resources.Compiled.Wavelet.loadRow_work
+#print axioms JPEG2000.Spec.Resources.Compiled.Wavelet.copyCols_work
+#print axioms JPEG2000.Spec.Resources.Compiled.Wavelet.loadCols_work
+#print axioms JPEG2000.Spec.Resources.Compiled.Wavelet.rows_work
+#print axioms JPEG2000.Spec.Resources.Compiled.Wavelet.colLines_work
+#print axioms JPEG2000.Spec.Resources.Compiled.Wavelet.cols_work
+#print axioms JPEG2000.Spec.Resources.Compiled.Wavelet.level_work
+#print axioms JPEG2000.Spec.Resources.Compiled.Wavelet.half_work
+#print axioms JPEG2000.Spec.Resources.Compiled.Wavelet.levelCells_le
+#print axioms JPEG2000.Spec.Resources.Compiled.Wavelet.levels_work
+#print axioms JPEG2000.Spec.Resources.Compiled.Wavelet.line53_work
+#print axioms JPEG2000.Spec.Resources.Compiled.Wavelet.line97_work
+#print axioms JPEG2000.Spec.Resources.Compiled.Wavelet.transform_work
+#print axioms JPEG2000.Spec.Resources.Compiled.Wavelet.wordBudget_le
+#print axioms JPEG2000.Spec.Resources.Compiled.Wavelet.word_work
+#print axioms JPEG2000.Spec.Resources.Compiled.Wavelet.word_visits
+#print axioms JPEG2000.Spec.Resources.Compiled.Wavelet.word_bytes
 
 -- Phase 8, task 8.3a: bounded parallel Tier-1 (JPEG2000/Parallel.lean, Spec/Parallel.lean)
 #print axioms JPEG2000.Parallel.window_resources
