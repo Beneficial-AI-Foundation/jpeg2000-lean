@@ -96,7 +96,7 @@ structure Added (c : Ctx) (n : Nat) (st st' : TilePart.State) : Prop where
     st'.parts = st.parts.modify i (·.push part) ∧ st'.pocEntries = acc.pocEntries ∧
     (st.parts[i]?.getD #[]).size + 1 ≤ c.limits.maxTilePartsPerTile ∧ tp.data.size = n ∧
     headerLoop c.limits c.csiz first c.ppm tp.remaining
-      { markers := #[seen], pocEntries := st.pocEntries } tp = .ok (acc, rest) ∧
+      { markers := #[seen], pocEntries := st.pocEntries, before := st.markers } tp = .ok (acc, rest) ∧
     part.segments = acc.segments ∧ part.markers = acc.markers ∧
     part.data = { offset := rest.pos, length := rest.remaining }
 
@@ -176,7 +176,9 @@ private theorem salvage_added {c : Ctx} {st st' : TilePart.State} {r : Reader} {
   obtain ⟨_, _, ok⟩ := bind_ok ok
   dsimp only at ok
   split at ok
-  · split at ok
+  · obtain ⟨_, _, ok⟩ := bind_ok ok
+    obtain ⟨_, _, ok⟩ := bind_ok ok
+    split at ok
     · cases ok
       exact ⟨.inr ⟨rfl, rfl⟩, fun _ h => (by cases h)⟩
     · obtain ⟨r3, h3, ok⟩ := bind_ok ok

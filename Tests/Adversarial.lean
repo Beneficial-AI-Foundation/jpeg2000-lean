@@ -991,7 +991,8 @@ def pointerCases : List Case :=
 
 /-- 40000 pointer segments of 6 bytes (240 KB) whose indices repeat 255, 254, …, 0. The error names the
 smallest one. An insertion sort of all segments before the search for a repeated index takes about 2 s
-of CPU time, and counting the indices a few milliseconds (task 9.20). -/
+of CPU time, and counting the indices a few milliseconds (task 9.20). `Limits.strict` admits 4096
+markers and does not get that far (task 9.23). -/
 def repeatedPointerCases : List Case :=
   let g := plain 16 16 1 2 (zeros 3)
   let run (c : UInt16) : ByteArray :=
@@ -1006,7 +1007,8 @@ def repeatedPointerCases : List Case :=
       marker Code.SOD ++ zeros 3 ++ marker Code.EOC
   let case (name what : String) (d : ByteArray) : Case :=
     { name := s!"{name}: 40000 segments, repeated indices", data := d,
-      strict := .malformed .marker s!"duplicate {what} = 0", ms := some 1000 }
+      strict := .limitAt .marker .markerSegments 4097,
+      dflt := .malformed .marker s!"duplicate {what} = 0", ms := some 1000 }
   [ case "TLM" "Ztlm" (inMain Code.TLM), case "PPM" "Zppm" (inMain Code.PPM),
     case "PPT" "Zppt" (inTile Code.PPT), case "PLT" "Zplt" (inTile Code.PLT) ]
 

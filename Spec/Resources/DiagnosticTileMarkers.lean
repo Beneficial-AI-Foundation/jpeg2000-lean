@@ -1,3 +1,4 @@
+import Spec.Resources.MarkerCount
 import Spec.Resources.DiagnosticMarker
 import Spec.Resources.HeaderPayload
 
@@ -161,7 +162,8 @@ def headerBudget (L : Limits) (fuel : Nat) := fuel*(segmentBudget L+4)+1
 A failed marker-word read contributes its own message before the replacement. -/
 def headerTrace {cap : Nat} (wire : 65535 ≤ cap) (L : Limits) (total : 2*L.maxPocEntries ≤ cap)
     (c : Nat) (hc : c ≤ cap) (first ppm : Bool) (fuel : Nat) (a : TPAcc)
-    (ha : a.pocEntries ≤ L.maxPocEntries) (r : Reader) (hr : r.data.size ≤ cap) :
+    (ha : a.pocEntries ≤ L.maxPocEntries) (r : Reader) (hr : r.data.size ≤ cap)
+    (seen : a.before + a.markers.size ≤ r.pos) :
     Trace cap (TilePart.headerLoop L c first ppm fuel a r) (headerBudget L fuel) := by
   unfold headerBudget
   induction fuel generalizing a r with
@@ -173,13 +175,18 @@ def headerTrace {cap : Nat} (wire : 65535 ≤ cap) (L : Limits) (total : 2*L.max
     · exact widen (includeTrace read (noSod r hr)) (by omega)
     · rename_i m t h
       have ht : t.data.size ≤ cap := (Reader.u16be_pos h).2.2.1 ▸ hr
+      have at_ := (Reader.u16be_pos h).1
+      have inside := t.pos_le_size
+      split
+      · exact DiagnosticMarker.limitTrace L r _ (pos hr) (by omega)
       split
       · exact doneTrace _
       split
       · exact widen (bad r hr (closeExpr (catExpr (litExpr _ "expected a marker, found ")
           (markerHex wire m)) (by decide) (by decide))) (by omega)
       split
-      · exact widen (ih {a with markers := a.markers.push ⟨m,r.pos,2⟩} ha t ht) (by omega)
+      · exact widen (ih {a with markers := a.markers.push ⟨m,r.pos,2⟩} ha t ht
+          (by simp only [Array.size_push]; omega)) (by omega)
       split
       · exact widen (bad r hr (closeExpr
           (catExpr (catExpr (litExpr _ "marker ") (markerHex wire m))
@@ -197,7 +204,9 @@ def headerTrace {cap : Nat} (wire : 65535 ≤ cap) (L : Limits) (total : 2*L.max
         split
         · exact widen (includeTrace frame (propagated payload (by assumption))) (by omega)
         · rename_i z hz
-          exact widen (includeTrace frame (includeTrace payload (ih z (addCount (a := indexed) ha hz) next hn)))
+          exact widen (includeTrace frame (includeTrace payload (ih z (addCount (a := indexed) ha hz) next hn
+            (by rw [(MarkerCount.tile_kept hz).1, (MarkerCount.tile_kept hz).2]
+                simp only [Array.size_push]; omega))))
             (by omega)
 
 private theorem varintsBounds {f cur : Nat} {pending : Bool} {a z : Array Nat} {r : Reader}
@@ -287,6 +296,7 @@ theorem header_continuation {L : Limits} {c f : Nat} {a z : TPAcc} {first ppm : 
       split at ok <;> try contradiction
       rename_i m t1 h1
       have d1 := (Reader.u16be_pos h1).2.2.1
+      split at ok <;> try contradiction
       split at ok
       · cases ok; exact ⟨hc,ha⟩
       split at ok <;> try contradiction
@@ -320,7 +330,7 @@ structure HeaderCall where
 
 /-- The production accumulator carries the incoming global count and the SOT index entry. -/
 def HeaderCall.initial (v : HeaderCall) (st : State) (r : Reader) : TPAcc :=
-  { markers := #[⟨Code.SOT,r.pos,v.len+2⟩], pocEntries := st.pocEntries }
+  { markers := #[⟨Code.SOT,r.pos,v.len+2⟩], pocEntries := st.pocEntries, before := st.markers }
 
 /-- Run the header stage with the exact fuel, flags and accumulator of its caller. -/
 def HeaderCall.run (v : HeaderCall) (c : Ctx) (st : State) (r : Reader) :=
@@ -332,7 +342,7 @@ inductive ReadHeader (c : Ctx) (st : State) (r : Reader) : Except Error (State �
   /-- An earlier bind rejected before construction of the header subreader. -/
   | earlier (e : Error) : ReadHeader c st r (.error e)
   /-- The header receives the original buffer. Its failure is the caller's failure. -/
-  | reached (v : HeaderCall) (source : v.tile.data = r.data) {out : Except Error (State × Reader)}
+  | reached (v : HeaderCall) (source : v.tile.data = r.data) (later : r.pos < v.tile.pos) {out : Except Error (State × Reader)}
       (resume : match v.run c st r with
         | .error e => out = .error e
         | .ok (z,_) => ∃ st', out = .ok (st',v.next) ∧ st'.pocEntries = z.pocEntries) :
@@ -363,6 +373,8 @@ def readHeader (c : Ctx) (st : State) (r : Reader) : ReadHeader c st r (readTile
     let v : HeaderCall := ⟨sot,len,tp,next⟩
     apply ReadHeader.reached v ((Reader.take_spec ht).2.2.1.trans
       ((HeaderWork.readSegment_extent hs).2.1.trans (Reader.u16be_pos h1).2.2.1))
+      (by have := (Reader.take_spec ht).1; have := (HeaderWork.readSegment_extent hs).2.2.2.2.2.1
+          have := (Reader.u16be_pos h1).1; dsimp only [v]; omega)
     change match v.run c st r with
       | .error e => (v.run c st r >>= _) = .error e
       | .ok (z,_) => ∃ (st' : State), (v.run c st r >>= _) = .ok (st',v.next) ∧ st'.pocEntries = z.pocEntries
@@ -376,7 +388,7 @@ theorem read_count {c : Ctx} {st z : State} {r t : Reader} (hc : st.pocEntries �
   have observed := readHeader c st r
   rw [ok] at observed
   cases observed with
-  | reached v _ resume =>
+  | reached v _ _ resume =>
     split at resume
     · cases resume
     · rename_i a rd h
@@ -452,7 +464,7 @@ theorem prefix_fields {L : Limits} {d : ByteArray} {red : Nat} {c : Ctx} {st : S
 /-- The call selected by the production binds, absent on rejection before the header. -/
 def ReadHeader.call? {c st r out} : ReadHeader c st r out → Option HeaderCall
   | .earlier _ => none
-  | .reached v _ _ => some v
+  | .reached v _ _ _ => some v
 
 private theorem reachedCall {c st r out} {v : HeaderCall} (obs : ReadHeader c st r out)
     (hit : obs.call? = some v) :
@@ -461,7 +473,26 @@ private theorem reachedCall {c st r out} {v : HeaderCall} (obs : ReadHeader c st
       | .ok (z,_) => ∃ st', out = .ok (st',v.next) ∧ st'.pocEntries = z.pocEntries := by
   cases obs with
   | earlier => cases hit
-  | reached v' source resume => cases hit; exact ⟨source,resume⟩
+  | reached v' source _ resume => cases hit; exact ⟨source,resume⟩
+
+private theorem reachedLater {c st r out} {v : HeaderCall} (obs : ReadHeader c st r out)
+    (hit : obs.call? = some v) : r.pos < v.tile.pos := by
+  cases obs with
+  | earlier => cases hit
+  | reached v' _ later _ => cases hit; exact later
+
+/-- Every marker counted before a public tile-part reader lies before its position. -/
+theorem prefix_markers {L : Limits} {d : ByteArray} {red : Nat} {c : Ctx} {st : State} {r : Reader}
+    (h : PublicPrefix L d red c st r) : st.markers ≤ r.pos := by
+  induction h with
+  | start ok =>
+    unfold tileStart at ok
+    obtain ⟨_,_,ok⟩ := bind_ok ok
+    obtain ⟨⟨_,_⟩,main,ok⟩ := bind_ok ok
+    iterate 4 obtain ⟨_,_,ok⟩ := bind_ok ok
+    cases ok
+    exact MarkerCount.main_position main
+  | next _ _ ok ih => exact MarkerCount.read_position ih ok
 
 /-- Tile-header diagnostics at a reached public reader, bounded only by the
 byte input and limits. The allowance includes construction of discarded errors. -/
@@ -474,7 +505,9 @@ def publicTrace {L : Limits} {d : ByteArray} {red : Nat} {c : Ctx} {st : State} 
   apply widen (headerTrace (cap := DiagnosticMarker.scalarCap L d.size) (by unfold DiagnosticMarker.scalarCap; omega)
     c.limits (by rw [lim]; unfold DiagnosticMarker.scalarCap; omega) c.csiz
     (by unfold DiagnosticMarker.scalarCap; omega) _ _ _ (v.initial st r) (by exact lim ▸ count)
-    v.tile (data ▸ cap))
+    v.tile (data ▸ cap) (by
+      have := prefix_markers prev; have := reachedLater _ hit
+      simp only [HeaderCall.initial, List.size_toArray, List.length_cons, List.length_nil]; omega))
   have fuel := remaining v.tile
   rw [data] at fuel
   unfold headerBudget

@@ -235,6 +235,8 @@ private theorem segmentLoop_wf {L : Limits} {csiz : Nat} :
     split at h
     · cases h
     split at h
+    · cases h
+    split at h
     · exact segmentLoop_wf fuel _ _ out r' (by exact ha) h
     split at h
     · cases h
@@ -380,6 +382,8 @@ private theorem headerLoop_wf {L : Limits} {csiz : Nat} {first ppm : Bool} :
   | 0, acc, r, out, r', _, h => by simp only [headerLoop] at h; cases h
   | fuel + 1, acc, r, out, r', ha, h => by
     simp only [headerLoop] at h
+    split at h
+    · cases h
     split at h
     · cases h
     split at h
