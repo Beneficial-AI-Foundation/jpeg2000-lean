@@ -193,7 +193,7 @@ private theorem synthesize_val (p : Array Int) (stride : Nat) (n : Nat) :
   | zero => intro r y x hy hx; exact raster_getD _ _ _ y x hy hx
   | succ n ih =>
     intro r y x hy hx
-    unfold synthesize WideLift.synthVal
+    unfold synthesize WideLift.synthVal WideLift.synthValWith
     dsimp only
     rw [raster_getD _ _ _ y x hy hx, atLine_lines _ _ _ _ _ _ hx hy]
     refine lineVal_congr (fun k hk => ?_) y hy

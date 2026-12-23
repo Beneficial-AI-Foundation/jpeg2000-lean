@@ -1,15 +1,19 @@
 import JPEG2000.WideDWT97
 import JPEG2000.WideICT
 import JPEG2000.WideOutput
+import JPEG2000.ReversibleDispatch
 
 /-!
-# Fixed-width kernels of the wide irreversible path (task 9.17)
+# Fixed-width kernels of the wide path (tasks 9.17 and 9.19)
 
 Plan.md §8; T.800 F.3, G.1, G.3. `synthesize_eq_fast`, `colour_eq_fast` and `prepare_eq_fast`
 prove the compiled kernels equal to their references. This suite runs the compiled code against
 references that are not replaced: `WideDWT97.lines`, the ICT rows, and the G.1 formula. The
 magnitudes straddle the limits of the fixed-width code. It also checks that ordinary wide
 inputs do take the fast path, which the equalities do not say.
+
+For the reversible path (T.800 F.3, G.2), `wideSource_eq_fast` and `views_eq_fast` are the equalities;
+the references are `WideReversible.idwt53` and `Spec.MCT.rctInv`, which are not replaced.
 -/
 
 namespace JPEG2000.Tests.WideLift
@@ -124,10 +128,76 @@ def output : IO Nat := do
           f := f + (← expect s!"G.1, depth {d}, signed {signed}, {F} fractional bits" ok)
   return f
 
+/-- Largest samples for the 5/3 path: 31-bit to 38-bit coefficients, and both sides of the range of
+the 64-bit cells. -/
+def magnitudes53 : List (Nat × Option Bool) :=
+  [(200, some true), (2 ^ 31, some true), (2 ^ 37, some true), (2 ^ 44, some true), (2 ^ 56, none),
+   (2 ^ 56 + 1, some false), (2 ^ 64 + 3, some false), (2 ^ 300, some false)]
+
+/-- Inverse 5/3 on rectangles of every parity, including empty and one-sample axes. -/
+def dwt53 : IO Nat := do
+  let mut f := 0
+  let mut seed : UInt64 := 919
+  for (w, h) in [(1, 1), (1, 7), (6, 1), (2, 2), (3, 2), (2, 5), (9, 8), (16, 13), (0, 4), (5, 0)] do
+    for (x0, y0) in [(0, 0), (1, 0), (0, 1), (3, 5)] do
+      let r : Header.Rect := { x0, y0, x1 := x0 + w, y1 := y0 + h }
+      for nl in [0, 1, 2, 5] do
+        for (m, fast) in magnitudes53 do
+          seed := next seed
+          let a := (samples seed (w * h) m 2).mapIdx fun i v => if i = 0 then -(m : Int) else v
+          let name := s!"5/3, {w}x{h} at ({x0},{y0}), {nl} levels, magnitude {m}"
+          match ReversibleDispatch.wideSource {} (plane r a) nl, WideReversible.idwt53 {} r nl a with
+          | .ok s, .ok q =>
+            f := f + (← expect name (s.width == w && s.height == h &&
+              (List.range (w * h)).all fun i => s.get? i == q[i]?))
+          | _, _ => f := f + (← expect s!"{name}: error" false)
+          if w * h > 0 && nl > 0 then
+            let taken := (JPEG2000.WideLift53.synth53 a w r nl).isSome
+            f := f + (← expect s!"{name}: fast path {taken}" (fast.all fun b => b == taken))
+  -- Errors come from the same checks in the same order.
+  let r : Header.Rect := { x0 := 0, y0 := 0, x1 := 3, y1 := 2 }
+  let same (L : Limits) (r : Header.Rect) (nl : Nat) : Bool :=
+    let a := (plane r #[1, 2, 3, 4, 5, 6]).samples.toArray
+    match ReversibleDispatch.wideSource L (plane r a) nl, WideReversible.idwt53 L r nl a with
+    | .error d, .error e => toString d == toString e
+    | _, _ => false
+  f := f + (← expect "5/3: too many levels" (same { ({} : Limits) with maxDecompLevels := 1 } r 2))
+  f := f + (← expect "5/3: too many samples" (same { ({} : Limits) with maxWorkSamples := 5 } r 1))
+  f := f + (← expect "5/3: inverted rectangle" (same {} { x0 := 4, y0 := 0, x1 := 3, y1 := 2 } 1))
+  return f
+
+/-- Inverse RCT: exact and compact sources, on both sides of the 64-bit limit. -/
+def rct : IO Nat := do
+  let mut f := 0
+  let n := 37 * 11
+  let limit : Nat := 2 ^ 59
+  for m in [200, 2 ^ 31, 2 ^ 38, limit, limit + 1, 2 ^ 64, 2 ^ 300] do
+    let src (seed : UInt64) : Array Int := (samples seed n m 2).push m
+    let (a, b, c) := (src 1, src 2, (src 3).map (- ·))
+    let s (v : Array Int) : NativeOutput.Source := .exact (n + 1) 1 fun i => v.getD i.val 0
+    let (red, green, blue) := ReversibleDispatch.views (s a) (s b) (s c)
+    f := f + (← expect s!"RCT at magnitude {m}" ((List.range (n + 1)).all fun i =>
+      (red.get? i, green.get? i, blue.get? i) ==
+        let v := Spec.MCT.rctInv (a.getD i 0, b.getD i 0, c.getD i 0)
+        (some v.1, some v.2.1, some v.2.2)))
+    let taken := (ReversibleDispatch.colourCells (-(limit : Int)) limit (s a) (s b) (s c) (n + 1) 0
+      #[] #[] #[]).isSome
+    f := f + (← expect s!"RCT at magnitude {m}: fast path {taken}" (taken == decide (m ≤ limit)))
+  -- Compact planes whose colours overflow 32 bits.
+  let fill (v : Int32) : NativeOutput.Source :=
+    .plane ((List.range 6).foldl (fun p i => if h : i < p.width * p.height then p.set i v h else p)
+      (Bytes.Plane.zero 3 2))
+  let (red, green, blue) := ReversibleDispatch.views (fill 2147483647) (fill (-2147483648)) (fill 2147483647)
+  let v := Spec.MCT.rctInv (2147483647, -2147483648, 2147483647)
+  f := f + (← expect "RCT on compact planes" ((List.range 7).all fun i =>
+    let e (x : Int) := if i < 6 then some x else none
+    red.get? i == e v.1 && green.get? i == e v.2.1 && blue.get? i == e v.2.2))
+  return f
+
 /-- Runs the suite; returns the number of failures. -/
 def run : IO Nat := do
-  let f := (← dwt) + (← ict) + (← output)
-  IO.println "  wide lifting: 9/7, ICT and G.1 kernels against their references"
+  let f := (← dwt) + (← ict) + (← output) + (← dwt53) + (← rct)
+  IO.println "  wide lifting: 9/7, 5/3, ICT, RCT and G.1 kernels against their references"
   return f
 
 end JPEG2000.Tests.WideLift

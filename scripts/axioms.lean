@@ -2500,6 +2500,15 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.WideLift.encode_holds
 #print axioms JPEG2000.WideLift.decode_eq
 #print axioms JPEG2000.WideLift.pack_spec
+#print axioms JPEG2000.WideLift.sweep_lines
+#print axioms JPEG2000.WideLift.axisWith_rows
+#print axioms JPEG2000.WideLift.axisWith_cols
+#print axioms JPEG2000.WideLift.synthWith_spec
+#print axioms JPEG2000.WideLift53.synthesize_val
+#print axioms JPEG2000.WideLift53.synthesize_size
+#print axioms JPEG2000.WideLift53.synth53_spec
+#print axioms JPEG2000.ReversibleDispatch.wideSource_eq_fast
+#print axioms JPEG2000.ReversibleDispatch.views_eq_fast
 #print axioms JPEG2000.WideDWT97.synthesize_eq_fast
 #print axioms JPEG2000.WideICT.colour_eq_fast
 #print axioms JPEG2000.WideOutput.prepare_eq_fast

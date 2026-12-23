@@ -23,7 +23,7 @@ milestone M9: every CVE-class stream is rejected or bounded.
 
 These inputs were accepted or rejected correctly, but too slowly. A1 (task 9.8), A2 (task 9.9),
 A3 (task 9.10), A4 (task 9.13), A5 (task 9.15) and A6 (task 9.16) are fixed, see the table and the
-next sections. A7 (task 9.17) is fixed except for very large region-of-interest shifts. Times are single runs on a shared 8-core arm64 machine; CPU times subtract process start-up.
+next sections. A7 (tasks 9.17 and 9.19) is fixed except for very large region-of-interest shifts. Times are single runs on a shared 8-core arm64 machine; CPU times subtract process start-up.
 
 | Id | Input | Measured | Cause |
 |---|---|---|---|
@@ -61,9 +61,36 @@ CPU seconds of `bench --native-pass` with one thread (shared machine, single run
 | 4096 × 2048, one coded block, seven guard bits (in the suite) | 131 | 14.9 | 0.8 |
 | 2048 × 2048 × 3 with ICT, the same | 154 | 27.5 | 1.9 |
 | 2048 × 2048 × 3, `RGN` shift 255, value near 2²⁵⁰ (**open**) | 175 | 47.0 | 34.0 |
-| 2048 × 2048 × 3, reversible 5/3 on its wide path (**open**) | 138 | 9.4 | 8.8 |
+| 2048 × 2048 × 3, reversible 5/3 on its wide path (fixed by task 9.19, below) | 138 | 9.4 | 8.8 |
 
-The wide 5/3 path costs about 0.7 µs per sample; task 9.17 did not change its lifting.
+### A7, reversible path, after task 9.19
+
+A 138-byte file with 37 bit-planes (seven guard bits, exponent 31) sends 2048 × 2048 × 3 samples through
+the wide 5/3 path. Two stages took nearly all of the time: the lifting (57 %) and the write to the
+output (43 %), which evaluated the whole inverse RCT once for each of the three colours. Both now use
+64-bit cells: `WideLift53` runs the 5/3 steps in the sweeps of `WideLift`, and `viewsFast` computes the
+three colours once per pixel. `wideSource_eq_fast` and `views_eq_fast` prove them equal to the
+reference on every input, errors included, so lossless streams stay exact at every precision.
+
+CPU seconds of `bench --native-pass` with one thread (shared machine; ranges are over
+alternating runs, the others are single runs):
+
+| Stream | Bytes | Before | After |
+|---|---|---|---|
+| 2048 × 2048 × 3 with RCT | 138 | 7.0–10.0 | 1.8–2.7 |
+| the same without RCT | 138 | 4.8 | 1.1 |
+| 4096 × 2048, one component | 110 | 3.0 | 0.7 |
+| 4096 × 4096, one component (in the suite) | 110 | 7.7–8.5 | 1.7–2.0 |
+
+Extrapolated to `maxWorkSamples` (2²⁸ samples), the first stream takes about 40 to 60 s instead of 150
+to 215 s. Its peak memory fell from 877 MB to 264 MB. What remains is mostly the allocation of one big
+integer per sample wherever a stage hands a value above 32 bits to the next one.
+
+Which streams still reach the big integers? This is a calculation, not a theorem. Without a region of
+interest a coefficient has at most 37 bit-planes, so it is below 2³⁷. One level adds at most the sum of
+the three detail magnitudes and a few units of rounding, so 32 levels give less than 97 · 2³⁷ < 2⁴⁴,
+far below the limit of 2⁵⁶. Reaching the limit needs a coefficient above 2⁴⁹, which only an `RGN` shift
+of 50 or more allows (task 9.18).
 
 ### A3 after task 9.10
 
