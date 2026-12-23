@@ -18,7 +18,7 @@ Design document: Plan.md
 
 ## Current wave
 
-Wave 49 (started 2026-12-23; integration checkout `/home/agent/orca/workspaces/jpeg2000-lean/sablefish`), all in worktrees: 8.2h3 (integrated), 9.10 (integrated), 9.11 (integrated), 9.14 (integrated); added when slots freed up: 9.3 (integrated), 9.15 (integrated), 9.16, 9.17, 9.4 (integrated), 9.3b.
+Wave 49 (started 2026-12-23; integration checkout `/home/agent/orca/workspaces/jpeg2000-lean/sablefish`), all in worktrees: 8.2h3 (integrated), 9.10 (integrated), 9.11 (integrated), 9.14 (integrated); added when slots freed up: 9.3 (integrated), 9.15 (integrated), 9.16, 9.17, 9.4 (integrated), 9.3b (integrated).
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -341,7 +341,8 @@ Plan.md §7 row 9, §8.6–8.7. Exit: **M9**: no crash or limit escape in N CPU-
 | 9.7 | Triage the fuzz `--opj` disagreements on reversible components with unchanged dimensions (e.g. seed 700 case 155 `p0_15.j2k setbyte@411=255`, case 256 `jpx_subsampling-12.jpx setbyte@15=198`; minimised copies in the 9.1 worktree findings — regenerate with `scripts/fuzz.sh --seed 700 --opj`): decide per case whether ours or OpenJPEG deviates from T.800 | 9.1 | `docs/fuzz-findings.md` | new | done (2026-12-23) |
 | 9.2 | Adversarial stream per OpenJPEG/JasPer CVE class | 6.2 | `Tests/adversarial/`, `Tests/Adversarial.lean` | new | done (2026-12-22) |
 | 9.3 | Lenient mode + conservativity theorem (lenient = strict on valid streams) | 7.1e | `JPEG2000/Lenient.lean`, `Spec/Lenient*.lean`, `Tests/Lenient.lean`, `docs/deviations-from-spec.md` | wt | done (2026-12-23) |
-| 9.3b | Lenient JP2 display decode: factor the colour and compose step out of `Image.decode`, add `decodeLenient` with the conservativity theorem of 9.3. Tests for the PPM, PPT and PLT recovery branches of `Lenient.lean`. State the packet and Tier-1 work bounds for the lenient path | 9.3, 9.15 | `JPEG2000/Image.lean`, `JPEG2000/Lenient*.lean`, `Spec/Lenient*.lean`, `Tests/Lenient.lean`, `docs/deviations-from-spec.md`, `scripts/closure.lean` | wt | doing (2026-12-23) |
+| 9.3b | Lenient JP2 display decode: factor the colour and compose step out of `Image.decode`, add `decodeLenient` with the conservativity theorem of 9.3. Tests for the PPM, PPT and PLT recovery branches of `Lenient.lean`. State the packet and Tier-1 work bounds for the lenient path | 9.3, 9.15 | `JPEG2000/Image.lean`, `JPEG2000/Lenient*.lean`, `Spec/Lenient*.lean`, `Tests/Lenient.lean`, `docs/deviations-from-spec.md`, `scripts/closure.lean` | wt | done (2026-12-23) |
+| 9.3c | Step meters for the lenient path: replace the `Header.parse L data = .ok h` hypothesis of the packet and Tier-1 meters by the header facts they use (sub-sampling, levels, POC and layer bounds, `HeaderWithin`), prove these for `Lenient.parseHeader`, and state the packet, Tier-1 and per-block pass bounds for `decodeLenient`, error outcomes included | 9.3b, 9.16 | `Spec/LenientWork.lean`, `Spec/Resources/*`, `docs/resources.md` | wt | todo |
 | 9.4 | Independent kernel re-check (lean4lean, as safe-pdf) | 7.5 | `scripts/lean4lean-check.sh`, `docs/verification.md` | wt | done (2026-12-23) |
 | 9.8 | BUG A1 (found by 9.2, `docs/adversarial.md`; violates Plan §3 rule 3): `Progression.iterationWork` → `Volume.re` recomputes `Layout.maxLevels` (a pass over all components) for every component of every POC volume, before the `maxPackets` check it feeds. 3.0 CPU s for a 9 KB file, about 3 CPU hours extrapolated for a 100 KB file under default limits. Compute `maxLevels` once per tile (also wherever the traversal itself uses it), prove equality with the reference, keep C5/C9/resource statements; raise the scaled `POC: 32 volumes over 1024 components` case | 9.2 | `JPEG2000/Progression.lean`, `JPEG2000/Tier2/Packet.lean`, matching `Spec/*`, `Tests/Adversarial.lean`, `docs/adversarial.md` | wt | done (2026-12-23) |
 | 9.9 | BUG A2 (found by 9.2): code-blocks with 37 bit-planes and no data select the wide Tier-1 path (about 30 times slower) and `maxCodingPasses` ignores block area: 2.1 s for a 338-byte 512×512 stream, about 35 min extrapolated at `maxImageArea`. Bound area-weighted work or skip blocks with no codeword bytes cheaply; keep C3/C9 and resource statements | 9.2 | wide Tier-1 modules, `JPEG2000/Limits.lean` if needed, matching `Spec/*`, `Tests/Adversarial.lean`, `docs/adversarial.md` | wt | done (2026-12-23) |
@@ -353,7 +354,7 @@ Plan.md §7 row 9, §8.6–8.7. Exit: **M9**: no crash or limit escape in N CPU-
 | 9.12 | Public S3 totals for the compiled decoder: the combined native bound and `PublicAPI` still add up the reference meters. Compose the `Spec.Resources.Compiled` bounds (8.2h1–8.2h3) into one total for the code that runs, and meter `readBodyFast` and `blitRowFast` (8.2c). Packet stage: cite `Compiled.PacketIndex.packet_stage` (9.14), whose `traversalLimit` already includes packet visits and tests, so do not add those of `PublicPacketWork` again. Parallel default: start from `ParallelWork.decode_work` (or `codestream_work`) and apply `take_extra`/`take_all` to the counts in `foldReads_le`, `tile_work`, `ahead_trace` (8.2h3) | 8.2h1, 8.2h3, 9.16, 9.17 | `Spec/Resources/*`, `docs/resources.md` | wt | todo |
 | 9.13 | A4 (found by 9.8, `docs/adversarial.md`): work is constant per tile × component × resolution and the default limits allow about 138 M of those: 264 CPU s for a 90 KB file (256 tiles × 16384 empty components × 33 resolutions). `checkGeometry` bounds tiles × components only. Count tile-component-resolutions against `maxCodeBlocks` before `Header.checkWork` does per-resolution work (see Decisions); every corpus, conformance and benchmark stream must still be accepted. Also update the stale `preflight`/`volumeBudget` meters in `Spec/Resources/PacketLocalWork.lean` | 9.8 | `JPEG2000/Header.lean`, matching `Spec/*`, `Tests/Adversarial.lean`, `docs/adversarial.md`, `docs/resources.md` | wt | done (2026-12-23) |
 | 9.14 | Split from 9.13: `preflight`, `volumeBudget` and `setupLimit` in `Spec/Resources/PacketLocalWork.lean` still model the reference component rescans. Meter the `Progression.Index` build and `forVolumesIdx` instead (via `forPackets_eq_idx`, `active_scan`), so the bounds describe the compiled path | 9.13 | `Spec/Resources/PacketLocalWork.lean`, `Spec/Resources/*`, `docs/resources.md` | wt | done (2026-12-23) |
-| 9.5 | M9 check (fuzz campaign) | 9.1–9.4, 9.3b, 9.7–9.17 | — | solo | todo |
+| 9.5 | M9 check (fuzz campaign) | 9.1–9.4, 9.3b, 9.3c, 9.7–9.17 | — | solo | todo |
 Exit criterion checked: [ ]
 
 ## Phase 10 — safe-pdf integration
@@ -689,6 +690,8 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 * 9.4: `.olean.private` cannot be read alone: use `readModuleDataParts` on all parts, otherwise it segfaults. Too low a `ulimit -v` can appear as "failed to read file", which must not count as a rejection. In bash, `{ time ( exec cmd ); }` prints no timing: add inner braces. `lean -o` on a file outside the current directory needs `--root=DIR`.
 * Never signal a process by a script name other projects share (safe-pdf also has `lean4lean-check.sh`): check its `/proc/<pid>/cwd` first.
 
+* 9.3b: inside `namespace JPEG2000.Spec.*`, `open Progression` opens `Spec.Progression` (only a linter warning says so): write `open JPEG2000.Progression`. When `split at h` fails on a beta-redex, run `dsimp only at h` first. To prove an invariant of a loop that returns its state with the error, use a predicate on both outcomes (`Both` in `Spec/LenientWork.lean`): `forPackets_inv` covers only success.
+
 ## Decisions and deviations from the design document
 * 2026-12-12 — Recovered the parked wave 41 (local only, never pushed): commits for 8.1b1, 8.2b1, 8.2d1 and the uncommitted 8.3a merge, plus its ledger. Completed the merge, registered `Spec.Parallel` and 8 unlisted theorems, merged `origin/main` (Phases 0–7, 10 and docs, all merged). Gate green. PR #7 had merged empty, so Phase 8 gets a new PR.
 
@@ -843,6 +846,8 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 
 * 9.4: `scripts/lean4lean-check.sh` re-checks every module with lean4lean, pinned at `23fd0341` (Batteries `b4b25a38` only to build it, in the git-ignored `.lake/lean4lean-check`; neither is a Lake dependency). On the merged tree: 262 modules and 37,759 declarations accepted, none rejected, 159 CPU s; 472 compiler-generated `unsafe`/`partial` helpers are not checked, and Lean's own `Init` is taken as given. Added to CI on Linux.
 
+* 9.3b: `JPEG2000.decodeLenient` is the display version of `decodeCodestreamLenient`, sharing `Image.display` with `decode` (`decode_eq_display`). JP2 box errors other than a truncated `jp2c`, colour errors and limits stay fatal. `lenient_work` bounds tiles, packets and coding passes of a lenient decode that returns an image; finer step counts and error outcomes are 9.3c.
+
 ## Blocked / questions for the human
 
 * (2026-12-23, from 9.7) Should strict mode reject codestreams with missing tiles? Today they decode, with the missing area at the DC offset (OpenJPEG leaves zeros). Kept as is until answered.
@@ -944,3 +949,4 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 * 2026-12-23 — wave 49 (phases 8 and 9, PR #11, cont.): 9.3 integrated, 9.3b added. Gate: 40 suites, hygiene OK, class 1 52/52, jp2 9/9, segments/coefficients 32/32. 9.15, 9.16, 9.17 running
 * 2026-12-23 — wave 49 (phases 8 and 9, PR #11, cont.): 9.15 integrated, 9.3b started. Gate: 40 suites, hygiene OK, class 1 52/52, jp2 9/9, segments/coefficients 32/32. 9.4, 9.16, 9.17 running
 * 2026-12-23 — wave 49 (phases 8 and 9, PR #11, cont.): 9.4 integrated and added to CI. Gate: 40 suites, hygiene OK, class 1 52/52, jp2 9/9, segments/coefficients 32/32, lean4lean 262/262. 9.3b, 9.16, 9.17 running
+* 2026-12-23 — wave 49 (phases 8 and 9, PR #11, cont.): 9.3b integrated, 9.3c added. Gate: 40 suites, hygiene OK, class 1 52/52, jp2 9/9, segments/coefficients 32/32. 9.16, 9.17 running
