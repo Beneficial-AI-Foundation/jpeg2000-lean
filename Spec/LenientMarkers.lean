@@ -158,6 +158,28 @@ private theorem tileLoop_markers {L : Limits} {corr : Bool} {parts : Array (Arra
         have h := tileLoop_markers hs k _ _ _ _ _ _ ha ok
         exact ⟨by omega, h.2⟩
 
+private theorem partMarkers_trim (o : Bool) (ps : Array TilePartHeader) :
+    partMarkers (ps.map (·.trim o)) = partMarkers ps := by
+  unfold partMarkers
+  rw [Array.toList_map, List.map_map]
+  rfl
+
+private theorem tileMarkers_trim (o : Bool) (ts : Array Tile) :
+    tileMarkers (ts.map (·.trim o)) = tileMarkers ts := by
+  unfold tileMarkers
+  rw [Array.toList_map, List.map_map]
+  exact congrArg List.sum (List.map_congr_left fun t _ => partMarkers_trim o t.parts)
+
+private theorem trim_indexed (o : Bool) {ts : Array Tile} (h : ∀ t ∈ ts, ∀ p ∈ t.parts, Indexed p) :
+    ∀ t ∈ ts.map (·.trim o), ∀ p ∈ t.parts, Indexed p := by
+  intro t ht p hp
+  obtain ⟨u, hu, rfl⟩ := Array.mem_map.1 ht
+  obtain ⟨q, hq, rfl⟩ := Array.mem_map.1 hp
+  have := h u hu q hq
+  cases o
+  · exact this
+  · simpa [Indexed, TilePartHeader.trim, trimSegs] using this
+
 private theorem mergeTiles_markers {ppm : Bool} {f : Tile → Except Error TileParams}
     (hf : ∀ t tp, f t = .ok tp → tp.tile = t) :
     ∀ (ts : List Tile) (acc : Array TileParams) (a b : Report) (out : Array TileParams),
@@ -199,8 +221,12 @@ private theorem parsed {L : Limits} {data : ByteArray} {r r' : Report} {h : Head
   unfold tileParts at parts
   obtain ⟨_, _, _, parts⟩ := run_ok parts
   obtain ⟨st, _, loop, parts⟩ := run_ok parts
+  obtain ⟨ts, _, parts, last⟩ := run_ok parts
+  cases last
   have hs := partLoop_counted (main := mh.markers.size) _ _ _ _ _ _ (counted_start count) loop
   obtain ⟨all, indexed⟩ := tileLoop_markers hs.indexed _ _ _ _ _ _ _ (by simp) parts
+  rw [← tileMarkers_trim (L.maxPackets < gridPlt st.parts)] at all
+  replace indexed := trim_indexed (L.maxPackets < gridPlt st.parts) indexed
   have own : ∀ ov d t tp, tileParams mh ov d t = .ok tp → tp.tile = t := by
     intro ov d t tp h
     unfold tileParams at h

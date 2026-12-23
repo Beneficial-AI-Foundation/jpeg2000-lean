@@ -12,8 +12,8 @@ and keep at most one more record for it. So the limit bounds what a parsed heade
 * `Spec/LenientMarkers.lean` has the same two theorems for the lenient parser.
 
 A record may hold an array of its own. Its size follows from the segment (at most 97 steps for
-`QCC`, 33 precincts for `COC`) or from another limit (`POC`, `TLM`). The lengths of a `PLT` segment
-are the exception: they are counted against `maxPackets` only when the tiles are assembled.
+`QCC`, 33 precincts for `COC`) or from another limit (`POC`, `TLM`). The compiled
+parsers store at most `maxPackets` lengths of `PLT` segments (`JPEG2000/PacketLengths.lean`).
 -/
 
 namespace JPEG2000.Spec.Resources.MarkerCount

@@ -130,6 +130,46 @@ theorem Agrees.bind {α β : Type} {s : Except Error α} {m : LM α} {f : α →
       obtain ⟨e', he⟩ := (hk a).limit e r hs lim
       exact ⟨e', by rw [run, h.ok a r ha]; exact he⟩
 
+/-- `Agrees.bind` where the second step may use that the strict first step succeeded. -/
+theorem Agrees.bind_ok {α β : Type} {s : Except Error α} {m : LM α} {f : α → Except Error β}
+    {k : α → LM β} (h : Agrees s m) (mk : ∀ a, Mono (k a)) (hk : ∀ a, s = .ok a → Agrees (f a) (k a)) :
+    Agrees (s >>= f) (m >>= k) := by
+  have run (r : Report) : (m >>= k) r = (m r >>= fun p => k p.1 p.2) := rfl
+  refine ⟨?_, mono_bind h.mono mk, ?_, ?_⟩
+  · intro b r e
+    cases hs : s with
+    | error => rw [hs] at e; cases e
+    | ok a => rw [hs] at e; rw [run, h.ok a r hs]; exact (hk a hs).ok b r e
+  · intro b r r' e t
+    rw [run] at e
+    cases hm : m r with
+    | error => rw [hm] at e; cases e
+    | ok p =>
+      rw [hm] at e
+      have m1 := h.mono _ _ _ hm
+      have m2 := mk p.1 _ _ _ e
+      have hs := h.clean p.1 r p.2 hm (by omega)
+      rw [hs]
+      exact (hk p.1 hs).clean b _ _ e (by omega)
+  · intro e r hs lim
+    cases ha : s with
+    | error e0 =>
+      rw [ha] at hs; cases hs
+      obtain ⟨e', he⟩ := h.limit e r ha lim
+      exact ⟨e', by rw [run, he]; rfl⟩
+    | ok a =>
+      rw [ha] at hs
+      obtain ⟨e', he⟩ := (hk a ha).limit e r hs lim
+      exact ⟨e', by rw [run, h.ok a r ha]; exact he⟩
+
+/-- A last change of the value keeps `Agrees` if it leaves every strict result alone. -/
+theorem Agrees.map_id {α : Type} {s : Except Error α} {m : LM α} {g : α → α} (h : Agrees s m)
+    (same : ∀ a, s = .ok a → g a = a) : Agrees s (m >>= fun a => Pure.pure (g a)) := by
+  have := h.bind_ok (f := Except.ok) (k := fun a => Pure.pure (g a)) (fun _ => mono_pure _)
+    fun a ok => by rw [same a ok]; exact .pure a
+  have e : (s >>= Except.ok) = s := by cases s <;> rfl
+  rwa [e] at this
+
 /-- A recovery point extends the strict step followed by its continuation. -/
 theorem Agrees.attempt {α β : Type} {g : Region} {x : Except Error α} {f : α → Except Error β}
     {k : α → LM β} {other : Error → LM β} (hk : ∀ a, Agrees (f a) (k a))
@@ -247,7 +287,12 @@ theorem tileLoop_agrees (L : Limits) (corr : Bool) (parts : Array (Array TilePar
 /-- The tile-part parser extends the strict one. -/
 theorem tileParts_agrees (L : Limits) (mh : MainHeader) (r : Reader) :
     Agrees (parseTileParts L mh r) (tileParts L mh r) :=
-  .bind (.lift _) fun _ => .bind (partLoop_agrees _ _ _ _) fun _ => tileLoop_agrees ..
+  .bind (.lift _) fun _ => .bind_ok (partLoop_agrees _ _ _ _)
+    (fun _ => mono_bind (tileLoop_mono _ _ _ _ _ _ _) fun _ => mono_pure _) fun st loop =>
+      .map_id (tileLoop_agrees ..) fun ts ok => by
+        have size := loop_size _ _ _ loop
+        have within := Nat.not_lt.2 (assembleTiles_grid (by simpa using size) ok)
+        simp only [within, decide_false, trim_false]
 
 private theorem mergeTiles_mono (ppm : Bool) (f : Tile → Except Error TileParams) :
     ∀ ts acc, Mono (mergeTiles ppm f ts acc)

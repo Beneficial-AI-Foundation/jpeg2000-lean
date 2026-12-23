@@ -326,6 +326,23 @@ theorem tileLoop_ok {L : Limits} {n : Nat} {corr : Bool} {parts : Array (Array T
         have := tileLoop_ok hs k _ _ _ _ _ _ ha ok
         exact ⟨this.1, by omega⟩
 
+/-- Dropping the packet lengths keeps `TileOk`. -/
+private theorem TileOk.trim {L : Limits} {n : Nat} {t : Tile} (h : TileOk L n t) (o : Bool) :
+    TileOk L n (t.trim o) := by
+  have each (p : TilePartHeader) (hp : PartOk L n p) : PartOk L n (p.trim o) := by
+    cases o
+    · exact hp
+    refine ⟨?_, hp.layers.trim true, hp.stop, ?_⟩
+    · intro s hs
+      obtain ⟨u, hu, rfl⟩ := Array.mem_map.1 hs
+      have := hp.read u hu
+      cases u <;> exact this
+    · simpa [TilePartHeader.trim, trimSegs] using hp.count
+  refine ⟨⟨by simpa [Tile.trim] using h.parts.size, fun p hp => ?_⟩, ?_, by simpa [Tile.trim] using h.ppt⟩
+  · obtain ⟨q, hq, rfl⟩ := Array.mem_map.1 hp
+    exact each q (h.parts.each q hq)
+  · exact Nat.le_trans (Nat.le_of_eq (Resources.ProgressionFields.entryCount_trim o t.parts)) h.entries
+
 /-- Every tile that the lenient reader of the tile-parts returns is `TileOk`. -/
 theorem tileParts_ok {L : Limits} {mh : MainHeader} {r r0 : Reader} {a b : Report}
     {tiles : Array Tile} (hm : parseMainHeader L r0 = .ok (mh, r))
@@ -334,10 +351,14 @@ theorem tileParts_ok {L : Limits} {mh : MainHeader} {r r0 : Reader} {a b : Repor
   unfold tileParts at ok
   obtain ⟨_, _, _, ok⟩ := run_ok ok
   obtain ⟨st, _, hst, ok⟩ := run_ok ok
+  obtain ⟨ts, _, ok, last⟩ := run_ok ok
+  cases last
   have good := partLoop_ok _ _ _ _ _ _ ⟨?_, Resources.ProgressionFields.main_entries hm⟩ hst
   · have := tileLoop_ok (fun ps hp => ⟨(good.parts ps hp).1,
       Nat.le_trans (good.parts ps hp).2 good.entries⟩) _ _ _ _ _ _ _ (by simp) ok
-    exact ⟨this.1, by simpa using this.2⟩
+    refine ⟨fun t ht => ?_, by simpa using this.2⟩
+    obtain ⟨u, hu, rfl⟩ := Array.mem_map.1 ht
+    exact (this.1 u hu).trim _
   · intro ps hp
     obtain rfl := (Array.mem_replicate.1 hp).2
     exact ⟨⟨Nat.zero_le _, by simp⟩, Nat.zero_le _⟩

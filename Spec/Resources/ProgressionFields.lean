@@ -284,6 +284,21 @@ theorem entryCount_push (ps : Array TilePartHeader) (p : TilePartHeader) :
     entryCount (ps.push p) = entryCount ps + partEntryCount p := by
   simp [entryCount,partEntryCount,total]
 
+/-- Dropping packet lengths keeps the entries. -/
+theorem entryCount_trim (o : Bool) (ps : Array TilePartHeader) :
+    entryCount (ps.map (·.trim o)) = entryCount ps := by
+  have part (p : TilePartHeader) : partEntries (p.trim o) = partEntries p := by
+    cases o
+    · rfl
+    unfold partEntries total
+    dsimp only [TilePartHeader.trim, trimSegs]
+    rw [ite_eq_left rfl, Array.toList_map, List.map_map]
+    refine congrArg List.sum (List.map_congr_left fun s _ => ?_)
+    cases s <;> rfl
+  unfold entryCount total
+  rw [Array.toList_map, List.map_map]
+  exact congrArg List.sum (List.map_congr_left fun p _ => part p)
+
 /-- A tile-part header read with the count `start` of earlier entries returns the new count, which
 passed the check. -/
 theorem header_entries {L : Limits} {a z : TPAcc} {c first ppm f r t} (fresh : a.segments = #[])

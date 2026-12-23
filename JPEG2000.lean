@@ -15,6 +15,7 @@ import JPEG2000.WideLift53
 import JPEG2000.Box
 import JPEG2000.Marker
 import JPEG2000.TilePart
+import JPEG2000.PacketLengths
 import JPEG2000.ByteKeySort
 import JPEG2000.MQ
 import JPEG2000.MQKernel

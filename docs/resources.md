@@ -90,9 +90,11 @@ and a completed tile-part edge by at least four.
 `Limits.maxMarkerSegments` bounds the header records independently of `N`
 (`MarkerCount.parse_markers`, `parse_records`). A record may hold an array of its own:
 at most 97 steps for `QCC`, 33 precincts for `COC`, `maxPocEntries` for `POC`, and one byte per
-input byte for `COM`. The lengths of `PLT` segments have no such bound while the tile-parts are
-read, only the check against `maxPackets` when the tiles are assembled
-([adversarial.md](adversarial.md), "Marker segments after task 9.23").
+input byte for `COM`. The compiled parsers store at most `maxPackets` lengths of `PLT` segments,
+besides those of the segment being read (`TilePart.tilePartLoopCap_stored`,
+`Lenient.partLoopCap_stored`), and return what the reference definitions return
+(`parseTileParts_eq_fast`, `Lenient.tileParts_eq_fast`; [adversarial.md](adversarial.md),
+"`PLT` lengths after task 9.25").
 
 `HeaderWork.sortUnique_work` covers sorting the TLM, PPM, PPT and PLT byte keys
 before checking for duplicates. For `n` records, the pinned insertion sort calls

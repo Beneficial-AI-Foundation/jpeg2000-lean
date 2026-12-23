@@ -333,7 +333,7 @@ CPU time of `Header.parse` per input megabyte (10⁶ bytes) and the peak memory 
   by task 9.21, next section.
 * **Memory.** Header records take 20 to 30 bytes for each input byte in several rows above. At the
   default `maxInputBytes` of 1 GiB that is 20 to 30 GiB (extrapolated). Task 9.23 bounds the records
-  per marker, see the next section. The lengths inside `PLT` segments remain.
+  per marker, see the next section, and task 9.25 the lengths inside `PLT` segments.
 * **`cdef`.** `Color.channelLayout` searches all definitions for each colour. `maxComponents` bounds this
   at 16384 × 16384 steps: 0.15 s for a file of 164 KB.
 
@@ -369,14 +369,57 @@ takes about 28 MiB:
 What segments contain is bounded by other limits: `POC` entries by `maxPocEntries`, `TLM` entries and
 `PPM` chunks by `maxTileParts`. The bytes of comments are copied once.
 
-**Open: `PLT` lengths.** `maxPackets` counts them, but only when the tiles are assembled, after all
-tile-parts were read. 19.7 million lengths (19.7 MB) take 505 MiB before the refusal, and 1 GiB of them
-would take 26 to 35 GiB (extrapolated). A running count while reading would stop at about 0.5 GiB. In
-strict mode it would refuse nothing new, since the sum over all tiles is checked anyway. In lenient mode
-it would: a tile whose tile-parts do not fit together loses its `PLT` data and its lengths are not
-counted, so that 300 full `PLT` segments with repeated `Zplt` decode today.
+The lengths in `PLT` segments count against `maxPackets`, see the next section.
 
 The suite `marker-limit` checks the limit exactly at and one over the count of each stream.
+
+### `PLT` lengths after task 9.25
+
+A length takes one byte of input and about 26 bytes of memory while it is stored. `maxPackets` was checked
+only after all tile-parts had been read. The parsers now count the lengths while they read. When the
+count passes `maxPackets` they drop the lists read so far and store no more, except for the segment being
+read (at most 65532 lengths). They go on counting for every tile and keep `Zplt` of every segment.
+
+* **Strict parsing: nothing changes for any input**, neither results nor errors with their positions and
+  numbers (`TilePart.parseTileParts_eq_fast`). There is no early refusal: a broken marker or a repeated
+  `Zplt` further on must still be reported as malformed, because lenient decoding goes on after that but
+  not after a limit error (`Spec.Lenient.lenient_limit`).
+* **Lenient parsing: images, reports and errors are the same.** Decoding never uses the lengths. A tile
+  whose tile-parts do not fit together loses its `PLT` data, and its lengths do not count against the
+  limit, so 300 full segments with one repeated `Zplt` still decode. What changes is the parsed header in
+  the result: if more than `maxPackets` lengths were read, the lengths are missing in all its tiles, also in
+  the segments of the tile-parts (`Lenient.tileParts`, `tileParts_eq_fast`).
+* **Bound.** `tilePartLoopCap_stored` and `Lenient.partLoopCap_stored`: at most `maxPackets` lengths are
+  stored after any number of tile-parts. `headerLoopCap_eq` with `capAcc_stored` says the same inside a
+  header.
+
+Peak memory of `Header.parse`, less the size of the input and the 5 MiB of the process, and CPU seconds
+(one thread, single runs on a shared machine):
+
+| Stream | Bytes | MiB before | MiB after | CPU s before | CPU s after |
+|---|---|---|---|---|---|
+| 16.8 million lengths, accepted | 16777554 | 513 | 513 | 0.49 | 0.50 |
+| 19.7 million, repeated `Zplt` | 19661182 | 151 | 130 | 0.43 | 0.42 |
+| 33.6 million | 33555131 | 801 | 130 | 0.87 | 0.69 |
+| 100.3 million | 100271767 | 2685 | 129 | 2.63 | 2.09 |
+| 401 million | 401086867 | not run | 129 | not run | 8.40 |
+
+Reading on after the limit costs 0.021 s per MB, so 1 GiB takes about 23 s (extrapolated). The largest
+peak is now an accepted stream with `maxPackets` lengths: three lists of them exist while a tile is
+assembled.
+
+**The other stores**, peak memory per input byte beyond the input itself:
+
+| Store | Kept as | Large segments | Smallest segments | Capped by |
+|---|---|---|---|---|
+| `PLM` | byte range of the input | 0.01 | 16 | `maxMarkerSegments` |
+| `PPT` | byte range | 0.02 | 26 | `maxMarkerSegments` |
+| `PPM` | byte ranges, one list for each chunk | 1.1 (chunks of 60 bytes) | 5.9 (empty chunks) | `maxTileParts`, `maxMarkerSegments` |
+| `TLM` | entries | 16 | 28 | `maxTileParts`, `maxMarkerSegments` |
+| `COM` | copy of the bytes | 1.3 | 16 | input size; `maxMarkerSegments` |
+| unknown segment | byte range | not measured | 24 | `maxMarkerSegments` |
+
+Everything measured above 2 bytes for each input byte is capped by a limit.
 
 ### Tiles × `POC` entries after task 9.21
 

@@ -367,7 +367,9 @@ def tileLoop (L : Limits) (corr : Bool) (parts : Array (Array TilePartHeader)) :
           | some t => tileLoop L corr parts n (i + 1) packets (acc.push t)
           | none => tileLoop L corr parts n (i + 1) packets acc
 
-/-- `TilePart.parseTileParts` with recovery. -/
+/-- `TilePart.parseTileParts` with recovery. No decoding stage reads the `PLT` lengths, so a stream may
+have more of them than `maxPackets` as long as the surplus is in tiles that lose their `PLT` data.
+The header then keeps no lengths of any tile (task 9.25). -/
 def tileParts (L : Limits) (mh : MainHeader) (r : Reader) : LM (Array Tile) := do
   let n := numTiles mh.siz
   L.check (.atOffset r.stage r.pos) .tiles n
@@ -377,7 +379,296 @@ def tileParts (L : Limits) (mh : MainHeader) (r : Reader) : LM (Array Tile) := d
                                 pocEntries := mh.poc.foldl (fun a p => a + p.entries.size) 0,
                                 markers := mh.markers.size }
   let st ← partLoop c r.remaining st0 r
-  tileLoop L (tnsotCorrection st.parts st.firstDone) st.parts n 0 0 #[]
+  let ts ← tileLoop L (tnsotCorrection st.parts st.firstDone) st.parts n 0 0 #[]
+  pure (ts.map (·.trim (L.maxPackets < gridPlt st.parts)))
+
+/-! ### Bounded storage of packet lengths (task 9.25)
+
+`tileParts` stores the lengths of all `PLT` segments before it counts them. The compiled version runs
+the bounded reader of `JPEG2000/PacketLengths.lean`. -/
+
+/-- `salvagePart` with a bounded number of stored packet lengths. -/
+def salvagePartCap (c : Ctx) (s : CapState) (r : Reader) :
+    Except Error (CapState × Option Reader) := do
+  let (_, r1) ← r.u16be
+  let (body, len, r2) ← readSegment r1
+  let sot ← parseSOT body
+  let i := sot.isot.toNat
+  let loc : Location := .atOffset r.stage r.pos
+  c.limits.check loc .tileParts (s.st.total + 1)
+  if sot.psot ≠ 0 ∧ r.pos + sot.psot.toNat ≤ r.stop then
+    let (tp, _) ← r2.take (r.pos + sot.psot.toNat - r2.pos)
+    let markers := countMarkers tp.remaining (s.st.markers + 1) tp
+    c.limits.check loc .markerSegments markers
+    if c.ppm then return (s, none)
+    return ({ s with st := { s.st with total := s.st.total + 1, markers } },
+      some (← r.skip sot.psot.toNat))
+  require r (i < c.numTiles) s!"Isot = {i} ≥ number of tiles {c.numTiles}"
+  let prev := s.st.parts[i]?.getD #[]
+  c.limits.check loc .tilePartsPerTile (prev.size + 1)
+  require r (sot.tpsot.toNat = prev.size) s!"tile {i}: TPsot = {sot.tpsot}, expected {prev.size}"
+  let stop := if endsWithEOC r then r.stop - 2 else r.stop
+  let (tp, _) ← r2.take (stop - r2.pos)
+  let acc : TPAcc := { markers := #[{ code := Code.SOT, pos := r.pos, len := len + 2 }],
+                       pocEntries := s.st.pocEntries, before := s.st.markers }
+  let ((acc, total), rest) ←
+    headerLoopCap c.limits c.csiz (sot.tpsot = 0) c.ppm tp.remaining acc s.total tp
+  let part : TilePartHeader :=
+    { sot, pos := r.pos, segments := acc.segments, markers := acc.markers,
+      data := { offset := rest.pos, length := rest.remaining } }
+  return (addPartCap c.limits.maxPackets s
+    ⟨i, part, acc.pocEntries, s.st.markers + acc.markers.size, s.st.firstDone, total⟩, none)
+
+/-- `partLoop` with a bounded number of stored packet lengths, changing the state in place. -/
+def partLoopCap (c : Ctx) : Nat → CapState → Reader → LM CapState
+  | 0, s, r =>
+    attempt .codestream (.error (r.truncErr "codestream: fuel exhausted before EOC")) pure
+      fun _ => pure s
+  | fuel + 1, s, r =>
+    match r.u16be with
+    | .error _ =>
+      attempt .codestream (.error (r.truncErr "codestream ends without EOC")) pure fun _ => pure s
+    | .ok (m, _) =>
+      if m == Code.EOC then pure s
+      else if m != Code.SOT then
+        attempt .codestream (.error (malformedAt r s!"expected SOT or EOC, found {hex m.toNat}"))
+          pure fun _ => pure s
+      else
+        attempt (.tilePart r.pos) (readPartCap c s r)
+          (fun x => partLoopCap c fuel (addPartCap c.limits.maxPackets s x.1) x.2) fun _ =>
+          match salvagePartCap c s r with
+          | .ok (s, some r) => partLoopCap c fuel s r
+          | .ok (s, none) => pure s
+          | .error e => if e.isLimit then throw e else pure s
+
+/-- `tileLoop` with the number of packet lengths of each tile given in `counts`. -/
+def tileLoopCap (L : Limits) (corr : Bool) (parts : Array (Array TilePartHeader)) (counts : Array Nat) :
+    Nat → Nat → Nat → Array Tile → LM (Array Tile)
+  | 0, _, _, acc => pure acc
+  | n + 1, i, packets, acc =>
+    let ps := parts[i]?.getD #[]
+    if ps.isEmpty then tileLoopCap L corr parts counts n (i + 1) packets acc
+    else
+      attempt (.tile i) (assembleTile corr i ps)
+        (fun t => do
+          let packets := packets + counts[i]?.getD 0
+          L.check (.atOffset .marker ((ps[0]?.map (·.pos)).getD 0)) .packets packets
+          tileLoopCap L corr parts counts n (i + 1) packets (acc.push t))
+        fun _ =>
+          match salvageTile i ps with
+          | some t => tileLoopCap L corr parts counts n (i + 1) packets (acc.push t)
+          | none => tileLoopCap L corr parts counts n (i + 1) packets acc
+
+/-- `tileParts` with at most `maxPackets` stored packet lengths, besides those of the segment that is
+being read. -/
+def tilePartsFast (L : Limits) (mh : MainHeader) (r : Reader) : LM (Array Tile) := do
+  let n := numTiles mh.siz
+  L.check (.atOffset r.stage r.pos) .tiles n
+  let c : Ctx := { limits := L, csiz := mh.siz.csiz, numTiles := n,
+                   ppm := mh.pointers.any (·.code == Code.PPM) }
+  let s ← partLoopCap c r.remaining
+    (.start n (mh.poc.foldl (fun a p => a + p.entries.size) 0) mh.markers.size) r
+  tileLoopCap L (tnsotCorrection s.st.parts s.st.firstDone) s.st.parts s.counts n 0 0 #[]
+
+private theorem map_bind {α β γ : Type} (x : Except Error α) (f : α → Except Error β) (g : β → γ) :
+    (x >>= f).map g = x >>= fun a => (f a).map g := by cases x <;> rfl
+
+private theorem map_ite {α β : Type} (g : α → β) (p : Prop) [Decidable p] (x y : Except Error α) :
+    (if p then x else y).map g = if p then x.map g else y.map g := by split <;> rfl
+
+/-- `salvagePartCap` does what `salvagePart` does. -/
+theorem salvagePartCap_eq (c : Ctx) (st : TilePart.State) (size : st.parts.size = c.numTiles)
+    (r : Reader) :
+    salvagePartCap c (capState c.limits.maxPackets st) r =
+      (salvagePart c st r).map fun x => (capState c.limits.maxPackets x.1, x.2) := by
+  unfold salvagePartCap salvagePart
+  simp only [map_bind, map_ite]
+  refine bind_congr fun _ => bind_congr fun _ => bind_congr fun sot => bind_congr fun _ => ?_
+  have loop (first : Bool) (k : Nat) (x : MarkerPos) (tp : Reader) :=
+    headerLoopCap_start c.limits c.csiz first c.ppm k (gridPlt st.parts)
+      { markers := #[x], pocEntries := st.pocEntries, before := st.markers } rfl tp
+  have prev : ((capState c.limits.maxPackets st).st.parts)[sot.isot.toNat]?.getD #[] =
+      (st.parts[sot.isot.toNat]?.getD #[]).map (·.trim (c.limits.maxPackets < gridPlt st.parts)) :=
+    trimGrid_get ..
+  simp only [prev, Array.size_map]
+  refine ite_congr rfl (fun _ => ?_) fun _ => ?_
+  · refine bind_congr fun _ => bind_congr fun _ => ?_
+    exact ite_congr rfl (fun _ => rfl) fun _ => bind_congr fun _ => rfl
+  · cases room : require r (decide (sot.isot.toNat < c.numTiles)) _ with
+    | error => rfl
+    | ok =>
+      have inside : sot.isot.toNat < st.parts.size := by
+        rw [size]
+        unfold require at room
+        split at room
+        · exact of_decide_eq_true (by assumption)
+        · cases room
+      refine bind_congr fun _ => bind_congr fun _ => bind_congr fun _ => bind_congr fun tp => ?_
+      refine (congrArg (· >>= _) (loop ..)).trans ?_
+      cases headerLoop c.limits c.csiz (sot.tpsot = 0) c.ppm tp.1.remaining _ tp.1 with
+      | error => rfl
+      | ok z =>
+        exact congrArg (fun s => Except.ok (s, none)) (addPartCap_eq c.limits.maxPackets st sot.isot.toNat
+          { sot, pos := r.pos, segments := z.1.segments, markers := z.1.markers,
+            data := { offset := z.2.pos, length := z.2.remaining } } z.1.pocEntries _ _ inside)
+
+private theorem salvage_size {c : Ctx} {st z : TilePart.State} {r : Reader} {next : Option Reader}
+    (ok : salvagePart c st r = .ok (z, next)) : z.parts.size = st.parts.size := by
+  have bind_ok {α β : Type} {x : Except Error α} {f : α → Except Error β} {b : β}
+      (h : (x >>= f) = .ok b) : ∃ a, x = .ok a ∧ f a = .ok b := by
+    cases x with
+    | error => cases h
+    | ok a => exact ⟨a, rfl, h⟩
+  unfold salvagePart at ok
+  iterate 4 obtain ⟨_, _, ok⟩ := bind_ok ok
+  dsimp only at ok
+  split at ok
+  · iterate 2 obtain ⟨_, _, ok⟩ := bind_ok ok
+    split at ok
+    · cases ok; rfl
+    · obtain ⟨_, _, ok⟩ := bind_ok ok
+      cases ok; rfl
+  · iterate 5 obtain ⟨_, _, ok⟩ := bind_ok ok
+    cases ok; simp
+
+/-- `partLoopCap` ends in the bounded form of the state of `partLoop`, with the same report. -/
+theorem partLoopCap_eq (c : Ctx) : ∀ (fuel : Nat) (st : TilePart.State) (r : Reader) (a : Report),
+    st.parts.size = c.numTiles →
+    partLoopCap c fuel (capState c.limits.maxPackets st) r a =
+      (partLoop c fuel st r a).map fun x => (capState c.limits.maxPackets x.1, x.2)
+  | 0, _, _, _, _ => rfl
+  | fuel + 1, st, r, a, size => by
+    unfold partLoopCap partLoop
+    cases r.u16be with
+    | error => rfl
+    | ok q =>
+      dsimp only
+      split
+      · rfl
+      split
+      · rfl
+      have step := readPartCap_eq c st size r
+      unfold attempt
+      cases ref : readTilePart c st r with
+      | ok z =>
+        rw [ref] at step
+        cases fast : readPartCap c (capState c.limits.maxPackets st) r with
+        | error => rw [fast] at step; cases step
+        | ok x =>
+          rw [fast] at step
+          simp only [Except.map, Except.ok.injEq, Prod.mk.injEq] at step
+          dsimp only
+          rw [step.1, step.2]
+          exact partLoopCap_eq c fuel z.1 z.2 a ((read_size ref).trans size)
+      | error e =>
+        rw [ref] at step
+        cases fast : readPartCap c (capState c.limits.maxPackets st) r with
+        | ok => rw [fast] at step; cases step
+        | error e' =>
+          rw [fast] at step
+          cases step
+          dsimp only
+          split
+          · rfl
+          rw [salvagePartCap_eq c st size]
+          cases rest : salvagePart c st r with
+          | error e' =>
+            dsimp only [Except.map]
+            split <;> rfl
+          | ok z =>
+            obtain ⟨z, _ | r'⟩ := z
+            · rfl
+            · exact partLoopCap_eq c fuel z r' _ ((salvage_size rest).trans size)
+
+private theorem salvageTile_trim (o : Bool) (i : Nat) (ps : Array TilePartHeader) :
+    salvageTile i (ps.map (·.trim o)) = (salvageTile i ps).map (·.trim o) := by
+  have select (f : TileSegment → Option PPT) (h : ∀ s, f s.dropPlt = f s) :
+      (fun (acc : Array PPT) (p : TilePartHeader) => acc ++ (p.trim o).segments.filterMap f) =
+        fun acc p => acc ++ p.segments.filterMap f := by
+    funext acc p; exact congrArg _ (select_trim o p.segments f h)
+  unfold salvageTile
+  simp only [foldl_parts]
+  rw [select]
+  case h => intro s; cases s <;> rfl
+  simp only [Array.size_map]
+  split <;> cases o <;> rfl
+
+/-- `tileLoopCap` on the bounded state: the same tiles without lengths if `o`, and the same report. -/
+theorem tileLoopCap_eq (L : Limits) (o corr : Bool) (parts : Array (Array TilePartHeader)) :
+    ∀ (n i packets : Nat) (acc : Array Tile) (a : Report),
+      tileLoopCap L corr (trimGrid o parts) (parts.map partsPlt) n i packets (acc.map (·.trim o)) a =
+        (tileLoop L corr parts n i packets acc a).map fun x => (x.1.map (·.trim o), x.2)
+  | 0, _, _, _, _ => rfl
+  | n + 1, i, packets, acc, a => by
+    have first (ps : Array TilePartHeader) :
+        ((ps.map (·.trim o))[0]?.map (·.pos)).getD 0 = (ps[0]?.map (·.pos)).getD 0 := by
+      cases h : ps[0]? <;> simp [h, TilePartHeader.trim]
+    have empty (ps : Array TilePartHeader) : (ps.map (·.trim o)).isEmpty = ps.isEmpty := by
+      simp [Array.isEmpty]
+    unfold tileLoopCap tileLoop
+    simp only [trimGrid_get, count_get, empty, first, assembleTile_trim]
+    split
+    · exact tileLoopCap_eq L o corr parts n (i + 1) packets acc a
+    unfold attempt
+    cases h : assembleTile corr i (parts[i]?.getD #[]) with
+    | error e =>
+      dsimp only [Except.map]
+      split
+      · rfl
+      rw [salvageTile_trim]
+      cases salvageTile i (parts[i]?.getD #[]) with
+      | none => exact tileLoopCap_eq L o corr parts n (i + 1) packets acc _
+      | some t =>
+        dsimp only [Option.map]
+        rw [← Array.map_push]
+        exact tileLoopCap_eq L o corr parts n (i + 1) packets (acc.push t) _
+    | ok t =>
+      simp only [assembleTile_count h]
+      dsimp only [Except.map]
+      generalize L.check (.atOffset .marker _) .packets _ = k
+      cases k with
+      | error => rfl
+      | ok =>
+        rw [← Array.map_push]
+        exact tileLoopCap_eq L o corr parts n (i + 1) _ (acc.push t) a
+
+/-- **The compiled lenient parser stores a bounded number of packet lengths.** Tiles, report and errors
+are the same for every input. -/
+@[csimp] theorem tileParts_eq_fast : @tileParts = @tilePartsFast := by
+  funext L mh r a
+  unfold tileParts tilePartsFast
+  dsimp only
+  simp only [Bind.bind, StateT.bind, Except.bind]
+  cases (liftM (L.check (.atOffset r.stage r.pos) .tiles (numTiles mh.siz)) : LM Unit) a with
+  | error => rfl
+  | ok q =>
+    dsimp only
+    rw [← capState_start L.maxPackets,
+      show partLoopCap _ r.remaining (capState L.maxPackets _) r _ = _ from
+        partLoopCap_eq _ _ _ _ _ (by simp)]
+    cases partLoop _ r.remaining _ r q.2 with
+    | error => rfl
+    | ok z =>
+      have tiles := tileLoopCap_eq L (L.maxPackets < gridPlt z.1.parts)
+        (tnsotCorrection z.1.parts z.1.firstDone) z.1.parts (numTiles mh.siz) 0 0 #[] z.2
+      rw [Array.map_empty] at tiles
+      show _ = tileLoopCap L (tnsotCorrection (trimGrid _ z.1.parts) z.1.firstDone)
+        (trimGrid _ z.1.parts) (z.1.parts.map partsPlt) _ 0 0 #[] z.2
+      rw [tnsotCorrection_trim]
+      refine Eq.trans ?_ tiles.symm
+      dsimp only
+      cases tileLoop L _ z.1.parts _ 0 0 #[] z.2 <;> rfl
+
+/-- **Lenient parsing stores at most `maxPackets` packet lengths.** This is the state after any number
+of tile-parts, skipped and shortened ones included. -/
+theorem partLoopCap_stored {c : Ctx} {fuel : Nat} {st : TilePart.State} {r : Reader} {a b : Report}
+    {z : CapState} (size : st.parts.size = c.numTiles)
+    (ok : partLoopCap c fuel (capState c.limits.maxPackets st) r a = .ok (z, b)) :
+    gridPlt z.st.parts ≤ c.limits.maxPackets := by
+  rw [partLoopCap_eq c fuel st r a size] at ok
+  cases ref : partLoop c fuel st r a with
+  | error => rw [ref] at ok; cases ok
+  | ok s => rw [ref] at ok; cases ok; exact capState_stored ..
 
 /-- The merged parameters of one tile, as in `Header.parseCodestreamIn`. -/
 def tileParams (mh : MainHeader) (mainOv : Overrides) (defaults : Coding) (t : Tile) :
