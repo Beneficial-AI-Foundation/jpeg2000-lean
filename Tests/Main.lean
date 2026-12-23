@@ -38,6 +38,7 @@ import Tests.JP2
 import Tests.LargeImage
 import Tests.ParallelDecode
 import Tests.Adversarial
+import Tests.FuzzRegressions
 
 /-!
 # Test runner
@@ -95,7 +96,8 @@ def suites : List Suite :=
     { name := "jp2", run := JPEG2000.Tests.JP2.run },
     { name := "large-image", run := JPEG2000.Tests.LargeImage.run },
     { name := "parallel-decode", run := JPEG2000.Tests.ParallelDecode.run },
-    { name := "adversarial", run := JPEG2000.Tests.Adversarial.run } ]
+    { name := "adversarial", run := JPEG2000.Tests.Adversarial.run },
+    { name := "fuzz-regressions", run := JPEG2000.Tests.FuzzRegressions.run } ]
 
 end JPEG2000.Tests
 

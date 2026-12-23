@@ -110,7 +110,14 @@ def narrowFromHeader (L : Limits) (h : Header) (data : ByteArray) (reduce : Nat)
 
 end Decode
 
-/-- Decode into Int32 planes, preserving the compact decoder's original domain and errors. -/
+/-- Decode into Int32 planes, preserving the compact decoder's original domain and errors.
+
+**Not for untrusted input.** The sizes are checked against `L`, but the time is not bounded in
+practice: when the `Int32` 9/7 transform would overflow, `DWT97.idwt97` recomputes the whole
+tile-component in exact rational arithmetic (`DWT97.idwt97Spec`). A mutated 256×256 stream can
+then take minutes (`docs/fuzz-findings.md`). This function is the subject of theorem C9 and a
+reference for tests; `JPEG2000.decode` and `decodeCodestream` never call it. Use
+`decodeCodestream`, which has no such fallback. -/
 def decodeCodestreamNarrow (L : Limits) (data : ByteArray) (reduce : Nat := 0) :
     Except Error DecodedImage := do
   L.check Decode.loc .decompLevels reduce

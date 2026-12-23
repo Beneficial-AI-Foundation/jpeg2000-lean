@@ -13,7 +13,10 @@ disagreement found on reversible (5/3) components in a 24 000-case campaign.
 | C. Lone odd sample | 2 | inverse 5/3 (F.3.6) | undefined by the standard |
 | D. COC before COD | 1 | main header | OpenJPEG deviates; also on a conforming stream |
 
-The campaign also showed that the harness itself can stall for minutes (last section).
+The harness now recognises groups A, B and D and reports only other disagreements as new
+([The harness](#the-harness-task-911)). A second campaign (task 9.11) found no new disagreement,
+crash or limit escape, but two kinds of input that decode much too slowly
+([Slow inputs](#slow-inputs-task-911)).
 
 ## What is evidence and what is interpretation
 
@@ -46,7 +49,7 @@ to crash it. They were counted, not analysed.
 
 The runs used a scratch build of `Fuzz/Main.lean` with two changes: it saves every disagreeing
 codestream, and it compares the public `decodeCodestream` instead of `decodeCodestreamNarrow`
-(see the last section). Case numbers are the same. For seed 700 and seed 1001 the unmodified
+(see [The harness](#the-harness-task-911)). Case numbers are the same. For seed 700 and seed 1001 the unmodified
 comparison gave the same disagreements.
 
 To regenerate a case (nothing derived from the T.803 files is committed):
@@ -161,28 +164,103 @@ segments swapped, both give those samples.
 Moving the COC segments before the COD in the T.803 streams `p0_06`, `p1_01` and `p1_07` leaves
 our output unchanged. OpenJPEG then decodes `p0_06` differently and rejects the other two.
 
-## Harness: `--opj` can stall for minutes
+## Slow inputs (task 9.11)
 
-`opjDiff` in `Fuzz/Main.lean` calls the older `decodeCodestreamNarrow`, not the decoder behind
-`JPEG2000.decode`. On some `p0_06` mutants this older function falls back to exact rational
-arithmetic for the 9/7 transform (`DWT97.idwt97Spec`, seen in stack samples). This is the slow
-path of ledger task 9.6.
+Both decode correctly, stay within `Limits` and take time linear in the image, but far too much of
+it. They are open. With `Limits.strict` the first costs at most about 0.03 s and the second about
+2.5 s (calculated from the costs per unit below). Times are from a shared 8-core arm64 machine.
 
-Reproducer: seed 700 case 1135. `JPEG2000.decode` takes 0.16 s, but the harness run takes 3 min
-42 s on a shared machine. Comparing `decodeCodestream` instead takes 3.6 s including start-up.
-Task 9.6 was closed on campaigns without `--opj`, which cannot reach this path. The public
-decoder is not affected, but any caller of `decodeCodestreamNarrow` is.
+**Many small tiles.** Tiles with one sample per component cost about 13 µs of wall time and
+25 µs of CPU time per tile-component. The tiles need not be present: the 334-byte stream below
+declares 65535 of them and contains one. The default limits allow 4 M tile-components
+(`maxCodeBlocks`), which this stream reaches.
 
-With `decodeCodestream` in place there were 28 cases above the harness's slow threshold (10× the
-seed time, floor 100 ms), the slowest 1.5 s. The machine was loaded and they were not
-investigated.
+| tiles × components | bytes | 1 thread: wall / CPU | 8 threads: wall / CPU |
+|---|---|---|---|
+| 65535 × 4 | 94 | 4.8 s / 7.7 s | 4.9 s / 9.7 s |
+| 65535 × 16 | 142 | 14.8 s / 24.6 s | 15.6 s / 34.0 s |
+| 65535 × 64 | 334 | 54.8 s / 95.1 s | 50.0 s / 113.2 s |
+
+Found as seed 9111 case 2723 (default limits). The streams of the table: a `65535 × 1` image with
+`1 × 1` tiles, 8-bit components without sub-sampling, 5/3, no decomposition, one layer, 64 × 64
+code-blocks, and one tile-part (tile 0) that holds one zero byte (an empty packet) per component.
+Stack samples fall in the tile pipeline (`TileDispatch.tilePar`, `Parallel.slideTiles`), in part in
+creating and joining tasks. The cost by stage was not measured.
+
+**One large coefficient.** A single changed byte in a 9/7 stream can make one coefficient leave the
+range of the compact path. The decoder then repeats the component with arbitrary-precision
+integers (`IrreversibleDispatch.component`, `WideDWT97.idwt97`, `WideICT.ictInverse`).
+`_00042.j2k` (1920 × 1080, 3 components) decodes in 0.06 s; with byte 296 set to 223 it takes 3.7 s,
+about 0.6 µs per sample, or some 160 s extrapolated to `maxWorkSamples`. Found as seed 9111 case 831
+(default limits); mutants of `p0_06` show the same at 0.1 s.
+
+## The harness (task 9.11)
+
+`opjDiff` compares the public `decodeCodestream`. Before, it called `decodeCodestreamNarrow`, whose
+exact-rational 9/7 fallback stalled seed 700 case 1135 for 3 min 42 s; that case now takes 0.1 s.
+Neither `JPEG2000.decode` nor `decodeCodestream` can reach `decodeCodestreamNarrow`.
+
+**Known groups.** On a disagreement the harness runs our decoder again with OpenJPEG's documented
+behaviour built in (`emulate`): the threshold of group A, the zero fill of group B, the dropped COC
+of group D, or a combination that the stream makes possible. The case is *known* only if
+
+* the unchanged emulation gives every sample of our output, and
+* the changed one gives every sample of OpenJPEG's.
+
+Everything else is new and makes the exit status 1. Changing one sample of OpenJPEG's output in seed
+700 cases 155 and 256 turns both from known to new. Seeds 700 and 1004 give the 23 disagreements of
+the table above: 18 A, 2 B, 1 D, and the 2 cases of group C.
+
+Group C has no emulation and **counts as new**; the report adds `(lone odd sample: group C?)` when the
+stream has such a sample. Two of the 34 000 cases of both campaigns are in group C.
+
+**Time and memory.** The cases run in a worker process. A thread in it ends the worker when one call
+of the decoder uses more than `--timeout-ms` of CPU time (10 s with tight limits, 120 s with default
+limits; or ten times that in wall time), or when resident memory passes `--mem-cap-mb` (512 MB and
+5120 MB). The parent saves the input, counts the case as `HANG` or `MEMORY`, and continues with the
+next one. A worker that dies in the decoder for any other reason is a `CRASH`. The peak memory of
+each decode is also checked after the call, so a short spike is not missed.
+
+The memory cap covers the whole process, which already holds about 150 to 250 MB for the seeds and
+the allocator. It is a coarse check, not a measurement of the bounds in `docs/resources.md`.
+
+**A long campaign** (task 9.5). Case `i` depends only on the seed and `i`, so different seeds are
+independent. Give each process its own findings directory:
+
+```
+lake build fuzz
+.lake/build/bin/fuzz --seed 20001 --iters 250000 --opj --limits tight   --findings Fuzz/findings/s20001
+.lake/build/bin/fuzz --seed 20002 --iters 250000 --opj --limits default --findings Fuzz/findings/s20002
+```
+
+Throughput with `--opj` was 58 to 103 cases per CPU second, OpenJPEG included, so each line is
+roughly one CPU hour. The summary gives the CPU time of the campaign with all its children, the
+cases per result class, crashes, hangs, memory aborts, limit escapes, new and known disagreements,
+slow cases and the largest peak memory. Exit status: 0 clean; 1 for a crash, hang, escape or new
+disagreement; 2 if the harness itself failed. To split one seed instead, use
+`--start 250000 --iters 250000`.
+
+To compare thread counts, run the same command with `--digest` under `LEAN_NUM_THREADS=1` and `=8`
+and compare `cut -f1-7` of the two `cases-*.tsv` logs.
+
+### Campaign of task 9.11
+
+| seed | limits | cases | accepted | agree | A | B | D | new | OpenJPEG crash / reject | skipped |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 9110 | tight | 3000 | 321 | 285 | 5 | 1 | 0 | 0 | 3 / 0 | 27 |
+| 9111 | default | 3000 | 348 | 303 | 6 | 2 | 0 | 0 | 1 / 2 | 34 |
+| 9112 | tight | 2000 | 220 | 196 | 4 | 1 | 0 | 0 | 1 / 0 | 18 |
+| 9113 | default | 2000 | 215 | 180 | 2 | 0 | 0 | 0 | 2 / 1 | 30 |
+
+No crash, hang, memory abort or limit escape. The largest peak memory was 236 MB with tight and
+604 MB with default limits. All OpenJPEG crashes are again on mutants of `bug_jpx-15.jpx`: six aborts
+and one segmentation fault (seed 9112 case 1330). Seeds 9112 and 9113 ran with 1 and with 8 threads: result class, error text
+and the digest of all samples were the same for all 4000 cases. Most of these images are small, so
+this exercises the parallel paths only lightly.
 
 ## Suggested follow-up tasks
 
-1. `Fuzz/Main.lean`: compare `decodeCodestream` in `opjDiff`, and count groups A, B and D
-   separately so that a new kind of disagreement stands out.
-2. `decodeCodestreamNarrow`: bound the exact-rational fallback, or document that the function is
-   not for untrusted input. This reopens part of 9.6.
-3. `Tests/`: add the two streams printed above as regression tests with their expected samples.
-4. Decide whether strict mode should reject codestreams with missing tiles (group B).
-5. After checking the clauses against the text of T.800, report groups A and D to OpenJPEG.
+1. Reduce the cost of a small tile-component (first slow input above).
+2. Give the wide 9/7 and ICT path a fixed-width kernel (second slow input above).
+3. Decide whether strict mode should reject codestreams with missing tiles (group B).
+4. After checking the clauses against the text of T.800, report groups A and D to OpenJPEG.
