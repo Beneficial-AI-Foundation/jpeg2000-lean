@@ -12,6 +12,8 @@ conformance), §9 (`/SMaskInData`).
 * **Scaling** (`scaleNat`, `Scaler.apply`): edges at 1, 8, 12, 16, 32 and 38 bits, signed and
   unsigned, both modes; `Scaler.apply` agrees with `scaleNat` on sweeps.
 * **Interleaving**: 8-bit and 16-bit big-endian layout, alpha last, size checks.
+* **Compiled loops** (task 8.2l): `interleaved8`/`interleaved16` byte columns against `scaleNat`,
+  G.1 fused with placement against the two separate steps.
 * **Up-sampling**: replication on the reference grid, even and odd origins.
 * **End to end** on codestreams from the reference encoder (`Encode.encode`), raw and
   wrapped in hand-built JP2 boxes: unknown space, 1-bit, signed, 16-bit, `cdef` reordering
@@ -158,6 +160,70 @@ def interleaveTests : IO Nat := do
   f := f + (← expect "smask 1, cdef premultiplied"
     (((handImage 2 1 #[r] (some a) true).smaskInData 1).map (·.premultiplied) == some true))
   f := f + (← expect "smask without alpha" ((handImage 2 1 #[r] none false).smaskInData 1).isNone)
+  return f
+
+/-! ## Compiled packing and placement loops (task 8.2l) -/
+
+/-- The interleaved bytes from the definition: each sample offset, clamped and scaled by
+`scaleNat`, big-endian for 16 bits. -/
+def packRef (n : Nat) (chs : List (Nat × Bool × Array Int)) (wide : Bool) (mode : Scaling) : List Nat :=
+  (List.range n).flatMap fun i => chs.flatMap fun (d, s, vs) =>
+    let u := min (2 ^ d - 1) (vs.getD i 0 + if s then 2 ^ (d - 1) else 0).toNat
+    let v := scaleNat mode d (if wide then 16 else 8) u
+    if wide then [v / 256, v % 256] else [v]
+
+/-- `interleaved8`/`interleaved16` against `packRef`: 1, 3, 4 and 5 channels, equal and mixed
+depths, samples outside the declared range, and sizes on both sides of `columnBlock`. -/
+def packTests : IO Nat := do
+  let mut f := 0
+  let formats : List (List (Nat × Bool)) :=
+    [[(8, false)], [(1, false)], [(12, true)], [(8, false), (8, false), (8, false)],
+     [(8, true), (5, false), (16, false)], [(8, false), (8, false), (8, false), (1, false)],
+     [(12, false), (16, true), (8, true), (31, false)],
+     [(8, false), (2, false), (8, true), (10, true), (24, false)]]
+  for (w, h) in [(0, 3), (1, 1), (1023, 1), (32, 32), (205, 5), (61, 37)] do
+    let n := w * h
+    for fmt in formats do
+      let chs := fmt.zipIdx.map fun ((d, s), c) =>
+        let top : Int := 2 ^ d
+        let lo : Int := if s then - 2 ^ (d - 1) else 0
+        (d, s, (Array.range n).map fun i =>
+          -- every 17th sample lies one step outside the declared range
+          if i % 17 = 0 && d < 31 then (if i % 2 = 0 then lo - 1 else lo + top)
+          else lo + Int.ofNat ((i * 0x9E3779B1 + c * 7919) % 2 ^ d))
+      let img := handImage w h (chs.map fun (d, s, vs) => chan w h d s vs.toList).toArray none false
+      for mode in [Scaling.linear, .opj] do
+        f := f + (← expect s!"pack 8 {w}×{h} {fmt}"
+          ((img.interleaved8 {} (mode := mode)).toOption.map bytes == some (packRef n chs false mode)))
+        f := f + (← expect s!"pack 16 {w}×{h} {fmt}"
+          ((img.interleaved16 {} (mode := mode)).toOption.map bytes == some (packRef n chs true mode)))
+  -- a lazy view among compact planes takes the exact path with the same bytes
+  let vs := (Array.range 6).map fun i => Int.ofNat (i * 40)
+  let view : Channel := { depth := 8, signed := false, plane := .view 3 2 fun i => vs.getD i 0 }
+  let img := handImage 3 2 #[chan 3 2 8 false vs.toList, view] none false
+  f := f + (← expect "pack with a view" ((img.interleaved8 {}).toOption.map bytes ==
+    some (packRef 6 [(8, false, vs), (8, false, vs)] false .linear)))
+  return f
+
+/-- G.1 fused with placement (`NativeOutput.placeNarrow`) against `Assemble.blit` of the shifted
+tile, for reversible and fixed-point input, with cells around the tile unchanged. The source is
+read again afterwards, so a write into the shared source plane would show. -/
+def placeTests : IO Nat := do
+  let mut f := 0
+  let src := mkPlane 5 4 ((List.range 20).map fun i => Int.ofNat (i * 97 % 700) - 350)
+  let before := vals src
+  for (s, d) in [(false, 8), (true, 8), (false, 12)] do
+    if hd : 1 ≤ d ∧ d ≤ 38 then
+      let r : NativeSampleRange := ⟨d, s, hd, _, _, rfl, rfl⟩
+      if fits : -2147483648 ≤ r.lo ∧ r.hi ≤ 2147483647 then
+        for F in [0, 3] do
+          for (ox, oy) in [(0, 0), (2, 3), (3, 0), (4, 4)] do
+            let dst := mkPlane 8 7 ((List.range 56).map fun i => -1000 - Int.ofNat i)
+            let a := (NativeOutput.placeNarrow dst (.plane src) r fits F ox oy).toOption.map (vals ·)
+            let b := (Assemble.blit dst (NativeOutput.narrowTile (.plane src) r fits F) ox oy).toOption.map
+              (vals ·)
+            f := f + (← expect s!"place {s} {d} F={F} at ({ox}, {oy})"
+              (a == b && a.isSome == (ox + 5 ≤ 8 && oy + 4 ≤ 7) && vals src == before))
   return f
 
 /-- A sub-sampled colour channel. -/
@@ -512,7 +578,8 @@ def conformanceTests : IO Nat := do
 
 /-- Runs every test; returns the number of failures. -/
 def run : IO Nat := do
-  return (← scalingTests) + (← interleaveTests) + (← upsampleTests) + (← endToEndTests)
+  return (← scalingTests) + (← interleaveTests) + (← packTests) + (← placeTests) + (← upsampleTests)
+    + (← endToEndTests)
     + (← nativeTests) + (← conformanceTests)
 
 end JPEG2000.Tests.Image
