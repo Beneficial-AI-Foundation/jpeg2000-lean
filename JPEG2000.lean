@@ -16,7 +16,6 @@ import JPEG2000.Box
 import JPEG2000.Marker
 import JPEG2000.TilePart
 import JPEG2000.ByteKeySort
-import JPEG2000.PointerSort
 import JPEG2000.MQ
 import JPEG2000.MQKernel
 import JPEG2000.Header

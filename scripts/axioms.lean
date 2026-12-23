@@ -2462,9 +2462,6 @@ end AxiomsSelfCheck
 -- Task 9.3d: lenient path level with the strict one on tiny tiles and many damaged regions.
 #print axioms JPEG2000.ByteKeySort.sorted_keys
 #print axioms JPEG2000.TilePart.sortUnique_eq_fast
-#print axioms JPEG2000.TilePart.partPlt_eq_fast
-#print axioms JPEG2000.TilePart.assembleTile_eq_fast
-#print axioms JPEG2000.TilePart.parsePointers_eq_fast
 #print axioms JPEG2000.Lenient.readTilePart_eq
 #print axioms JPEG2000.Lenient.partLoop_eq_fast
 #print axioms JPEG2000.Lenient.readTile_onlyTile

@@ -5,7 +5,7 @@ inputs for every class of malformed input that has a CVE history in OpenJPEG or 
 (Plan.md §8.7). It is a regression suite for **this** decoder. It checks the second half of
 milestone M9: every CVE-class stream is rejected or bounded.
 
-* **240 streams**, each decoded by `JPEG2000.decode` and rendered by `interleaved8` under
+* **244 streams**, each decoded by `JPEG2000.decode` and rendered by `interleaved8` under
   `Limits.strict` and under the default limits. The suite asserts the exact outcome: the `Error`
   constructor, its stage and the check that fired (or the `LimitKind` and its bound), or success
   with the exact size and channel count. Where a lie must be harmless, the pixels are also
@@ -281,11 +281,66 @@ A5 (palette) is refused by the display stage, which both modes share. No damaged
 much longer than an accepted one of about the same size: the closest pair is 4.9 s (65535 tiles × 64,
 last packets missing) and 4.5 s (the same with all packets).
 
-**Open.** The strict header parser still uses the quadratic sort, as the last three rows show.
-`sortUniqueFast` is the replacement, but `@[csimp]` acts only on code compiled after it, so it has to
-move into `TilePart.lean`.
+The strict times of the last three rows are from before task 9.20, which gave the strict parser the
+same sort (next section).
 
 The suite `lenient` bounds the time of nine such streams with 40000 tiles (`Tests/Lenient.lean`, `slow`).
+
+### Header and tile-part parsing after task 9.20
+
+The strict parser ran the quadratic sort of the previous section. `sortUniqueFast` and its proof
+`sortUnique_eq_fast` now stand before all callers in `TilePart.lean`, so both modes run it. Every
+result and every error, with its offset, is the same for every input. CPU seconds of `Header.parse`:
+
+| Repeated indices, 6 bytes a segment | 10000 before | 40000 before | 40000 after | 400000 after | 1600000 after (9.6 MB) |
+|---|---|---|---|---|---|
+| `Zppt` | 0.11 | 1.86 | < 0.01 | 0.05 | 0.16 |
+| `Zplt` | 0.12 | 1.84 | 0.01 | 0.05 | 0.23 |
+| `Ztlm` | 0.12 | 2.10 | 0.01 | 0.08 | 0.31 |
+| `Zppm` | 0.15 | 2.49 | 0.01 | 0.06 | 0.23 |
+
+The other lists were read for superlinear work, and measured by making each count about four times as
+large. None was found in this stage. The table gives, for each kind, the largest stream measured, the
+CPU time of `Header.parse` per input megabyte (10⁶ bytes) and the peak memory of the process
+(default limits, one thread, single runs on a shared machine):
+
+| Kind | Worst stream measured | Bytes | s per MB | Peak MiB |
+|---|---|---|---|---|
+| `PPT`, `PLT` | 256 distinct indices in descending order in each of 6400 tile-parts | 9920067 | 0.15 | 248 |
+| `PLT` lengths | 14 million lengths of one byte in 255 tile-parts | 14004668 | 0.034 | 357 |
+| `TLM`, `PPM` | 1.6 million segments, repeated indices | 9600082 | 0.033 | 280 |
+| `PPM` chunks | 240000 empty chunks over 256 segments | 961362 | 0.018 | 14 |
+| `PLM` | 2.56 million segments | 12800082 | 0.015 | 233 |
+| `COM`, unknown segments | 2.56 million empty unknown segments in a tile-part | 10240082 | 0.017 | 250 |
+| Markers without a body | 8 million `0xFF30` in the main header | 16000082 | 0.008 | 327 |
+| `COC`, `QCC`, `RGN` | one of each for 16384 components, in a tile | 524366 | 0.026 | 20 |
+| `RGN` in every tile | 65535 tiles × 64 components (at `maxCodeBlocks`) | 1376491 | 0.72 | 921 |
+| `POC` | 4096 entries in the main header, 65535 tiles | 1011768 | 0.16 | 39 |
+| Tile-parts | 1019 tiles × 255 tile-parts, interleaved | 3638916 | 0.038 | 72 |
+| Boxes in `jp2h` | 4000 empty boxes | 32152 | 0.05 (2 ms) | 23 |
+| Box contents | `bpcc` of 16 million entries | 16000160 | 0.014 | 143 |
+
+* The descending indices cost most of the kinds without a limit: insertion sort of up to 256 segments
+  does up to 128 swaps for each. That is linear in the input.
+* `RGN` in every tile rebuilds the parameters of all components of the tile. The total is about 1 s,
+  because `maxCodeBlocks` bounds the tile-components.
+* Boxes are at most `maxBoxes` (4096), and nested superboxes, `res `, `uuid` and later `colr` boxes are
+  not read, or only their first bytes.
+
+**Open, outside header parsing.**
+
+* **Tiles × `POC` entries (time).** `maxPackets` bounds the volumes of one tile, not of the image. With
+  4096 repeated entries in the main header and one component, `decodeCodestream` takes 2.4 s for 4000
+  tiles (89 KB), 7.7 s for 16000 (269 KB) and 28 s for 65535 (1.0 MB). With 720 RPCL entries and 64
+  components it takes 0.5 s for 250 tiles (25 KB) and 2.0 s for 1000 (83 KB), about 130 s extrapolated
+  for 65535 tiles (5.1 MB). Header parsing is not the cause: it takes 0.17 s for the third stream.
+* **Memory.** Header records take 20 to 30 bytes for each input byte in several rows above. At the
+  default `maxInputBytes` of 1 GiB that is 20 to 30 GiB (extrapolated). No limit counts marker
+  segments.
+* **`cdef`.** `Color.channelLayout` searches all definitions for each colour. `maxComponents` bounds this
+  at 16384 × 16384 steps: 0.15 s for a file of 164 KB.
+
+The suite holds 40000 repeated segments of each of the four kinds with a bound of 1 s.
 
 ### A1 after task 9.8
 
@@ -624,6 +679,10 @@ The stage is in parentheses. "Same" means the same outcome as under `Limits.stri
 | segment: length 65535 past the end | 251 | truncated (marker) | same |
 | segment: COM without Rcom | 251 | truncated (marker) | same |
 | segment: Part 2 MCT, MCC and MCO | 271 | decodes, 16 × 16, 1 ch. | same |
+| TLM: 40000 segments, repeated indices | 240090 | malformed (marker) | same |
+| PPM: 40000 segments, repeated indices | 240090 | malformed (marker) | same |
+| PPT: 40000 segments, repeated indices | 240090 | malformed (marker) | same |
+| PLT: 40000 segments, repeated indices | 240090 | malformed (marker) | same |
 
 ### Excess levels and layers, step-size count
 
