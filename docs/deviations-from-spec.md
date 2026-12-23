@@ -6,6 +6,10 @@ adds the lenient mode (Plan.md §4 S5, §12).
 * `JPEG2000.decodeCodestream` is the strict mode. Task 9.3 does not change it.
 * `JPEG2000.decodeCodestreamLenient` (`JPEG2000/Lenient.lean`) returns an image and a report of
   the damaged regions, each with the error that strict decoding raises for it.
+* `JPEG2000.decode` and `JPEG2000.decodeLenient` (`JPEG2000/LenientImage.lean`, task 9.3b) are the
+  strict and the lenient display decoder for JP2 files and raw codestreams. Both run the same
+  colour stages (`Image.display`) on the decoded planes. The lenient one returns the display image
+  and the report of `decodeCodestreamLenient`.
 
 ## What lenient mode accepts
 
@@ -31,7 +35,12 @@ A missing tile decodes from zero coefficients, so it is mid-grey for unsigned co
 
 * The main header, the JP2 boxes before the codestream, and the arguments, for example more
   discarded resolution levels than a tile-component has.
-* Every `Limits` violation. Both recovery points rethrow it.
+* Every error of the display stages in `decodeLenient`: colour specification, palette, component
+  mapping, channel definitions, sYCC conversion. There is no recovery point after the codestream.
+  Damage in the codestream does not change these stages, because the planes keep the sizes and formats
+  of the header.
+* Every `Limits` violation. Both recovery points rethrow it, and `decodeLenient` refuses an excess
+  of up-sampled cells or output bytes from the channel shapes, like `decode`.
 * With `PPM`, invalid merged parameters of a tile. The packet headers belong to tile-parts by
   position, so no tile can be left out. For the same reason a broken tile-part ends the
   codestream instead of being skipped.
@@ -51,7 +60,8 @@ A missing tile decodes from zero coefficients, so it is mid-grey for unsigned co
 
 ## What is proved
 
-For every input (`Spec/Lenient.lean`, `Spec/LenientLocal.lean`):
+For every input (`Spec/Lenient.lean`, `Spec/LenientLocal.lean`, `Spec/LenientImage.lean`,
+`Spec/LenientWork.lean`):
 
 | Theorem | Statement |
 |---|---|
@@ -63,3 +73,15 @@ For every input (`Spec/Lenient.lean`, `Spec/LenientLocal.lean`):
 | `undamaged_tile` | A tile without damage has the strict reconstruction of its packets |
 | `lenient_output` | The output has the grids and formats of the header, within `maxWorkSamples` and `maxDecodedBytes` |
 | `report_bounded` | The report lists at most `maxRegions` regions |
+| `decodeLenient_of_strict` | If `decode` succeeds, `decodeLenient` gives the same display image and an empty report |
+| `decode_of_clean` | An empty report means that `decode` returns the same display image |
+| `decodeLenient_damaged` | If `decode` fails, a lenient display image has a non-empty report |
+| `decodeLenient_display_error` | If the codestream decodes strictly, an error of `decode` is the error of `decodeLenient` |
+| `decodeLenient_limit` | If `decode` exceeds a limit, `decodeLenient` fails |
+| `decodeLenient_output` | The display image and its planes stay within the limits, as for `decode` |
+| `parseHeader_within` | The header that lenient decoding uses is within the limits of strict parsing |
+| `lenient_work` | An image has at most `maxTiles` tiles. Each tile whose packets were read passed the check against `maxPackets`, and all tiles together have at most `maxCodingPasses` coding passes |
+
+`lenient_work` is about decodes that return an image. The step counts of `Spec/Resources` for the
+packet loop, Tier-1 and reconstruction assume a header from the strict parser. They are not yet
+proved for a lenient header, nor for lenient decodes that end with an error.

@@ -1,15 +1,19 @@
-import JPEG2000.Lenient
+import JPEG2000.LenientImage
 import Tests.Adversarial
 import Tests.Decode
 
 /-!
-# Lenient decoding (task 9.3; Plan.md §4 S5, §12)
+# Lenient decoding (tasks 9.3 and 9.3b; Plan.md §4 S5, §12)
 
 * valid streams, encoder-made and from the corpus: the strict image and an empty report;
 * one corrupt tile among four, in its packets, its tile-part header and its `Psot`: the other
   tiles keep their samples, and the report names the tile;
 * every truncation of a four-tile stream and of a JP2 file after its headers;
 * a corrupt code-block in a packet store;
+* packed packet headers (`PPM`, `PPT`) and packet lengths (`PLT`) with each kind of damage;
+* `decodeLenient`: the image of `decode` for JP2, palette, sYCC, ICC and opacity inputs, one damaged
+  tile in a JP2 file, and on the streams of `Tests/Adversarial.lean` the strict result or error
+  wherever only the codestream may be repaired;
 * limit violations and main-header errors stay errors.
 
 Streams are built from the records of `Tests/Adversarial.lean`. The checks compare against
@@ -21,6 +25,7 @@ namespace JPEG2000.Tests.Lenient
 open JPEG2000 JPEG2000.Marker JPEG2000.Header
 open JPEG2000.Lenient (Region Damage)
 open JPEG2000.Tests.Adversarial
+open JPEG2000.Tests.Image (be box cdef jp2WithColour)
 
 /-- All samples of an image, component by component. -/
 def samples (img : CodestreamImage) : Array (Array Int) := img.comps.map Decode.samplesOf
@@ -182,6 +187,242 @@ def blockCase : IO Nat := do
         (match x.region with | .codeBlock 0 0 2 _ 2 _ => true | _ => false))
   | _, _, _ => expect "code-block: outcomes" false
 
+/-! ## Packed packet headers and packet lengths -/
+
+/-- The packet headers and the packet bodies of the single tile of `baseStream nc`. -/
+def splitPackets (nc : Nat) : Option (ByteArray × ByteArray) := do
+  let d := baseBytes nc
+  let L : Limits := {}
+  let h ← (Header.parse L d).toOption
+  let tp ← h.tiles[0]?
+  let (g, c) ← (Progression.Layout.ofHeader h 0).toOption
+  let (precs, base, _) ← (Tier2.Packet.initPrecincts L g).toOption
+  let (buf, _) ← (Tier2.Packet.tileData d tp.tile).toOption
+  let body := Bytes.Reader.ofByteArray buf .tier2
+  let step (s : Tier2.Packet.LoopState × ByteArray × ByteArray) (p : Progression.PacketId) :
+      Except (Error × Tier2.Packet.LoopState) _ := do
+    let t ← Lenient.packetStep L c base true 0 s.1 p
+    let mid := s.1.body.pos + (t.hdrBytes - s.1.hdrBytes)
+    return (t, s.2.1 ++ buf.extract s.1.body.pos mid, s.2.2 ++ buf.extract mid t.body.pos)
+  let (_, heads, bodies) ← (Progression.forPackets g c.progression c.poc step
+    ({ precs, hdr := body, body }, .empty, .empty)).toOption
+  return (heads, bodies)
+
+/-- `PPM`, `PPT` and `PLT` streams with the packets of `four nc`. -/
+def packedHeaders : IO Nat := do
+  let mut fails := 0
+  for nc in [1, 3] do
+    let some (heads, bodies) := splitPackets nc | return ← expect "packed: split" false
+    let chunk (d : ByteArray) : ByteArray := ba (be 4 d.size) ++ d
+    -- A stream whose `PPM` chunks are `cs`, one per tile-part.
+    let ppm (cs : List ByteArray) (change : Nat → Part → Part := fun _ p => p) : Stream :=
+      { four nc (fun t p => change t { p with data := bodies }) with
+        extra := [(Code.PPM, ba [0] ++ cs.foldl (fun a c => a ++ chunk c) .empty)] }
+    let ppt (z : UInt8) (d : ByteArray) : Seg := (Code.PPT, ba [z] ++ d)
+    let at_ (t : Nat) (f : Part → Part) (u : Nat) (p : Part) : Part := if u = t then f p else p
+    -- A stream with one `PPT` per tile-part, then changed.
+    let pptS (change : Nat → Part → Part := fun _ p => p) : Stream :=
+      four nc fun t p => change t { p with data := bodies, segs := [ppt 0 heads] }
+    let all := List.replicate 4 heads
+    let short := heads.extract 0 (heads.size - 1)
+    let some good := (decodeCodestream {} (build (four nc))).toOption
+      | return ← expect "packed: reference" false
+    for (name, d) in [("PPM", build (ppm all)), ("PPT", build pptS)] do
+      fails := fails + (← same s!"{nc}: {name}" {} d)
+      fails := fails + (← expect s!"{nc}: {name} has the samples of the plain stream"
+        ((decodeCodestream {} d).toOption.any fun i => agreeing good i == [0, 1, 2, 3]))
+    -- PPM: the last two tile-parts are lost, so there are more chunks than tile-parts.
+    let two := { ppm all with parts := (ppm all).parts.take 2 }
+    fails := fails + (← damaged s!"{nc}: PPM, two tile-parts missing" nc (build two) [0, 1]
+      (· == [.codestream]))
+    fails := fails + (← damaged s!"{nc}: PPM, cut after two tile-parts" nc
+      (build { two with eoc := false }) [0, 1] (· == [.codestream, .codestream]))
+    -- PPM: a broken tile-part ends the codestream, because chunks belong to positions.
+    fails := fails + (← damaged s!"{nc}: PPM, tile 2 has a bad index" nc
+      (build (ppm all (at_ 2 ({ · with isot := 9 })))) [0, 1]
+      fun | [.tilePart _, .codestream] => true | _ => false)
+    fails := fails + (← damaged s!"{nc}: PPM, tile 1 has a PPT" nc
+      (build (ppm all (at_ 1 ({ · with segs := [ppt 0 heads] })))) [0]
+      fun | [.tilePart _, .codestream] => true | _ => false)
+    -- PPM: headers or bodies of one tile are damaged.
+    fails := fails + (← damaged s!"{nc}: PPM, headers of tile 2 cut" nc
+      (build (ppm [heads, heads, short, heads])) [0, 1, 3]
+      fun | [.packets 2 k] => k > 0 | _ => false)
+    fails := fails + (← damaged s!"{nc}: PPM, no headers for tile 0" nc
+      (build (ppm [.empty, heads, heads, heads])) [1, 2, 3] (· == [.packets 0 0]))
+    fails := fails + (← damaged s!"{nc}: PPM, headers left over in tile 2" nc
+      (build (ppm [heads, heads, heads ++ zeros 2, heads])) [0, 1, 2, 3]
+      (· == [.packets 2 (3 * nc)]))
+    fails := fails + (← damaged s!"{nc}: PPM, bodies of tile 1 cut" nc
+      (build (ppm all (at_ 1 ({ · with data := cut bodies (bodies.size - 5) })))) [0, 2, 3]
+      fun | [.packets 1 _] => true | _ => false)
+    -- PPM: chunks are missing or a tile cannot be left out.
+    fails := fails + (← fatal s!"{nc}: PPM, three chunks for four tile-parts" {}
+      (build (ppm (all.take 3))) (fun e => !e.isLimit && contains (toString e) "3 Nppm/Ippm chunks"))
+    let deeper : Seg := (Code.COD, Encode.Marker.serializeCOD
+      { (four nc).cod with style := { (four nc).cod.style with levels := 5 } })
+    fails := fails + (← fatal s!"{nc}: PPM, tile 1 has bad parameters" {}
+      (build (ppm all (at_ 1 ({ · with segs := [deeper] })))) (!·.isLimit))
+    -- Without PPM the same tile is left out.
+    fails := fails + (← damaged s!"{nc}: tile 1 has bad parameters" nc
+      (build (four nc (at_ 1 ({ · with segs := [deeper] })))) [0, 2, 3] (· == [.tile 1]))
+    -- PPT: an ambiguous order makes the tile unusable.
+    fails := fails + (← damaged s!"{nc}: PPT, repeated Zppt in tile 1" nc
+      (build (pptS (at_ 1 ({ · with segs := [ppt 3 heads, ppt 3 heads] })))) [0, 2, 3] (· == [.tile 1]))
+    -- PPT: other errors of the tile-part count keep the headers.
+    fails := fails + (← damaged s!"{nc}: PPT, tile 1 declares three tile-parts" nc
+      (build (pptS (at_ 1 ({ · with tnsot := 3 })))) [0, 1, 2, 3] (· == [.tile 1]))
+    fails := fails + (← damaged s!"{nc}: PPT, headers of tile 3 cut" nc
+      (build (pptS (at_ 3 ({ · with segs := [ppt 0 short] })))) [0, 1, 2]
+      fun | [.packets 3 k] => k > 0 | _ => false)
+    fails := fails + (← damaged s!"{nc}: PPT, headers left over in tile 0" nc
+      (build (pptS (at_ 0 ({ · with segs := [ppt 1 (zeros 1), ppt 0 heads] })))) [0, 1, 2, 3]
+      (· == [.packets 0 (3 * nc)]))
+    fails := fails + (← damaged s!"{nc}: PPT without data in tile 2" nc
+      (build (pptS (at_ 2 ({ · with segs := [ppt 0 .empty] })))) [0, 1, 3]
+      fun | [.tilePart _] => true | _ => false)
+    -- PLT data is not needed for decoding.
+    let plt (l : List UInt8) : Seg := (Code.PLT, ba l)
+    let withPlt (l : List Seg) := build (four nc (at_ 2 ({ · with segs := l })))
+    fails := fails + (← same s!"{nc}: PLT" {} (withPlt [plt [1, 7], plt [0, 5, 6]]))
+    fails := fails + (← damaged s!"{nc}: PLT, repeated Zplt" nc (withPlt [plt [0, 5], plt [0, 6]])
+      [0, 1, 2, 3] (· == [.tile 2]))
+    fails := fails + (← fatal s!"{nc}: PLT, more lengths than the packet limit" { maxPackets := 200 }
+      (withPlt [plt (0 :: List.replicate 201 1)])
+      (· matches .limitExceeded ⟨.marker, _⟩ .packets 201 200))
+  -- `readTile` gives the tile up if its header stream cannot be assembled. Header parsing refuses
+  -- such streams earlier, so the check calls it without the chunk indices.
+  let some (heads, bodies) := splitPackets 1 | return fails + 1
+  let s := { four 1 (fun _ p => { p with data := bodies }) with
+    extra := [(Code.PPM, (List.replicate 4 heads).foldl (fun a c => a ++ ba (be 4 c.size) ++ c) (ba [0]))] }
+  let d := build s
+  let .ok h := Header.parse {} d | return fails + (← expect "readTile: header" false)
+  let some tp := h.tiles[1]? | return fails + (← expect "readTile: tile" false)
+  fails := fails + (← expect "readTile without chunk indices"
+    (match Lenient.readTile {} h d tp #[] 0 {} with
+      | .ok (none, r) => r.regions.map (·.region) == #[.tile 1]
+      | _ => false))
+  return fails
+
+/-! ## Display -/
+
+/-- The samples of a display channel, with depth and sign. -/
+def channelSamples (c : Channel) : Nat × Bool × Array (Option Int) :=
+  (c.depth, c.signed, (Array.range (c.plane.width * c.plane.height)).map c.get?)
+
+/-- Everything in a display image except the raw planes. -/
+def shown (i : Image) :=
+  ((i.width, i.height, i.x0, i.y0), i.space, i.channels.map channelSamples,
+    i.alpha.map channelSamples, i.premultiplied, i.other.map channelSamples,
+    i.iccProfile.map (·.data))
+
+/-- `decodeLenient` returns the image of `decode` and an empty report. -/
+def sameDisplay (name : String) (d : ByteArray) (opts : DecodeOptions := {}) (L : Limits := {}) :
+    IO Nat := do
+  match decode L d opts, decodeLenient L d opts with
+  | .ok a, .ok b =>
+    expect s!"{name}: display, lenient = strict"
+      (b.damage.clean && shown a == shown b.image && samples a.decoded == samples b.image.decoded)
+  | a, b => expect s!"{name}: display, strict ok {a.isOk}, lenient ok {b.isOk}" false
+
+/-- Both display decoders fail with the same error, which `ok` accepts. -/
+def sameError (name : String) (d : ByteArray) (ok : Error → Bool) (L : Limits := {})
+    (opts : DecodeOptions := {}) : IO Nat := do
+  match decode L d opts, decodeLenient L d opts with
+  | .error a, .error b =>
+    if !(a == b && ok a) then IO.println s!"  strict {a}\n  lenient {b}"
+    expect name (a == b && ok a)
+  | a, b => expect s!"{name}: strict ok {a.isOk}, lenient ok {b.isOk}" false
+
+/-- The tiles of a 32 × 32 display image of 2 × 2 tiles in which all channels agree. -/
+def agreeingDisplay (a b : Image) : List Nat :=
+  let (ca, cb) := (a.channels ++ a.alpha.toArray, b.channels ++ b.alpha.toArray)
+  (List.range 4).filter fun t => ca.size == cb.size && (ca.zip cb).all fun (x, y) =>
+    (List.range 256).all fun i =>
+      let k := (t / 2 * 16 + i / 16) * 32 + (t % 2 * 16 + i % 16)
+      x.get? k == y.get? k && (x.get? k).isSome
+
+/-- `decodeLenient` on JP2 files. -/
+def display : IO Nat := do
+  let mut fails := 0
+  -- A palette that maps the 8-bit samples to three different columns.
+  let table := (List.range 256).flatMap fun i => [255 - i, i, i * 7 % 256].map (·.toUInt8)
+  let palette := box "pclr" (be 2 256 ++ [3, 7, 7, 7] ++ table) ++
+    box "cmap" [0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 1, 2]
+  let opacity := cdef [(0, 0, 1), (1, 0, 2), (2, 1, 0)]
+  let icc := box "colr" ([2, 0, 0] ++ List.replicate 40 7)
+  let kinds : List (String × Nat × List UInt8 × Nat) :=
+    [("grey", 1, colr 17, 1), ("sRGB", 3, colr 16, 3), ("sYCC", 3, colr 18, 3),
+      ("palette", 1, colr 16 ++ palette, 3), ("palette, sYCC", 1, colr 18 ++ palette, 3),
+      ("opacity", 3, icc ++ opacity, 2)]
+  for (name, nc, colour, channels) in kinds do
+    let file (cs : ByteArray) := jp2WithColour 32 32 nc 7 colour cs
+    let good := file (build (four nc))
+    let .ok ref := decode {} good | fails := fails + (← expect s!"display {name}: reference" false)
+    fails := fails + (← expect s!"display {name}: channels" (ref.channels.size == channels))
+    for (o, opts) in [("", {}), (", reduced", { reduce := 1 }), (", no palette", { applyPalette := false }),
+        (", no conversion", { convertSycc := false })] do
+      fails := fails + (← sameDisplay s!"display {name}{o}" good opts)
+    -- One damaged tile in the file: the report names it, and the others are displayed.
+    let bad := file (build (four nc fun t p => if t = 2 then { p with data := .empty } else p))
+    match decode {} bad, decodeLenient {} bad with
+    | .error e, .ok out =>
+      fails := fails + (← expect s!"display {name}: damaged tile" (
+        out.damage.regions == #[⟨.packets 2 0, e⟩] && agreeingDisplay ref out.image == [0, 1, 3] &&
+        out.image.width == 32 && out.image.space == ref.space &&
+        out.image.iccProfile.map (·.data) == ref.iccProfile.map (·.data)))
+    | a, b => fails := fails + (← expect
+        s!"display {name}: damaged tile: strict ok {a.isOk}, lenient ok {b.isOk}" false)
+    -- A file that ends in the last tile: the ranges of the JP2 header are still right.
+    match decodeLenient {} (cut good (good.size - 12)) with
+    | .ok out =>
+      fails := fails + (← expect s!"display {name}: cut file" (
+        (out.damage.regions[0]?.map (·.region)) == some .container &&
+        (agreeingDisplay ref out.image).take 3 == [0, 1, 2] && out.image.space == ref.space &&
+        out.image.iccProfile.map (·.data) == ref.iccProfile.map (·.data)))
+    | .error e => fails := fails + (← expect s!"display {name}: cut file: {e}" false)
+    -- The damaged file is refused when the display exceeds a limit.
+    for L in [({ maxDecodedBytes := 1024 * max nc channels - 1 } : Limits), { maxImageArea := 1023 }] do
+      match decodeLenient L bad with
+      | .error e => fails := fails + (← expect s!"display {name}: limit, got {e}" e.isLimit)
+      | .ok _ => fails := fails + (← expect s!"display {name}: limit ignored" false)
+  fails := fails + (← sameDisplay "display raw" (build (four 3)))
+  -- A palette whose totals exceed a limit, over a damaged tile: refused by the display check.
+  let wide (n : Nat) := jp2WithColour 32 32 1 7 (colr 16 ++ box "pclr" (be 2 2 ++ [3, 7, 7, 7, 1, 2, 3, 4, 5, 6]) ++
+    box "cmap" ((List.replicate n [0, 0, 1, 0]).flatten))
+    (build (four 1 fun t p => if t = 1 then { p with data := .empty } else p))
+  match decodeLenient { maxDecodedBytes := 4096 } (wide 4), decodeLenient { maxDecodedBytes := 4096 } (wide 5) with
+  | .ok out, .error e => fails := fails + (← expect s!"display: 5 mapped channels: {e}"
+      (out.damage.total == 1 && e matches .limitExceeded ⟨.color, _⟩ .decodedBytes 5120 4096))
+  | a, b => fails := fails + (← expect
+      s!"display: mapped channels: ok {a.isOk}, {b.isOk}" false)
+  -- Errors of the boxes and of the colour stage.
+  let g := build (four 1)
+  fails := fails + (← sameError "display: cmap component" (jp2WithColour 32 32 1 7
+    (colr 16 ++ box "pclr" (be 2 1 ++ [1, 7, 9]) ++ box "cmap" [0, 9, 1, 0]) g) (·.stage == .color))
+  fails := fails + (← sameError "display: palette cut" (jp2WithColour 32 32 1 7
+    (colr 16 ++ box "pclr" (be 2 9 ++ [1, 7, 9]) ++ box "cmap" [0, 0, 1, 0]) g) (·.stage == .box))
+  return fails
+
+/-- The adversarial streams through both display decoders. A strict image comes back
+unchanged. A strict limit error is an error. An error of the colour stage, which comes after the
+whole codestream, is the same error. Everything else is an error or a reported damage. -/
+def adversarial : IO Nat := do
+  let mut fails := 0
+  for (cls, cs) in classes do
+    for c in cs do
+      -- Under the default limits only the palette files, whose early refusal is of interest.
+      for L in Limits.strict :: (if cls == "palette" then [({} : Limits)] else []) do
+        let ok := match decode L c.data, decodeLenient L c.data with
+          | .ok a, .ok b => b.damage.clean && a.width == b.image.width && a.height == b.image.height &&
+              a.channels.size == b.image.channels.size &&
+              (a.interleaved8 L).toOption.map (·.data) == (b.image.interleaved8 L).toOption.map (·.data)
+          | .ok _, .error _ => false
+          | .error e, .ok b => !e.isLimit && e.stage != .color && !b.damage.clean
+          | .error e, .error e' => e.stage != .color || e == e'
+        if !ok then fails := fails + (← expect s!"adversarial, {c.name}" false)
+  return fails
+
 /-- Corpus streams of all feature classes; skipped without the corpus. -/
 def corpus : IO Nat := do
   if !(← Decode.inputDir.pathExists) then
@@ -227,6 +468,9 @@ def run : IO Nat := do
   fails := fails + (← tileCases)
   fails := fails + (← truncation)
   fails := fails + (← blockCase)
+  fails := fails + (← packedHeaders)
+  fails := fails + (← display)
+  fails := fails + (← adversarial)
   let d := build (four 1)
   fails := fails + (← fatal "limit: image area" { maxImageArea := 1023 } d Error.isLimit)
   fails := fails + (← fatal "limit: tiles" { maxTiles := 3 } d Error.isLimit)
