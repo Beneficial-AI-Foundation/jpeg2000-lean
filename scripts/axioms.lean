@@ -596,6 +596,12 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.MCT.map3_get
 #print axioms JPEG2000.MCT.map1Cells_eq
 #print axioms JPEG2000.MCT.map1_eq_fast
+#print axioms JPEG2000.MCT.sat_eq_fast
+#print axioms JPEG2000.MCT.rctSample_eq_fast
+#print axioms JPEG2000.MCT.rctFits_eq
+#print axioms JPEG2000.MCT.map3Cells_eq
+#print axioms JPEG2000.MCT.map3_eq_fast
+#print axioms JPEG2000.ReversibleDispatch.colourFits_eq_fast
 #print axioms JPEG2000.Spec.MCT.rctInv_rctFwd
 #print axioms JPEG2000.Spec.MCT.rctFwd_rctInv
 #print axioms JPEG2000.Spec.MCT.ictInv_ictFwd
