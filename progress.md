@@ -18,7 +18,7 @@ Design document: Plan.md
 
 ## Current wave
 
-Wave 47 (started 2026-12-23, all in worktrees; integration checkout `/home/agent/orca/workspaces/jpeg2000-lean/sablefish`): 8.2h2, 8.2m, 8.2n, 9.8.
+Wave 47 (started 2026-12-23, all in worktrees; integration checkout `/home/agent/orca/workspaces/jpeg2000-lean/sablefish`): 8.2h2, 8.2m (integrated), 8.2n, 9.8.
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -318,7 +318,7 @@ Plan.md §7 row 8, §6. Exit: **M8**: the §6 targets met on the benchmark set, 
 | 8.2j | Reversible colour transform: 58 % of movie_00000 (107 of 187 ms; 3.63× OpenJPEG). Give the checked RCT the 8.2e treatment (fixed-width rows, direct plane access); keep C7/C9 statements | 8.2e, 8.2f | `JPEG2000/ReversibleDispatch.lean`, `JPEG2000/MCT.lean` and the live RCT module, matching `Spec/*` | wt | done (2026-12-23) |
 | 8.2k | Tier-1 is the top cost on most files (92 % of test_lossless, 71 % of p1_03, 62 % of zoo1, 54 % of kodak). Profile the compiled passes and MQ loop at instruction level, then land what measures faster (candidates: MQ state in registers across a stripe, skipping insignificant stripe columns, `USize` indexing, `fillRow` through `storeCell`); keep C2/C3 statements | 8.2d3, 8.2f | `JPEG2000/MQ.lean`, `JPEG2000/Tier1/*`, `Spec/MQEquiv.lean`, `Spec/Tier1Equiv/*` | wt | done (2026-12-23) |
 | 8.2l | Output packing and placement: `Image.interleaved8` takes 1290 of 5092 ms on issue19517-8 r1 and 196 of 2021 ms on zoo1; `NativeOutput.writeTile` reads `planes[i]` while the array holds it, so each component plane is copied once more. Write interleaved bytes with unboxed loops and take planes out of the array first; keep the public API and resource statements | 8.2f | `JPEG2000/Image.lean`, `JPEG2000/NativeOutput.lean`, matching `Spec/*` | wt | done (2026-12-23) |
-| 8.2m | `TileDispatch.sources` keeps the plane array while `colour` writes in place, so `map3Cells` first copies the planes (about 5 % of the remaining movie_00000 instructions): hand the planes over uniquely. 8.2l found that the finished task and the later `saturated out` still hold the tile, so this may need a change in `withTilesPar` too; drop the task if uniqueness cannot be had cheaply | 8.2j, 8.2l | `JPEG2000/TileDispatch.lean`, matching `Spec/*` | wt | doing (2026-12-23) |
+| 8.2m | `TileDispatch.sources` keeps the plane array while `colour` writes in place, so `map3Cells` first copies the planes (about 5 % of the remaining movie_00000 instructions): hand the planes over uniquely. 8.2l found that the finished task and the later `saturated out` still hold the tile, so this may need a change in `withTilesPar` too; drop the task if uniqueness cannot be had cheaply | 8.2j, 8.2l | `JPEG2000/TileDispatch.lean`, matching `Spec/*` | wt | done (2026-12-23: peak memory gain; the 5 % was a callgrind artefact) |
 | 8.2n | Clean-up after 8.2i: `JPEG2000/DWT97.lean` reaches private lemmas of `DWT53.lean` through the local macro `dwt53%` and repeats its row/column closed-form proofs. Move the shared loads, stores and closed forms to one module with public lemmas; no behaviour change, timings unchanged | 8.2i | `JPEG2000/DWT53.lean`, `JPEG2000/DWT97.lean`, new shared module, registry lines | wt | doing (2026-12-23) |
 | 8.4 | M8 check | 8.1b2, 8.1c, 8.2a, 8.2d3, 8.2b1, 8.2b2, 8.2c, 8.2e, 8.2f, 8.2g, 8.2h–8.2n, 8.3b, 8.3c | — | solo | todo |
 The phase 8 base commit `ab81f99` passed both hosted CI runs (45823440639 and 45823448402), including both Linux, macOS and corpus jobs.
@@ -648,6 +648,8 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 * 8.2k: `@[csimp]` affects only code compiled after it, so callers compiled earlier need restated copies with their own csimp. An `@[inline]` step returning a nested structure can still allocate: destructure and rebuild it flat (`⟨⟨a, c, …⟩, fl, mags⟩`; 2997 M → 1958 M instructions on test_lossless). "maximum recursion depth" on large register terms: get the existential step lemma before `unfold`, then `simp only` with it. Hygiene wants every new public theorem in `scripts/axioms.lean`, helpers included.
 * 8.2k, measured and dropped (do not repeat): skipping empty stripe columns in the SP/MR kernels (0–8 % slower); 4-row unrolled columns (15–35 % slower, they allocate); a single range check in `publish` (at most 1 %).
 
+* 8.2m: on aarch64, callgrind can charge a self-recursive loop to a runtime function called in its first iteration (`lean_copy_sarray`): check the `memcpy` self cost before believing a copy is expensive. A value read from a `Task` is never exclusive, so its first in-place write always copies; dropping other references still lowers peak memory. To release an array before a call, pass the emptied array to a `@[noinline]` function, or the compiler may move the pure `let` past the call.
+
 ## Decisions and deviations from the design document
 * 2026-12-12 — Recovered the parked wave 41 (local only, never pushed): commits for 8.1b1, 8.2b1, 8.2d1 and the uncommitted 8.3a merge, plus its ledger. Completed the merge, registered `Spec.Parallel` and 8 unlisted theorems, merged `origin/main` (Phases 0–7, 10 and docs, all merged). Gate green. PR #7 had merged empty, so Phase 8 gets a new PR.
 
@@ -768,6 +770,8 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 * 8.2k: Tier-1 passes run as register kernels (`MQKernel.lean`, `Tier1/Kernel.lean`: MQ/raw reader state in loop variables, `USize` indices, branch-free MQ selection; each pass checks its ranges once and falls back to the reference pass), `@[csimp]`, C2/C3 statements unchanged. Tier-1 −33 to −41 %. Vertically causal SP, cleanup and raw SP still run the old code; packed 4-row flag words were not prototyped. Neither is needed for M8 on the present set.
 * End of wave 46 (8.2i–8.2l; one thread, 3 runs, whole-process time, no agents running but load 4–6, `docs/performance.md`): all 16 benchmark cells under 2× OpenJPEG, 1.07× (movie_00000) to 1.85× (p1_03). M8 also asks for faster than OpenJPEG with parallel tasks: 8.1b2 and 8.4 check that.
 
+* 8.2m: `sourcesFast` (`@[csimp] sources_eq_fast`) empties the first three plane slots before the colour stage. The three plane copies cost only 0.16 % of instructions on movie_00000, so time is unchanged; peak memory −29 % serial, −17 % default mode with one thread, −9 % with four (movie_00000), at most 5 % elsewhere. Default mode keeps the copies, which come from the runtime's marking of task results.
+
 ## Blocked / questions for the human
 
 * (2026-12-23, from 9.7) Should strict mode reject codestreams with missing tiles? Today they decode, with the missing area at the DC offset (OpenJPEG leaves zeros). Kept as is until answered.
@@ -854,3 +858,4 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 * 2026-12-23 — wave 46 (phase 8, PR #11, cont.): 8.2l integrated (packing 10–12× faster). Gate: 38 suites, hygiene OK (1869 theorems), class 1 52/52, jp2 9/9, segments/coefficients 32/32. 8.2i, 8.2k still running
 * 2026-12-23 — wave 46 (phase 8, PR #11, cont.): 8.2i integrated (inverse 9/7 stage 3.4–4.7× faster); new task 8.2n. Benchmark set now 1.29×–2.73× OpenJPEG. Gate: 38 suites, hygiene OK (1870 theorems), class 1 52/52, jp2 9/9, segments/coefficients 32/32. 8.2k still running
 * 2026-12-23 — wave 46 (phase 8, PR #11, end): 8.2k integrated (Tier-1 −33 to −41 %); wave complete (8.2i, 8.2j, 8.2k, 8.2l done; new tasks 8.2m, 8.2n). Benchmark set 1.07×–1.85× OpenJPEG, one thread. Gate: 38 suites, hygiene OK (1943 theorems), class 1 52/52, jp2 9/9, segments/coefficients 32/32
+* 2026-12-23 — wave 47 (phases 8 and 9, PR #11, partial): 8.2m integrated (peak memory; no time gain). Gate: 38 suites, hygiene OK, class 1 52/52, jp2 9/9, segments/coefficients 32/32. 8.2h2, 8.2n, 9.8 still running
