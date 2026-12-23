@@ -18,7 +18,7 @@ Design document: Plan.md
 
 ## Current wave
 
-Wave 47 (started 2026-12-23, all in worktrees; integration checkout `/home/agent/orca/workspaces/jpeg2000-lean/sablefish`): 8.2h2 (integrated), 8.2m (integrated), 8.2n (integrated), 9.8.
+(empty)
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -341,12 +341,13 @@ Plan.md §7 row 9, §8.6–8.7. Exit: **M9**: no crash or limit escape in N CPU-
 | 9.2 | Adversarial stream per OpenJPEG/JasPer CVE class | 6.2 | `Tests/adversarial/`, `Tests/Adversarial.lean` | new | done (2026-12-22) |
 | 9.3 | Lenient mode + conservativity theorem (lenient = strict on valid streams) | 7.1e | `JPEG2000/Lenient.lean`, `Spec/Lenient.lean` | new | todo |
 | 9.4 | Independent kernel re-check (lean4lean, as safe-pdf) | 7.5 | `scripts/lean4lean-check.sh` | new | todo |
-| 9.8 | BUG A1 (found by 9.2, `docs/adversarial.md`; violates Plan §3 rule 3): `Progression.iterationWork` → `Volume.re` recomputes `Layout.maxLevels` (a pass over all components) for every component of every POC volume, before the `maxPackets` check it feeds. 3.0 CPU s for a 9 KB file, about 3 CPU hours extrapolated for a 100 KB file under default limits. Compute `maxLevels` once per tile (also wherever the traversal itself uses it), prove equality with the reference, keep C5/C9/resource statements; raise the scaled `POC: 32 volumes over 1024 components` case | 9.2 | `JPEG2000/Progression.lean`, `JPEG2000/Tier2/Packet.lean`, matching `Spec/*`, `Tests/Adversarial.lean`, `docs/adversarial.md` | wt | doing (2026-12-23) |
+| 9.8 | BUG A1 (found by 9.2, `docs/adversarial.md`; violates Plan §3 rule 3): `Progression.iterationWork` → `Volume.re` recomputes `Layout.maxLevels` (a pass over all components) for every component of every POC volume, before the `maxPackets` check it feeds. 3.0 CPU s for a 9 KB file, about 3 CPU hours extrapolated for a 100 KB file under default limits. Compute `maxLevels` once per tile (also wherever the traversal itself uses it), prove equality with the reference, keep C5/C9/resource statements; raise the scaled `POC: 32 volumes over 1024 components` case | 9.2 | `JPEG2000/Progression.lean`, `JPEG2000/Tier2/Packet.lean`, matching `Spec/*`, `Tests/Adversarial.lean`, `docs/adversarial.md` | wt | done (2026-12-23) |
 | 9.9 | BUG A2 (found by 9.2): code-blocks with 37 bit-planes and no data select the wide Tier-1 path (about 30 times slower) and `maxCodingPasses` ignores block area: 2.1 s for a 338-byte 512×512 stream, about 35 min extrapolated at `maxImageArea`. Bound area-weighted work or skip blocks with no codeword bytes cheaply; keep C3/C9 and resource statements | 9.2 | wide Tier-1 modules, `JPEG2000/Limits.lean` if needed, matching `Spec/*`, `Tests/Adversarial.lean`, `docs/adversarial.md` | wt | todo |
 | 9.10 | A3 (found by 9.2, minor): `Color.mapSource` checks a running total, so 256 palette channels are built (3.7 s, about 1 GiB calculated) before `limitExceeded workSamples`; check the known final total first | 9.2 | `JPEG2000/Color.lean`, matching `Spec/*`, `Tests/Adversarial.lean`, `docs/adversarial.md` | wt | todo |
 | 9.11 | Fuzz harness follow-ups of 9.7: `opjDiff` compares `decodeCodestreamNarrow` (not the public decoder; its exact-rational 9/7 fallback stalls `--opj` for minutes, seed 700 case 1135) — compare `decodeCodestream`, and count the known groups A, B, D of `docs/fuzz-findings.md` separately. Add its two small streams as regression tests. Bound `decodeCodestreamNarrow` or document it as unsafe for untrusted input | 9.7 | `Fuzz/Main.lean`, `Tests/FuzzRegressions.lean`, docstring in `JPEG2000/Decode.lean` | wt | todo |
 | 9.12 | Public S3 totals for the compiled decoder: the combined native bound and `PublicAPI` still add up the reference meters. Compose the `Spec.Resources.Compiled` bounds (8.2h1–8.2h3) into one total for the code that runs, and meter `readBodyFast` and `blitRowFast` (8.2c) | 8.2h1, 8.2h3 | `Spec/Resources/*`, `docs/resources.md` | wt | todo |
-| 9.5 | M9 check (fuzz campaign) | 9.1–9.4, 9.7–9.12 | — | solo | todo |
+| 9.13 | A4 (found by 9.8, `docs/adversarial.md`): work is constant per tile × component × resolution and the default limits allow about 138 M of those: 264 CPU s for a 90 KB file (256 tiles × 16384 empty components × 33 resolutions). `checkGeometry` bounds tiles × components only. Count tile-component-resolutions against `maxCodeBlocks` before `Header.checkWork` does per-resolution work (see Decisions); every corpus, conformance and benchmark stream must still be accepted. Also update the stale `preflight`/`volumeBudget` meters in `Spec/Resources/PacketLocalWork.lean` | 9.8 | `JPEG2000/Header.lean`, matching `Spec/*`, `Tests/Adversarial.lean`, `docs/adversarial.md`, `docs/resources.md` | wt | todo |
+| 9.5 | M9 check (fuzz campaign) | 9.1–9.4, 9.7–9.13 | — | solo | todo |
 Exit criterion checked: [ ]
 
 ## Phase 10 — safe-pdf integration
@@ -655,6 +656,8 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 
 * 8.2n: moving a hot loop to another module can cost speed with identical Lean code, because the C compiler no longer inlines it across files (+2.3 % on issue19517-8 r2): an otherwise unused `@[specialize K]` parameter puts a copy in the caller's C file. Small files hide it; check a large one. State "compiled = reference" as one closed-form relation with an `agree` lemma, so each reference side needs only a few lines.
 
+* 9.8: a budget that counts packets does not bound loops over things that have none: test with components that are empty in the tile (`XRsiz` = 255, image offset 1). `@[csimp]` cannot swap a function generic over `[Monad m]` if the proof needs `LawfulMonad`: swap its `Except` caller. To reorder work before a `mergeSort`, prove the lists are permutations and the keys injective, then `List.Perm.eq_of_pairwise`.
+
 ## Decisions and deviations from the design document
 * 2026-12-12 — Recovered the parked wave 41 (local only, never pushed): commits for 8.1b1, 8.2b1, 8.2d1 and the uncommitted 8.3a merge, plus its ledger. Completed the merge, registered `Spec.Parallel` and 8 unlisted theorems, merged `origin/main` (Phases 0–7, 10 and docs, all merged). Gate green. PR #7 had merged empty, so Phase 8 gets a new PR.
 
@@ -781,6 +784,9 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 
 * 8.2n: `JPEG2000/DWTLines.lean` holds the word loads, stores and level loops for both transforms, parameterised by the line kernel (`idwtWord_eq` for any kernel); `dwt53%` is gone. Instructions: 5/3 unchanged (+0.02 %), 9/7 −2.5 %. The older reference loops stay once per transform, since `Spec/Resources` and `Spec/DWTPlane` unfold them by name.
 
+* 9.8: the fault was wider than filed: `forPackets` also scanned every component per layer and volume, which `maxPackets` never charged for empty components (49 KB, no POC: over 59 CPU s). `ProgressionIndex.lean` evaluates precinct counts once per tile and visits only non-empty entries, `@[csimp]`, errors and totals identical. The worst A1 files drop from over a minute to under 0.1 s; the slowest related file found takes 11.5 s (4000 tiles × 1000 empty components).
+* 9.13 (decided 2026-12-23, orchestrator): the default limits will also bound tiles × components × resolutions, with `maxCodeBlocks` as the ceiling. Plan §3 rule 3 requires every declared size to be bounded; only streams declaring millions of tile-component-resolutions are newly refused, with `limitExceeded`. Callers can raise the limit.
+
 ## Blocked / questions for the human
 
 * (2026-12-23, from 9.7) Should strict mode reject codestreams with missing tiles? Today they decode, with the missing area at the DC offset (OpenJPEG leaves zeros). Kept as is until answered.
@@ -870,3 +876,4 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 * 2026-12-23 — wave 47 (phases 8 and 9, PR #11, partial): 8.2m integrated (peak memory; no time gain). Gate: 38 suites, hygiene OK, class 1 52/52, jp2 9/9, segments/coefficients 32/32. 8.2h2, 8.2n, 9.8 still running
 * 2026-12-23 — wave 47 (phases 8 and 9, PR #11, cont.): 8.2h2 integrated (cost bounds for the compiled loops, five groups); new task 9.12. Gate: 38 suites, hygiene OK, class 1 52/52, jp2 9/9, segments/coefficients 32/32. 8.2n, 9.8 still running
 * 2026-12-23 — wave 47 (phases 8 and 9, PR #11, cont.): 8.2n integrated (shared line loops). Gate: 38 suites, hygiene OK, class 1 52/52, jp2 9/9, segments/coefficients 32/32. 9.8 still running
+* 2026-12-23 — wave 47 (phases 8 and 9, PR #11, end): 9.8 integrated (POC and empty-component scans); wave complete (8.2h2, 8.2m, 8.2n, 9.8 done); new tasks 9.12, 9.13. Gate: 38 suites (adversarial: 220 streams), hygiene OK (2033 theorems), class 1 52/52, jp2 9/9, segments/coefficients 32/32
