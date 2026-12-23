@@ -18,7 +18,7 @@ Design document: Plan.md
 
 ## Current wave
 
-Wave 49 (started 2026-12-23; integration checkout `/home/agent/orca/workspaces/jpeg2000-lean/sablefish`), all in worktrees: 8.2h3 (integrated), 9.10 (integrated), 9.11 (integrated), 9.14 (integrated); added when slots freed up: 9.3 (integrated), 9.15 (integrated), 9.16, 9.17, 9.4, 9.3b.
+Wave 49 (started 2026-12-23; integration checkout `/home/agent/orca/workspaces/jpeg2000-lean/sablefish`), all in worktrees: 8.2h3 (integrated), 9.10 (integrated), 9.11 (integrated), 9.14 (integrated); added when slots freed up: 9.3 (integrated), 9.15 (integrated), 9.16, 9.17, 9.4 (integrated), 9.3b.
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -342,7 +342,7 @@ Plan.md §7 row 9, §8.6–8.7. Exit: **M9**: no crash or limit escape in N CPU-
 | 9.2 | Adversarial stream per OpenJPEG/JasPer CVE class | 6.2 | `Tests/adversarial/`, `Tests/Adversarial.lean` | new | done (2026-12-22) |
 | 9.3 | Lenient mode + conservativity theorem (lenient = strict on valid streams) | 7.1e | `JPEG2000/Lenient.lean`, `Spec/Lenient*.lean`, `Tests/Lenient.lean`, `docs/deviations-from-spec.md` | wt | done (2026-12-23) |
 | 9.3b | Lenient JP2 display decode: factor the colour and compose step out of `Image.decode`, add `decodeLenient` with the conservativity theorem of 9.3. Tests for the PPM, PPT and PLT recovery branches of `Lenient.lean`. State the packet and Tier-1 work bounds for the lenient path | 9.3, 9.15 | `JPEG2000/Image.lean`, `JPEG2000/Lenient*.lean`, `Spec/Lenient*.lean`, `Tests/Lenient.lean`, `docs/deviations-from-spec.md`, `scripts/closure.lean` | wt | doing (2026-12-23) |
-| 9.4 | Independent kernel re-check (lean4lean, as safe-pdf) | 7.5 | `scripts/lean4lean-check.sh`, `docs/verification.md` | wt | doing (2026-12-23) |
+| 9.4 | Independent kernel re-check (lean4lean, as safe-pdf) | 7.5 | `scripts/lean4lean-check.sh`, `docs/verification.md` | wt | done (2026-12-23) |
 | 9.8 | BUG A1 (found by 9.2, `docs/adversarial.md`; violates Plan §3 rule 3): `Progression.iterationWork` → `Volume.re` recomputes `Layout.maxLevels` (a pass over all components) for every component of every POC volume, before the `maxPackets` check it feeds. 3.0 CPU s for a 9 KB file, about 3 CPU hours extrapolated for a 100 KB file under default limits. Compute `maxLevels` once per tile (also wherever the traversal itself uses it), prove equality with the reference, keep C5/C9/resource statements; raise the scaled `POC: 32 volumes over 1024 components` case | 9.2 | `JPEG2000/Progression.lean`, `JPEG2000/Tier2/Packet.lean`, matching `Spec/*`, `Tests/Adversarial.lean`, `docs/adversarial.md` | wt | done (2026-12-23) |
 | 9.9 | BUG A2 (found by 9.2): code-blocks with 37 bit-planes and no data select the wide Tier-1 path (about 30 times slower) and `maxCodingPasses` ignores block area: 2.1 s for a 338-byte 512×512 stream, about 35 min extrapolated at `maxImageArea`. Bound area-weighted work or skip blocks with no codeword bytes cheaply; keep C3/C9 and resource statements | 9.2 | wide Tier-1 modules, `JPEG2000/Limits.lean` if needed, matching `Spec/*`, `Tests/Adversarial.lean`, `docs/adversarial.md` | wt | done (2026-12-23) |
 | 9.10 | A3 (found by 9.2, minor): `Color.mapSource` checks a running total, so 256 palette channels are built (3.7 s, about 1 GiB calculated) before `limitExceeded workSamples`; check the known final total first | 9.2 | `JPEG2000/Color.lean`, matching `Spec/*`, `Tests/Adversarial.lean`, `docs/adversarial.md` | wt | done (2026-12-23) |
@@ -686,6 +686,9 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 
 * 9.15: to move a late check forward without changing any error, run the same stages on sizes only, prove that run equal to the real one, and swap it in with `@[csimp]`: no downstream proof needs an edit. `simp only [h, ↓reduceIte]` can miss an `if` whose `Decidable` instance contains an unreduced projection: state the unfolded form over constructor fields as a lemma. An agent's background commands can outlive its report: check `/proc/*/cwd` before removing a worktree.
 
+* 9.4: `.olean.private` cannot be read alone: use `readModuleDataParts` on all parts, otherwise it segfaults. Too low a `ulimit -v` can appear as "failed to read file", which must not count as a rejection. In bash, `{ time ( exec cmd ); }` prints no timing: add inner braces. `lean -o` on a file outside the current directory needs `--root=DIR`.
+* Never signal a process by a script name other projects share (safe-pdf also has `lean4lean-check.sh`): check its `/proc/<pid>/cwd` first.
+
 ## Decisions and deviations from the design document
 * 2026-12-12 — Recovered the parked wave 41 (local only, never pushed): commits for 8.1b1, 8.2b1, 8.2d1 and the uncommitted 8.3a merge, plus its ledger. Completed the merge, registered `Spec.Parallel` and 8 unlisted theorems, merged `origin/main` (Phases 0–7, 10 and docs, all merged). Gate green. PR #7 had merged empty, so Phase 8 gets a new PR.
 
@@ -838,6 +841,8 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 
 * 9.15: the compiled `decode` first runs mapping, sYCC and up-sampling checks on channel shapes (`Image.checkDisplay`), so an excess of up-sampled cells or output bytes is refused before any channel is built, with the same error as before (`decode_eq_fast`). The codestream itself is still decoded first, so such a refusal costs up to one decode; checking earlier would change which error comes first.
 
+* 9.4: `scripts/lean4lean-check.sh` re-checks every module with lean4lean, pinned at `23fd0341` (Batteries `b4b25a38` only to build it, in the git-ignored `.lake/lean4lean-check`; neither is a Lake dependency). On the merged tree: 262 modules and 37,759 declarations accepted, none rejected, 159 CPU s; 472 compiler-generated `unsafe`/`partial` helpers are not checked, and Lean's own `Init` is taken as given. Added to CI on Linux.
+
 ## Blocked / questions for the human
 
 * (2026-12-23, from 9.7) Should strict mode reject codestreams with missing tiles? Today they decode, with the missing area at the DC offset (OpenJPEG leaves zeros). Kept as is until answered.
@@ -938,3 +943,4 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 * 2026-12-23 — wave 49 (phases 8 and 9, PR #11, cont.): 9.11 integrated; 9.16 and 9.17 (slow inputs it found) added and started. Gate: 39 suites, hygiene OK, class 1 52/52, jp2 9/9, segments/coefficients 32/32. 9.3, 9.15 running
 * 2026-12-23 — wave 49 (phases 8 and 9, PR #11, cont.): 9.3 integrated, 9.3b added. Gate: 40 suites, hygiene OK, class 1 52/52, jp2 9/9, segments/coefficients 32/32. 9.15, 9.16, 9.17 running
 * 2026-12-23 — wave 49 (phases 8 and 9, PR #11, cont.): 9.15 integrated, 9.3b started. Gate: 40 suites, hygiene OK, class 1 52/52, jp2 9/9, segments/coefficients 32/32. 9.4, 9.16, 9.17 running
+* 2026-12-23 — wave 49 (phases 8 and 9, PR #11, cont.): 9.4 integrated and added to CI. Gate: 40 suites, hygiene OK, class 1 52/52, jp2 9/9, segments/coefficients 32/32, lean4lean 262/262. 9.3b, 9.16, 9.17 running

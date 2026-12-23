@@ -58,6 +58,12 @@ jobs:
       - name: Build libraries
         run: lake build
 
+      # Independent kernel re-check (task 9.4): every module through lean4lean, built from pinned,
+      # verified commits outside the Lake dependencies. About 3 minutes; Linux only.
+      - name: Second kernel check (lean4lean)
+        if: runner.os == 'Linux'
+        run: scripts/lean4lean-check.sh --require --jobs 2
+
       - name: Build test executable
         run: lake build tests
 
