@@ -190,6 +190,7 @@ import Spec.ColorResources.DisplayPrecision
 import Spec.ColorResources.DisplayReads
 import Spec.ColorResources.DisplayPrefix
 import Spec.ColorResources.DiagnosticImage
+import Spec.ColorResources.EarlyRefusal
 import Spec.Resources.PublicAPI
 import Spec.Resources.Compiled.Tier1Kernel
 import Spec.Resources.Compiled.Tier1

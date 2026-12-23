@@ -66,7 +66,9 @@ The PDF's `/ColorSpace` override and dimension re-validation are the consumer's 
 Before allocating: the image area against `maxImageArea`; the cells of all up-sampled planes
 against `maxWorkSamples`; the output channels at `Header.bytesPerSample` against
 `maxDecodedBytes`; an interleaved buffer against `maxDecodedBytes`. Palette and sYCC planes
-are checked by `Color`. Every loop runs on fuel equal to a size already checked.
+are checked by `Color`. The compiled `decode` runs all checks of the display stages on channel
+shapes before it builds the first channel (`checkDisplay`, task 9.15). Every loop runs on fuel
+equal to a size already checked.
 -/
 
 namespace JPEG2000
@@ -273,6 +275,270 @@ def decode (L : Limits) (data : ByteArray) (opts : DecodeOptions := {}) :
   return { width := w, height := h, x0 := ox, y0 := oy, space, channels, alpha,
            premultiplied := layout.alpha.isSome && layout.premultiplied, other, iccProfile,
            decoded := d }
+
+/-! ## Refusing before anything is built (task 9.15)
+
+`decode` finds an excess of up-sampled cells or output bytes only after it has built the palette
+channels and converted sYCC. The compiled `decodeFast` first runs the same stages on channel
+*shapes* (`Color.Shape`: grid size and format), which costs one pass over the channels.
+`checkDisplay_eq` proves that this gives the same verdict and the same error as the stages
+themselves, and `decode_eq_fast` that every result and every error of `decode` is unchanged. -/
+
+namespace Image
+
+/-- `atFullRes` of a channel with the given shape. -/
+def Shape.atFullRes (w h : Nat) (s : Color.Shape) : Bool :=
+  s.format.dx == 1 && s.format.dy == 1 && s.width == w && s.height == h
+
+/-- The shapes of the channels `convertSycc` returns, or its error. -/
+def convertShapes (L : Limits) (colours : Array Nat) (shapes : Array Color.Shape) :
+    Except Error (Array Color.Shape) := do
+  match colours.toList with
+  | [iy, icb, icr] =>
+    let some y := shapes[iy]? | throw (.malformed loc "sYCC: luma channel missing")
+    let some cb := shapes[icb]? | throw (.malformed loc "sYCC: Cb channel missing")
+    let some cr := shapes[icr]? | throw (.malformed loc "sYCC: Cr channel missing")
+    let s ← Color.syccShape L y cb cr
+    return ((shapes.setIfInBounds iy s).setIfInBounds icb s).setIfInBounds icr s
+  | _ => return shapes
+
+/-- The checks of up-sampling to `w × h`: replicated cells, output bytes, empty components. -/
+def checkShapes (L : Limits) (w h : Nat) (shapes : Array Color.Shape) : Except Error Unit := do
+  L.check loc .workSamples
+    (shapes.foldl (fun a s => if Shape.atFullRes w h s then a else a + w * h) 0)
+  L.check loc .decodedBytes
+    (shapes.foldl (fun a s => a + w * h * bytesPerSample s.format.depth) 0)
+  if shapes.any (fun s => !Shape.atFullRes w h s && (w * h > 0 && s.width * s.height == 0)) then
+    throw (.unsupported loc "a component has no samples inside the image area")
+
+/-- The codestream components as channels on their own grids. -/
+def rawChannels (d : CodestreamImage) : Array Color.Channel := d.comps.map fun c =>
+  { plane := c.samples, format := { depth := c.depth, signed := c.signed, dx := c.dx, dy := c.dy } }
+
+/-- The mapping and channel layout the options select. -/
+def selection (opts : DecodeOptions) (d : CodestreamImage) (info : Color.Info) :
+    Color.Mapping × Color.ChannelLayout :=
+  if opts.applyPalette || info.mapping.palette.isNone then (info.mapping, info.layout)
+  else (Color.identityMapping (rawChannels d).size,
+        { colours := (List.range (rawChannels d).size).toArray })
+
+/-- The colour space before conversion (declared or inferred). -/
+def sourceSpace (opts : DecodeOptions) (d : CodestreamImage) (info : Color.Info) :
+    Color.ColourSpace :=
+  if info.space == .unknown && opts.inferSycc && looksSycc d.comps then .sYCC else info.space
+
+/-- The image area on the reduced reference grid. -/
+def imageArea (opts : DecodeOptions) (d : CodestreamImage) : Rect :=
+  Assemble.reduceRect (imageRect d.header.siz) opts.reduce
+
+/-- Checks and up-samples the channels to the image area `r`. -/
+def fullPlanes (L : Limits) (r : Rect) (q : Color.ColourSpace × Array Color.Channel) :
+    Except Error (Color.ColourSpace × Array Channel) := do
+  L.check loc .workSamples
+    (q.2.foldl (fun a c => if atFullRes r.width r.height c then a else a + r.width * r.height) 0)
+  L.check loc .decodedBytes
+    (q.2.foldl (fun a c => a + r.width * r.height * bytesPerSample c.format.depth) 0)
+  let full ← q.2.mapM fun c => do
+    let plane ← upsample r.x0 r.y0 r.width r.height c
+    pure ({ depth := c.format.depth, signed := c.format.signed, plane } : Channel)
+  return (q.1, full)
+
+/-- The stages of `decode` that build samples: mapping, sYCC conversion and up-sampling. -/
+def displayPlanes (L : Limits) (opts : DecodeOptions) (d : CodestreamImage) (info : Color.Info) :
+    Except Error (Color.ColourSpace × Array Channel) := do
+  let chans ← Color.applyMapping L (selection opts d info).1 (rawChannels d)
+  let r := imageArea opts d
+  L.check loc .imageArea (r.width * r.height)
+  let space := sourceSpace opts d info
+  if space == .sYCC && opts.convertSycc then
+    fullPlanes L r (← convertSycc L r.x0 r.y0 (selection opts d info).2.colours chans)
+  else fullPlanes L r (space, chans)
+
+/-- The verdict of `displayPlanes` from the shapes alone (`checkDisplay_eq`). -/
+def checkDisplay (L : Limits) (opts : DecodeOptions) (d : CodestreamImage) (info : Color.Info) :
+    Except Error Unit := do
+  let shapes ← Color.mappingShapes L (selection opts d info).1 (rawChannels d)
+  let r := imageArea opts d
+  L.check loc .imageArea (r.width * r.height)
+  if sourceSpace opts d info == .sYCC && opts.convertSycc then
+    checkShapes L r.width r.height (← convertShapes L (selection opts d info).2.colours shapes)
+  else checkShapes L r.width r.height shapes
+
+private theorem convertSycc_shape (L : Limits) (ox oy : Nat) (colours : Array Nat)
+    (chans : Array Color.Channel) :
+    (convertSycc L ox oy colours chans).map (·.2.map Color.Channel.shape) =
+      convertShapes L colours (chans.map Color.Channel.shape) := by
+  unfold convertSycc convertShapes
+  split
+  · rename_i iy icb icr _
+    simp only [Array.getElem?_map]
+    cases chans[iy]? with
+    | none => rfl
+    | some y =>
+      cases chans[icb]? with
+      | none => rfl
+      | some cb =>
+        cases chans[icr]? with
+        | none => rfl
+        | some cr =>
+          have h := Color.syccToRgb_shape L ox oy y cb cr
+          simp only [Option.map_some]
+          cases hq : Color.syccToRgb L ox oy y cb cr <;>
+            cases hs : Color.syccShape L y.shape cb.shape cr.shape <;>
+            simp only [hq, hs, Except.map, reduceCtorEq, Except.error.injEq, Except.ok.injEq,
+              Prod.mk.injEq] at h
+          · subst h; rfl
+          · obtain ⟨h1, h2, h3⟩ := h
+            simp [bind, Except.bind, pure, Except.pure, Except.map, Array.map_setIfInBounds, h1, h2, h3]
+  · rfl
+
+private theorem mapM_verdict {α β : Type} (f : α → Except Error β) (bad : α → Bool) (e : Error)
+    (hf : ∀ a, (f a).map (fun _ => ()) = if bad a then .error e else .ok ()) (xs : Array α) :
+    (xs.mapM f).map (fun _ => ()) = if xs.any bad then .error e else .ok () := by
+  rw [Array.mapM_eq_mapM_toList, ← Array.any_toList]
+  have go (l : List α) : (l.mapM f).map (fun _ => ()) = if l.any bad then .error e else .ok () := by
+    induction l with
+    | nil => rfl
+    | cons a l ih =>
+      have ha := hf a
+      rw [List.mapM_cons, List.any_cons]
+      cases h : f a <;> cases hb : bad a <;>
+        simp only [h, hb, Except.map, Bool.false_eq_true, ↓reduceIte, reduceCtorEq,
+          Except.error.injEq] at ha
+      · subst ha; rfl
+      · rw [Bool.false_or, ← ih]
+        simp only [bind, Except.bind]
+        cases l.mapM f <;> rfl
+  rw [← go]
+  cases xs.toList.mapM f <;> rfl
+
+private theorem upsample_verdict (ox oy w h : Nat) (c : Color.Channel) :
+    (do let plane ← upsample ox oy w h c
+        pure ({ depth := c.format.depth, signed := c.format.signed, plane } : Channel) :
+      Except Error Channel).map (fun _ => ()) =
+      if !Shape.atFullRes w h c.shape && (w * h > 0 && c.shape.width * c.shape.height == 0) then
+        .error (.unsupported loc "a component has no samples inside the image area") else .ok () := by
+  have full : Shape.atFullRes w h c.shape = atFullRes w h c := rfl
+  rw [full]
+  simp only [upsample, Color.Channel.shape]
+  cases atFullRes w h c with
+  | true => rfl
+  | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte, Bool.not_false, Bool.true_and]
+    split
+    · rfl
+    · cases c.plane.compact? <;> rfl
+
+private theorem fullPlanes_verdict (L : Limits) (r : Rect)
+    (q : Color.ColourSpace × Array Color.Channel) :
+    (fullPlanes L r q).map (fun _ => ()) =
+      checkShapes L r.width r.height (q.2.map Color.Channel.shape) := by
+  have h := mapM_verdict _ _ _ (upsample_verdict r.x0 r.y0 r.width r.height) q.2
+  unfold fullPlanes checkShapes
+  simp only [Array.foldl_map, Array.any_map, Function.comp_def]
+  have cells : (fun a (c : Color.Channel) => if Shape.atFullRes r.width r.height c.shape then a
+      else a + r.width * r.height) =
+      fun a c => if atFullRes r.width r.height c then a else a + r.width * r.height := rfl
+  have bytes : (fun a (c : Color.Channel) =>
+      a + r.width * r.height * bytesPerSample c.shape.format.depth) =
+      fun a c => a + r.width * r.height * bytesPerSample c.format.depth := rfl
+  rw [cells, bytes]
+  cases L.check loc .workSamples (q.2.foldl (fun a c => if atFullRes r.width r.height c then a
+    else a + r.width * r.height) 0) with
+  | error => rfl
+  | ok u =>
+    cases L.check loc .decodedBytes (q.2.foldl (fun a c =>
+      a + r.width * r.height * bytesPerSample c.format.depth) 0) with
+    | error => rfl
+    | ok v =>
+      have lift {α β : Type} (x : Except Error α) (f : α → β) :
+          (x >>= fun a => pure (f a)).map (fun _ => ()) = x.map (fun _ => ()) := by cases x <;> rfl
+      refine (lift _ _).trans (h.trans ?_)
+      split <;> rfl
+
+/-- `checkDisplay` succeeds exactly when the stages that build samples do, and otherwise
+gives their error. -/
+theorem checkDisplay_eq (L : Limits) (opts : DecodeOptions) (d : CodestreamImage)
+    (info : Color.Info) :
+    (displayPlanes L opts d info).map (fun _ => ()) = checkDisplay L opts d info := by
+  unfold displayPlanes checkDisplay
+  rw [← Color.applyMapping_shape]
+  cases Color.applyMapping L (selection opts d info).1 (rawChannels d) with
+  | error => rfl
+  | ok mapped =>
+    generalize imageArea opts d = r
+    simp only [bind, Except.bind, Except.map]
+    cases L.check loc .imageArea (r.width * r.height) with
+    | error => rfl
+    | ok u =>
+      by_cases active : (sourceSpace opts d info == .sYCC && opts.convertSycc) = true
+      · simp only [active, ↓reduceIte, ← convertSycc_shape L r.x0 r.y0]
+        cases convertSycc L r.x0 r.y0 (selection opts d info).2.colours mapped with
+        | error => rfl
+        | ok q => exact fullPlanes_verdict L r q
+      · simp only [active]
+        exact fullPlanes_verdict L r (_, mapped)
+
+/-- The last stage of `decode`: the channels in layout order and the ICC profile. -/
+def compose (data : ByteArray) (opts : DecodeOptions) (d : CodestreamImage) (info : Color.Info)
+    (p : Color.ColourSpace × Array Channel) : Except Error Image := do
+  let layout := (selection opts d info).2
+  let r := imageArea opts d
+  let channels ← layout.colours.mapM (pick p.2)
+  let alpha ← match layout.alpha with
+    | some i => some <$> pick p.2 i
+    | none => pure none
+  let other ← layout.other.mapM (pick p.2)
+  let iccProfile := match info.space with
+    | .icc pr => some (data.extract pr.start (pr.start + pr.len))
+    | _ => none
+  return { width := r.width, height := r.height, x0 := r.x0, y0 := r.y0, space := p.1, channels,
+           alpha, premultiplied := layout.alpha.isSome && layout.premultiplied, other, iccProfile,
+           decoded := d }
+
+end Image
+
+open Image in
+/-- `decode` with `checkDisplay` before the first palette channel. -/
+def decodeFast (L : Limits) (data : ByteArray) (opts : DecodeOptions := {}) :
+    Except Error Image := do
+  let d ← decodeCodestream L data opts.reduce
+  let info ← Color.resolve L data (d.header.container.bind (·.header)) d.header.siz.components
+  checkDisplay L opts d info
+  compose data opts d info (← displayPlanes L opts d info)
+
+open Image in
+/-- The compiled `decode` refuses from the shapes; results and errors are those of `decode`,
+so every statement about `decode` applies unchanged. -/
+@[csimp] theorem decode_eq_fast : @decode = @decodeFast := by
+  funext L data opts
+  have staged : decode L data opts = (do
+      let d ← decodeCodestream L data opts.reduce
+      let info ← Color.resolve L data (d.header.container.bind (·.header)) d.header.siz.components
+      displayPlanes L opts d info >>= compose data opts d info) := by
+    unfold decode
+    refine congrArg (Except.bind _) (funext fun d => ?_)
+    refine congrArg (Except.bind _) (funext fun info => ?_)
+    unfold displayPlanes
+    cases ho : (opts.applyPalette || info.mapping.palette.isNone)
+    all_goals
+      simp only [selection, sourceSpace, ho, Bool.false_eq_true, ↓reduceIte, bind_assoc]
+      refine congrArg (Except.bind _) (funext fun chans => ?_)
+      refine congrArg (Except.bind _) (funext fun _ => ?_)
+      generalize (if info.space == .unknown && opts.inferSycc && looksSycc d.comps
+        then Color.ColourSpace.sYCC else info.space) = space
+      have tail := funext fun p => show compose data opts d info p = _ by
+        unfold compose selection; simp only [ho, Bool.false_eq_true, ↓reduceIte]; rfl
+      rw [show compose data opts d info = _ from tail]
+      cases (space == .sYCC && opts.convertSycc) <;>
+        simp only [Bool.false_eq_true, ↓reduceIte, bind_assoc, pure_bind, fullPlanes] <;>
+        cases info.layout.alpha <;> rfl
+  rw [staged]
+  unfold decodeFast
+  refine congrArg (Except.bind _) (funext fun d => ?_)
+  refine congrArg (Except.bind _) (funext fun info => ?_)
+  rw [← checkDisplay_eq]
+  cases displayPlanes L opts d info <;> rfl
 
 /-! ## Bit-depth scaling and interleaving -/
 

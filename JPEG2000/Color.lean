@@ -362,6 +362,148 @@ def applyMapping (L : Limits) (m : Mapping) (comps : Array Channel) :
     (mapSource L m comps)
   return out
 
+/-! ### Channel shapes: the checks of the display stages without samples (task 9.15) -/
+
+/-- Grid size and sample format of a channel, without its samples. -/
+structure Shape where
+  /-- Width of the channel grid. -/
+  width : Nat
+  /-- Height of the channel grid. -/
+  height : Nat
+  /-- Depth, sign and sub-sampling. -/
+  format : Format
+
+/-- The shape of a channel. -/
+def Channel.shape (c : Channel) : Shape := ⟨c.plane.width, c.plane.height, c.format⟩
+
+/-- `mapSource` on shapes: the same checks in the same order, no table and no raster. -/
+def shapeSource (L : Limits) (m : Mapping) (comps : Array Channel)
+    (state : Array Shape × Nat) (entry : Source × Format) : Except Error (Array Shape × Nat) := do
+  let (out, total) := state
+  let (src, fmt) := entry
+  match src with
+  | .direct c =>
+    let some ch := comps[c]? | throw (malformed s!"component {c} missing")
+    return (out.push ch.shape, total)
+  | .palette c _ =>
+    let some ch := comps[c]? | throw (malformed s!"component {c} missing")
+    let some p := m.palette | throw (malformed "palette mapping without pclr")
+    let total := total + ch.plane.width * ch.plane.height
+    L.check (.at .color) .workSamples total
+    L.check (.at .color) .paletteEntries p.ne
+    return (out.push { ch.shape with format := fmt }, total)
+
+/-- The shapes of the channels `applyMapping` builds, or its error (`applyMapping_shape`). -/
+def mappingShapes (L : Limits) (m : Mapping) (comps : Array Channel) :
+    Except Error (Array Shape) := do
+  L.check (.at .color) .components m.sources.size
+  L.check (.at .color) .workSamples (paletteArea m comps)
+  let fmts := m.formats (comps.map (·.format))
+  let (out, _) ← (m.sources.zip fmts).foldlM (init := ((#[] : Array Shape), 0))
+    (shapeSource L m comps)
+  return out
+
+private theorem compact_sizes {q : SamplePlane} {p : Plane} (h : q.compact? = some p) :
+    p.width = q.width ∧ p.height = q.height := by
+  cases q with
+  | compact => cases h; exact ⟨rfl, rfl⟩
+  | view => cases h
+  | native c =>
+    obtain ⟨_, _, _, storage, _⟩ := c
+    cases storage <;> cases h
+    exact ⟨rfl, rfl⟩
+
+private theorem mapPlane_sizes (tbl : Array Int32) (src : Plane) (k : Nat) :
+    ∀ (dst : Plane) (i : Nat), (mapPlane tbl src dst i k).width = dst.width ∧
+      (mapPlane tbl src dst i k).height = dst.height := by
+  induction k with
+  | zero => exact fun _ _ => ⟨rfl, rfl⟩
+  | succ k ih =>
+    intro dst i
+    unfold mapPlane
+    repeat' split
+    · exact ih _ _
+    all_goals exact ⟨rfl, rfl⟩
+
+private theorem mapSource_shape (L : Limits) (m : Mapping) (comps : Array Channel)
+    (st : Array Channel × Nat) (e : Source × Format) :
+    (mapSource L m comps st e).map (fun q => (q.1.map Channel.shape, q.2)) =
+      shapeSource L m comps (st.1.map Channel.shape, st.2) e := by
+  obtain ⟨out, total⟩ := st
+  obtain ⟨src, fmt⟩ := e
+  cases src with
+  | direct c =>
+    simp only [mapSource, shapeSource]
+    cases comps[c]? <;> simp [throw, throwThe, MonadExceptOf.throw, Except.map, pure, Except.pure]
+  | palette c col =>
+    simp only [mapSource, shapeSource]
+    cases comps[c]? with
+    | none => rfl
+    | some ch =>
+      cases m.palette with
+      | none => rfl
+      | some p =>
+        dsimp only
+        cases hw : L.check (.at .color) .workSamples (total + ch.plane.width * ch.plane.height) with
+        | error => rfl
+        | ok u =>
+          cases L.check (.at .color) .paletteEntries p.ne with
+          | error => rfl
+          | ok v =>
+            simp only [bind, Except.bind]
+            cases hc : ch.plane.compact? with
+            | none => simp [Except.map, pure, Except.pure, Channel.shape, indexedPlane,
+                SamplePlane.width, SamplePlane.height]
+            | some sp =>
+              have dims := compact_sizes hc
+              dsimp only
+              split
+              · have small : L.check (.at .color) .workSamples (sp.width * sp.height) = .ok () := by
+                  have := (Limits.check_eq_ok_iff ..).1 hw
+                  exact (Limits.check_eq_ok_iff ..).2 (by rw [dims.1, dims.2]; omega)
+                have made (tbl : Array Int32) : palettePlane L tbl sp =
+                    .ok (mapPlane tbl sp (Plane.zero sp.width sp.height) 0 (sp.width * sp.height)) := by
+                  unfold palettePlane Plane.zeroChecked
+                  rw [small]
+                  rfl
+                rw [made]
+                have k := mapPlane_sizes ((paletteColumn p col).map Int32.ofInt) sp
+                  (sp.width * sp.height) (Plane.zero sp.width sp.height) 0
+                simp only [Functor.map, Except.map, pure, Except.pure, Array.map_push, Channel.shape,
+                  Except.ok.injEq, Prod.mk.injEq, and_true]
+                congr 2
+                · exact k.1.trans dims.1
+                · exact k.2.trans dims.2
+              · simp [Except.map, pure, Except.pure, Channel.shape, indexedPlane,
+                  SamplePlane.width, SamplePlane.height]
+
+/-- `mappingShapes` is `applyMapping` with the samples forgotten, errors included. -/
+theorem applyMapping_shape (L : Limits) (m : Mapping) (comps : Array Channel) :
+    (applyMapping L m comps).map (·.map Channel.shape) = mappingShapes L m comps := by
+  have go (es : List (Source × Format)) (st : Array Channel × Nat) :
+      (es.foldlM (mapSource L m comps) st).map (fun q => (q.1.map Channel.shape, q.2)) =
+        es.foldlM (shapeSource L m comps) (st.1.map Channel.shape, st.2) := by
+    induction es generalizing st with
+    | nil => rfl
+    | cons e es ih =>
+      rw [List.foldlM_cons, List.foldlM_cons, ← mapSource_shape]
+      cases mapSource L m comps st e with
+      | error => rfl
+      | ok next => exact ih next
+  unfold applyMapping mappingShapes
+  cases L.check (.at .color) .components m.sources.size with
+  | error => rfl
+  | ok u =>
+    cases L.check (.at .color) .workSamples (paletteArea m comps) with
+    | error => rfl
+    | ok v =>
+      have h := go (m.sources.zip (m.formats (comps.map (·.format)))).toList (#[], 0)
+      simp only [Array.foldlM_toList, List.map_toArray, List.map_nil] at h
+      simp only [bind, Except.bind]
+      rw [← h]
+      cases (m.sources.zip (m.formats (comps.map (·.format)))).foldlM (mapSource L m comps)
+        (#[], 0) <;> rfl
+
 /-- Validates `pclr` + `cmap` against the components and applies them (T.800 I.5.3.4,
 I.5.3.5): the output channels in `cmap` order. -/
 def applyPalette (L : Limits) (p : Palette) (cm : ComponentMapping) (comps : Array Channel) :
@@ -568,5 +710,86 @@ def syccToRgb (L : Limits) (ox oy : Nat) (y cb cr : Channel) :
   -- Parsed 38-bit palette columns occupy at most five bytes including padding.
   -- The chroma products and sums in syccPixel therefore fit Int64 on either path.
   return syccViews off upb w h y cb cr cbx cby crx cry zeroCols fmt
+
+/-- The common shape of the three channels `syccToRgb` returns, or its error: the same checks
+in the same order, no index table and no raster (`syccToRgb_shape`). -/
+def syccShape (L : Limits) (y cb cr : Shape) : Except Error Shape := do
+  let p := y.format.depth
+  if p == 0 || p > 38 then throw (unsupported s!"sYCC: luma depth {p} not in 1..38")
+  let fs := [y.format, cb.format, cr.format]
+  if fs.any (fun f => f.dx == 0 || f.dy == 0) then
+    throw (malformed "sYCC: zero sub-sampling factor")
+  if y.width * y.height > 0 && (cb.width * cb.height == 0 || cr.width * cr.height == 0) then
+    throw (malformed "sYCC: empty chroma plane")
+  L.check (.at .color) .workSamples (3 * (y.width * y.height))
+  return { y with format := { y.format with signed := false } }
+
+private theorem syccLoop_sizes (off upb : Int64) (w : Nat) (y cb cr : Plane)
+    (cbx cby crx cry zeroCols : Array Nat) (k : Nat) : ∀ (r g b : Plane) (i : Nat),
+    let q := syccLoop off upb w y cb cr cbx cby crx cry r g b i k zeroCols
+    (q.1.width = r.width ∧ q.1.height = r.height) ∧
+      (q.2.1.width = g.width ∧ q.2.1.height = g.height) ∧
+      (q.2.2.width = b.width ∧ q.2.2.height = b.height) := by
+  induction k with
+  | zero => intro r g b i; exact ⟨⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩⟩
+  | succ k ih =>
+    intro r g b i
+    unfold syccLoop
+    dsimp only
+    repeat' split
+    all_goals first | exact ih _ _ _ _ | exact ⟨⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩⟩
+
+private theorem syccShape_ite (L : Limits) (w h wb hb wr hr : Nat) (f fb fr : Format) :
+    syccShape L ⟨w, h, f⟩ ⟨wb, hb, fb⟩ ⟨wr, hr, fr⟩ =
+      if f.depth == 0 || f.depth > 38 then
+        .error (unsupported s!"sYCC: luma depth {f.depth} not in 1..38")
+      else if [f, fb, fr].any (fun f => f.dx == 0 || f.dy == 0) then
+        .error (malformed "sYCC: zero sub-sampling factor")
+      else if w * h > 0 && (wb * hb == 0 || wr * hr == 0) then
+        .error (malformed "sYCC: empty chroma plane")
+      else (L.check (.at .color) .workSamples (3 * (w * h))).map
+        fun _ => ⟨w, h, { f with signed := false }⟩ := by
+  unfold syccShape
+  dsimp only
+  repeat' split
+  all_goals first | rfl | (cases L.check (.at .color) .workSamples (3 * (w * h)) <;> rfl)
+
+/-- `syccShape` is `syccToRgb` with the samples forgotten, errors included: all three
+channels have the luma grid, unsigned. -/
+theorem syccToRgb_shape (L : Limits) (ox oy : Nat) (y cb cr : Channel) :
+    (syccToRgb L ox oy y cb cr).map (fun q => (q.1.shape, q.2.1.shape, q.2.2.shape)) =
+      (syccShape L y.shape cb.shape cr.shape).map (fun s => (s, s, s)) := by
+  unfold syccToRgb
+  simp only [Channel.shape, syccShape_ite]
+  by_cases h1 : (y.format.depth == 0 || decide (y.format.depth > 38)) = true
+  · simp only [h1, ↓reduceIte]; rfl
+  by_cases h2 : ([y.format, cb.format, cr.format].any fun f => f.dx == 0 || f.dy == 0) = true
+  · simp only [h1, h2, ↓reduceIte]; rfl
+  by_cases h3 : (decide (y.plane.width * y.plane.height > 0) &&
+      (cb.plane.width * cb.plane.height == 0 || cr.plane.width * cr.plane.height == 0)) = true
+  · simp only [h1, h2, h3, ↓reduceIte]; rfl
+  simp only [h1, h2, h3, Bool.false_eq_true, ↓reduceIte]
+  cases L.check (.at .color) .workSamples (3 * (y.plane.width * y.plane.height)) with
+  | error => rfl
+  | ok u =>
+    simp only [bind, Except.bind]
+    split
+    · split
+      · rename_i yp cbp crp _ _
+        obtain ⟨a, b, c⟩ := syccLoop_sizes (Int64.ofNat (2 ^ (y.format.depth - 1)))
+          (Int64.ofNat (2 ^ y.format.depth - 1)) y.plane.width yp cbp crp
+          (chromaIndex ox y.format.dx cb.format.dx cb.plane.width y.plane.width)
+          (chromaIndex oy y.format.dy cb.format.dy cb.plane.height y.plane.height)
+          (chromaIndex ox y.format.dx cr.format.dx cr.plane.width y.plane.width)
+          (chromaIndex oy y.format.dy cr.format.dy cr.plane.height y.plane.height)
+          (zeroChromaCols ox oy y.plane.width y.plane.height y.format cb.format cr.format)
+          (y.plane.width * y.plane.height) (Plane.zero y.plane.width y.plane.height)
+          (Plane.zero y.plane.width y.plane.height) (Plane.zero y.plane.width y.plane.height) 0
+        have one {p : Plane} {w h : Nat} {f : Format} (e : p.width = w ∧ p.height = h) :
+            (⟨(SamplePlane.compact p).width, (SamplePlane.compact p).height, f⟩ : Shape) = ⟨w, h, f⟩ := by
+          obtain ⟨rfl, rfl⟩ := e; rfl
+        exact congrArg Except.ok (Prod.ext (one a) (Prod.ext (one b) (one c)))
+      · rfl
+    · rfl
 
 end JPEG2000.Color
