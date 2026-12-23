@@ -18,7 +18,7 @@ Design document: Plan.md
 
 ## Current wave
 
-Wave 45 (started 2026-12-22, all in worktrees; integration checkout `/home/agent/orca/workspaces/jpeg2000-lean/sablefish`): 8.2f (wt), 8.2g (wt), 9.2 (integrated), 9.7 (worktree).
+Wave 45 (started 2026-12-22, all in worktrees; integration checkout `/home/agent/orca/workspaces/jpeg2000-lean/sablefish`): 8.2f (wt), 8.2g (integrated), 9.2 (integrated), 9.7 (worktree).
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -309,7 +309,8 @@ Plan.md §7 row 8, §6. Exit: **M8**: the §6 targets met on the benchmark set, 
 | 8.2e | Checked ICT/colour stage is now the top cost on `_00042`, issue208, kodak (8.1c): ~40 % of instructions are GMP big-integer allocation in `compactICT`/`WideICT` (8.2b2 profile) plus per-sample `Source.get?` reads — use fixed-width arithmetic and direct plane access with proved bounds, keep C8/C9 | 8.1c | `JPEG2000/IrreversibleDispatch.lean`, `JPEG2000/MCT.lean`, matching `Spec/*` | wt | done (2026-12-12) |
 | 8.3c | Adaptive Tier-1 parallel window: skip task spawning for bands with few code-blocks (8.1c: +58–61 % on _00042/issue208), keep `= serial` proofs | 8.3b | `JPEG2000/Parallel.lean`, `Spec/Parallel.lean` | wt | done (2026-12-12) |
 | 8.2f | Large-plane fixed costs found by 8.2c: `Plane.zero` fills byte by byte (~13 % of issue19517-8 r2 instructions; also ~4 % on 9/7 files), dequantisation reads cells through `Plane.get?` (~6 %), `MCT.dcShiftClampRev` (~⅓ of remaining placement) — bulk fill / direct reads with proved bounds, keep statements | 8.2c | `JPEG2000/Bytes.lean`, `JPEG2000/Quant.lean`, `JPEG2000/MCT.lean` (dcShift only), matching `Spec/*` | wt | doing (2026-12-22) |
-| 8.2g | Inverse 5/3 on large planes: ~60 % of issue19517-8 r2 decode after 8.2c (still 6.9× OpenJPEG at r2, 4.9× at r1); apply the 8.2b2 line-kernel approach (unboxed `Vector Int32` lines, no packed scratch copies), keep C8/C9 statements | 8.2c | `JPEG2000/DWT53.lean`, `Spec/DWTPlane/*` (5/3 parts) | wt | doing (2026-12-22) |
+| 8.2g | Inverse 5/3 on large planes: ~60 % of issue19517-8 r2 decode after 8.2c (still 6.9× OpenJPEG at r2, 4.9× at r1); apply the 8.2b2 line-kernel approach (unboxed `Vector Int32` lines, no packed scratch copies), keep C8/C9 statements | 8.2c | `JPEG2000/DWT53.lean`, `Spec/DWTPlane/*` (5/3 parts) | wt | done (2026-12-23) |
+| 8.2h | Resource meters describe the reference definitions, not the compiled ones: the 5/3 meter (`compact_work`) counts the old loops while `idwt53Word` runs (its line buffer uses 8 bytes per entry, twice the modelled size), and the 8.3b parallel windows are not connected to S3. Meter the compiled definitions or prove a constant-factor bound relating them | 8.2g, 8.3b | `Spec/Resources/*`, `docs/resources.md` | wt | todo |
 | 8.4 | M8 check | 8.1b2, 8.1c, 8.2a, 8.2d3, 8.2b1, 8.2b2, 8.2c, 8.2e, 8.2f, 8.2g, 8.3b, 8.3c | — | solo | todo |
 The phase 8 base commit `ab81f99` passed both hosted CI runs (45823440639 and 45823448402), including both Linux, macOS and corpus jobs.
 
@@ -622,6 +623,9 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 
 * Adversarial tests (9.2): `s.splitOn ""` never matches, so an empty "contains" fragment always fails. `ulimit -v` breaks Lean executables ("failed to create thread") — use `timeout`. Test executables spend about 4 s CPU on start-up; subtract it when timing. `perf` is broken in the sandbox; `gdb -p PID -batch -ex bt` sampling works.
 
+* 8.2g: `USize` indices with proved bounds: guard on < 2^30 cells and prove `toNat` of each sum exact with `USize.le_size`; four-byte reads then avoid tagged-`Nat` arithmetic. `rw` "motive is not type correct" on proof-carrying loops: use `congrArg`/`Eq.trans` or a small cast lemma that substitutes the equalities. State each pass as a closed form (cells plus flag) with a composition lemma, so the two sides need not share a batch size.
+* The session scratchpad is shared by all agents of a wave: give each brief its own subfolder.
+
 ## Decisions and deviations from the design document
 * 2026-12-12 — Recovered the parked wave 41 (local only, never pushed): commits for 8.1b1, 8.2b1, 8.2d1 and the uncommitted 8.3a merge, plus its ledger. Completed the merge, registered `Spec.Parallel` and 8 unlisted theorems, merged `origin/main` (Phases 0–7, 10 and docs, all merged). Gate green. PR #7 had merged empty, so Phase 8 gets a new PR.
 
@@ -726,6 +730,8 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 
 * 8.2c: Tier-2 `readBodyFast` takes the band out of its array before updating a code-block (was quadratic in blocks per band: one packet carries every block of a band on single-precinct streams); `Assemble.blitRowFast` copies whole rows with `ByteArray.copySlice` when in range, else falls back. Both `@[csimp]` (`readBody_eq_fast`, `blitRow_eq_fast`), statements unchanged. issue19517-8 public decode r2 5.55 → 4.20 s (−24 %), r1 17.71 → 15.86 s (−10 %); parse+Tier-2 1277 → 193 ms and placement 516 → 231 ms at r2; other files −0.4 to −3 %. Still 6.9× (r2) / 4.9× (r1) OpenJPEG CPU time — remaining cost in 5/3 (→ 8.2g) and plane fills / dequant (→ 8.2f).
 
+* 8.2g: compiled inverse 5/3 is `DWT53.idwt53Word` (unboxed lines, F-5 and F-6 in one sweep, columns 8 at a time, `USize` indices; planes of 2^30 cells or more keep the old loops), swapped in by `@[csimp] idwt53Fast_eq_word`; C6/C8/C9 statements unchanged. Contended, interleaved A/B medians, one CPU: DWT stage 6–10× faster; decode CPU time issue19517-8 r2 6.25 → 3.71 s, r1 23.7 → 11.7 s, test_lossless −15 %, pacs.ge −12 %, cthead1 −17 %. Ratios to OpenJPEG CPU time: 4.61 (r2), 2.85 (r1), 2.68, 2.79, 2.66 — M8's 2× is still missed. Remaining at r2: dequantisation 27 %, Tier-1 24 %, layout and allocation 16 %, DWT 14 %.
+
 ## Blocked / questions for the human
 
 * Resolved for the benchmark set (Plan §8.4): the extracted issue19517-8 stream is already pinned. At reduce 1 it yields roughly 53 Mpx within the default limits. Task 8.1b adds this defined workload to both benchmark drivers.
@@ -804,3 +810,4 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 * 2026-12-12 — wave 43 (phase 8, PR #11, cont.): 8.2d3 (VIS clear fused into cleanup, −6.9 % Tier-1 instructions) integrated; gate: 37 suites, hygiene OK, class 1 52/52, jp2 9/9, segments/coefficients 32/32; 8.2c pending
 * 2026-12-12 — wave 43 (phase 8, PR #11, end): 8.2c (in-place Tier-2 body reads, slice-copy placement; issue19517-8 −24 % r2) integrated; wave complete (8.2e, 8.3c, 8.2d3, 8.2c done); new tasks 8.2f, 8.2g; gate: 37 suites, hygiene OK, class 1 52/52, jp2 9/9, segments/coefficients 32/32, PDF images 42/42; loop deadline 16:00 UTC had passed — loop ended after this wave
 * 2026-12-22 — wave 45 (phases 8 and 9, PR #11, partial): 9.2 integrated (suite `adversarial`: 214 streams under strict and default limits, every one rejected or bounded); it found 9.8 (POC × components quadratic work), 9.9 (wide Tier-1 on empty blocks) and 9.10 (palette running total). Gate: 38 suites, hygiene OK. 8.2f, 8.2g, 9.7 still running
+* 2026-12-23 — wave 45 (phases 8 and 9, PR #11, cont.): 8.2g integrated (inverse 5/3 stage 6–10× faster); new task 8.2h (meters vs compiled code). Gate: 38 suites, hygiene OK (1839 theorems), class 1 52/52, jp2 9/9, segments/coefficients 32/32. 8.2f, 9.7 still running
