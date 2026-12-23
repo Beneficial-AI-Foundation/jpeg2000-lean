@@ -49,6 +49,10 @@ Precedence is by kind, independent of the order of the segments in a header (T.8
   `Decode.allocOutput` (B-14), one tile's reduced tile-component planes in
   `Assemble.decodeTile`, the display channels in `JPEG2000.decode`. Header parsing allocates
   nothing proportional to the sample count.
+* After the tile-parts are read and before the tiles' parameters are merged: number of
+  tile-component-resolutions, `Σ (NL + 1)` over the tile grid and the components, ≤
+  `maxCodeBlocks` (`checkResolutions`). Each costs constant work in the merge and in every later
+  stage, even when it holds no code-block.
 * After the merge, from the geometry only (nothing allocated): total code-blocks over every
   tile of the tile grid (tiles without tile-parts use the main-header parameters) ≤
   `maxCodeBlocks`, total precincts ≤ `maxPrecincts`, total packets (layers × precincts,
@@ -455,6 +459,43 @@ def checkGeometry (L : Limits) (mh : MainHeader) : Except Error Unit := do
   L.check loc .tiles nt
   L.check loc .codeBlocks (nt * s.csiz)
 
+/-- Number of resolutions of a coding, `Σ_c (NL_c + 1)` over its components. -/
+def Coding.resolutions (c : Coding) : Nat := c.comps.foldl (fun a p => a + (p.levels + 1)) 0
+
+/-- Number of decomposition levels of component `c` in a tile whose header has the main coding
+style `cod` and the component styles `coc` (A.6 precedence; `defaults` when it has neither). -/
+def declaredLevels (defaults : Coding) (cod : Option COD) (coc : Array (Option CodingStyle))
+    (c : Nat) : Nat :=
+  match coc.getD c none, cod with
+  | some s, _ => s.levels.toNat
+  | none, some d => d.style.levels.toNat
+  | none, none => (defaults.comps.getD c default).levels
+
+/-- `Coding.resolutions` of a tile, read from its `COD` and `COC` segments without merging them
+(`tileResolutions_eq`). `base` is that number for `defaults`; a tile without these segments has
+the same. A tile whose `COC` segments `tileCoding` refuses counts 0: nothing after it is merged. -/
+def tileResolutions (csiz : Nat) (defaults : Coding) (base : Nat) (t : Tile) : Nat :=
+  let ts := tileSegs t
+  if ts.cod.isNone ∧ ts.coc.isEmpty then base
+  else match overrides 0 "COC" csiz (ts.coc.map fun c => (c.component, c.style)) with
+    | .error _ => 0
+    | .ok coc =>
+      (List.range csiz).foldl (fun a c => a + (declaredLevels defaults ts.cod coc c + 1)) 0
+
+/-- Number of tile-component-resolutions the headers declare: `Σ_t Σ_c (NL_{t,c} + 1)` over the
+tile grid, tiles without tile-parts counted with `defaults`. Linear in the tiles present × `Csiz`. -/
+def declaredResolutions (s : SIZ) (defaults : Coding) (tiles : Array Tile) : Nat :=
+  let base := defaults.resolutions
+  tiles.foldl (fun a t => a + tileResolutions s.csiz defaults base t)
+    ((numTiles s - tiles.size) * base)
+
+/-- Bounds the tile-component-resolutions of the image by `maxCodeBlocks` (task 9.13). Every
+later stage does constant work for each, even when it is empty and has no code-block, precinct or
+packet that `checkWork` could count. So this runs before the tiles' parameters are merged. -/
+def checkResolutions (L : Limits) (s : SIZ) (defaults : Coding) (tiles : Array Tile) :
+    Except Error Unit :=
+  L.check (.atOffset .marker 2) .codeBlocks (declaredResolutions s defaults tiles)
+
 /-- Totals of the work estimate: code-blocks, precincts, packets. -/
 structure Totals where
   /-- Code-blocks so far. -/
@@ -508,6 +549,7 @@ def parseCodestreamIn (L : Limits) (data : ByteArray) (range : Box.ByteRange)
   let defaults ← mainCoding mh
   let (tlm, ppm) ← parsePointers L mh data
   let tiles ← parseTileParts L mh r
+  checkResolutions L mh.siz defaults tiles
   let mainOv ← mkOverrides mh.endPos mh.siz.csiz mh.coc mh.qcc mh.rgn
   let tps ← tiles.mapM fun t => do
     let coding ← tileCoding mh mainOv defaults t

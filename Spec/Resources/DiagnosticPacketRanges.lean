@@ -292,6 +292,7 @@ theorem parsed_ranges {L : Limits} {d : ByteArray} {h : Header} (ok : Header.par
   obtain ⟨⟨_,ppm⟩,ptr,ok⟩ := bind_ok ok
   obtain ⟨ts,parts,ok⟩ := bind_ok ok
   obtain ⟨_,_,ok⟩ := bind_ok ok
+  obtain ⟨_,_,ok⟩ := bind_ok ok
   obtain ⟨_,mapped,ok⟩ := bind_ok ok
   obtain ⟨_,_,ok⟩ := bind_ok ok
   cases ok

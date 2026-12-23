@@ -80,7 +80,9 @@ structure Limits where
   /-- Maximum number of code-blocks in the whole image (all tiles, components, resolutions,
   sub-bands). Code-blocks are at least 4×4 (T.800 A.6.1, `xcb`, `ycb` ≥ 2), so a
   2²⁸-sample image could have 2²⁴ per component; default 2²², i.e. 64×64 blocks over
-  2²⁸ samples, which real encoders do not exceed. -/
+  2²⁸ samples, which real encoders do not exceed. It also bounds the number of
+  tile-components and of tile-component-resolutions, empty ones included
+  (`Header.checkGeometry`, `Header.checkResolutions`). -/
   maxCodeBlocks : Nat := 1 <<< 22
   /-- Maximum number of precincts in the whole image (T.800 B.6). Default 2²², as
   `maxCodeBlocks` (a non-empty precinct holds at least one code-block). -/

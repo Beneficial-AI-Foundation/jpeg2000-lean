@@ -895,6 +895,38 @@ def levelCases : List Case :=
     { name := "header: two CODs", data := build { g with extra := [g.codSeg] },
       strict := .malformed .marker "second COD" } ]
 
+/-- `nx × ny` tiles of one reference-grid point and `nc` components sub-sampled by 255, so that
+every tile-component is empty and no packet exists. The main header has `nl` levels and step sizes
+for 32; tile `t` is present, without data, with the header segments `segs t`, when `t < present`. -/
+def emptyTiles (nx ny nc nl present : Nat) (segs : Nat → List Seg := fun _ => []) : Stream :=
+  let s := plain nx ny nc 32 .empty
+  { s.style ({ · with levels := nl.toUInt8 }) with
+    siz := { s.siz with
+      xosiz := 1, yosiz := 1, xsiz := (nx + 1).toUInt32, ysiz := (ny + 1).toUInt32,
+      xtosiz := 1, ytosiz := 1, xtsiz := 1, ytsiz := 1,
+      components := Array.replicate nc { signed := false, depth := 8, dx := 255, dy := 255 } }
+    parts := (List.range present).map fun t => { isot := t, segs := segs t } }
+
+/-- Class 15, finding A4 (`docs/adversarial.md`): tiles × components × resolutions, all empty.
+A refusal must come before the tiles' parameters are merged: with the levels in the tile headers
+the merged arrays alone took about 12 GB. -/
+def resolutionCases : List Case :=
+  let refused (name : String) (s : Stream) : Case :=
+    { name := "resolutions: " ++ name, data := build s,
+      strict := .limit .marker .components, dflt := .limit .marker .codeBlocks }
+  let deep := (emptyTiles 1 1 1 32 0).codSeg
+  let coc : Seg := (Code.COC, Encode.Marker.serializeCOC 16384
+    { component := 16383, style := { (emptyTiles 1 1 1 1 0).cod.style with levels := 1 } })
+  [ refused "256 tiles x 16384 components x 33" (emptyTiles 128 2 16384 32 256),
+    refused "256 x 16384 x 33, one tile present" (emptyTiles 128 2 16384 32 1),
+    refused "256 x 16384 x 33 by tile CODs" (emptyTiles 128 2 16384 0 256 fun _ => [deep]),
+    refused "one above the limit, by one tile COC"
+      (emptyTiles 128 2 16384 0 256 fun t => if t = 255 then [coc] else []),
+    { name := "resolutions: 16 tiles x 100 components x 33", data := build (emptyTiles 16 1 100 32 16),
+      strict := .limit .marker .components,
+      -- past the header and the native decode; `decode` does not display a component without samples
+      dflt := .unsupported .color "no samples inside the image area" } ]
+
 /-- Class 16: region-of-interest shifts. -/
 def roiCases : List Case :=
   let g := baseStream 1
@@ -934,7 +966,8 @@ def classes : List (String × List Case) :=
     ("tile-parts", tilePartCases), ("POC", pocCases), ("SIZ", sizCases),
     ("sub-sampling", subsamplingCases), ("component mismatch", mismatchCases),
     ("palette", paletteCases), ("boxes", boxCases), ("PPM/PPT", packedCases),
-    ("pointers", pointerCases), ("levels and layers", levelCases), ("ROI", roiCases),
+    ("pointers", pointerCases), ("levels and layers", levelCases ++ resolutionCases),
+    ("ROI", roiCases),
     ("short input", shortCases) ]
 
 /-! ## Truncation -/

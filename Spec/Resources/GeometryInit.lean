@@ -748,7 +748,8 @@ component rectangles, followed by the full header resolution fold. -/
 def headerBudget (L : Limits) := 3*L.maxTiles + L.maxCodeBlocks + foldBudget L
 
 /-- Public parse projected onto its tile rectangle arrays and `checkWork`. Earlier
-parser stages cost zero in this projection. An earlier failure suppresses the whole fold.
+parser stages, the resolution count of `checkResolutions` included, cost zero in this
+projection (`HeaderPayload.headerPayload` charges them). An earlier failure suppresses the whole fold.
 A failure of an aggregate guard retains the complete component fold. -/
 def parseWork (L : Limits) (data : ByteArray) : Counted (Header.parse L data) (headerBudget L) := by
   unfold Header.parse
@@ -760,6 +761,7 @@ def parseWork (L : Limits) (data : ByteArray) : Counted (Header.parse L data) (h
   refine before _ (fun defaults made => ?_)
   refine before _ (fun ⟨_,_⟩ _ => ?_)
   refine before _ (fun tiles assembled => ?_)
+  refine before _ (fun _ _ => ?_)
   refine before _ (fun ov overrides => ?_)
   let locCost := 2+mh.siz.csiz
   have nt := tile_count assembled
@@ -803,6 +805,7 @@ private theorem parsed_tiles {L : Limits} {data : ByteArray} {h : Header}
   obtain ⟨_,_,ok⟩ := bind_ok ok
   obtain ⟨⟨_,_⟩,_,ok⟩ := bind_ok ok
   obtain ⟨tiles,ht,ok⟩ := bind_ok ok
+  obtain ⟨_,_,ok⟩ := bind_ok ok
   obtain ⟨_,_,ok⟩ := bind_ok ok
   obtain ⟨tps,hm,ok⟩ := bind_ok ok
   obtain ⟨_,_,ok⟩ := bind_ok ok

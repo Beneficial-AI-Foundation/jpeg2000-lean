@@ -5,7 +5,7 @@ inputs for every class of malformed input that has a CVE history in OpenJPEG or 
 (Plan.md §8.7). It is a regression suite for **this** decoder. It checks the second half of
 milestone M9: every CVE-class stream is rejected or bounded.
 
-* **220 streams**, each decoded by `JPEG2000.decode` and rendered by `interleaved8` under
+* **225 streams**, each decoded by `JPEG2000.decode` and rendered by `interleaved8` under
   `Limits.strict` and under the default limits. The suite asserts the exact outcome: the `Error`
   constructor, its stage and the check that fired (or the `LimitKind` and its bound), or success
   with the exact size and channel count. Where a lie must be harmless, the pixels are also
@@ -21,23 +21,47 @@ milestone M9: every CVE-class stream is rejected or bounded.
 
 ## Findings
 
-These inputs are accepted or rejected correctly, but too slowly. A1 is fixed (task 9.8, next
-section) and A2 is fixed (task 9.9); A3 and A4 are open. Times are single runs on a shared 8-core arm64 machine; CPU times subtract process start-up.
+These inputs are accepted or rejected correctly, but too slowly. A1 (task 9.8), A2 (task 9.9)
+and A4 (task 9.13) are fixed, see the table and the next sections; A3 is open. Times are single runs on a shared 8-core arm64 machine; CPU times subtract process start-up.
 
 | Id | Input | Measured | Cause |
 |---|---|---|---|
 | A1 (fixed) | `POC` entries × many components, default limits | CPU: 1.5 s for 2048 components × 32 entries (8.6 KB), 3.0 s for 2048 × 64, 2.9 s for 4096 × 16. Linear in entries, quadratic in `Csiz`: about 3 CPU hours extrapolated for 16384 × 4096 (about 100 KB), and more with several tiles | `Progression.iterationWork` calls `Volume.re`, hence `Layout.maxLevels` (a pass over all components), for every component of every volume. It runs before the `maxPackets` check it feeds, so that limit does not help. Without `POC` one volume remains: 16384 components take about 6 s (wall time, loaded machine) |
 | A2 (fixed) | Code-blocks with 37 bit-planes and no data | Before: 0.5 s for 256 × 256 (146 bytes), 2.1 s for 512 × 512 (338 bytes), 21.6 s for 2048 × 2048 (4178 bytes); about 35 minutes extrapolated at `maxImageArea`. After (task 9.9): 39 ms for 512 × 512, about 0.7 s for 2048 × 2048, about 40 s extrapolated at `maxImageArea` | More than 31 bit-planes selected a wide tier-1 path on boxed coefficients. The compiled path now runs the compact kernels with magnitudes in limbs of 31 planes (`WideSegments.decodeCodeBlockSegs_eq_limbs`), about 2 times the time of a 31-plane block. `maxCodingPasses` still does not weight passes by code-block area |
 | A3 | `cmap` with 16384 palette channels over 1024 × 1024 | 3.7 s and up to 1 GiB before `limitExceeded workSamples` | `Color.mapSource` checks the running total, so 256 channels are built before the 257th fails. The total is known beforehand |
-| A4 | 256 tiles × 16384 empty tile-components × 33 resolutions (90 KB, tile-components at the `maxCodeBlocks` bound) | CPU: 264 s; 9.0 s with one resolution | Every stage does constant work per tile, component and resolution: about 76 s in `Header.checkWork`; stack samples put the rest at about 3:1 in `initPrecincts` and `Index.build`. `checkGeometry` bounds tiles × components, not × resolutions, and an empty tile-component adds nothing to the other totals |
+| A4 (fixed) | 256 tiles × 16384 empty tile-components × 33 resolutions (90 KB, tile-components at the `maxCodeBlocks` bound) | CPU: 264 s; 9.0 s with one resolution | Every stage does constant work per tile, component and resolution: about 76 s in `Header.checkWork`; stack samples put the rest at about 3:1 in `initPrecincts` and `Index.build`. `checkGeometry` bounds tiles × components, not × resolutions, and an empty tile-component adds nothing to the other totals |
 
 Reproducers: `passes: 1024 full blocks …` (A2); the `palette: 16384 mapped
 channels …` case as it stands (A3). `Limits.strict` excludes A1, A3 and A4 (4 components) and bounds
 A2 to about 0.2 s (2²⁰ samples).
 
-A4 is linear in what the limits allow, so it is bounded, but slow. A further bound needs a decision,
-because it changes which streams are accepted: count tile-component-resolutions (tiles × Σ (`NL` + 1))
-in `Header.checkWork` against `maxCodeBlocks`, as `checkGeometry` does for tile-components.
+### A4 after task 9.13
+
+`Header.checkResolutions` bounds the tile-component-resolutions of the image, Σ (`NL` + 1) over
+tiles and components, by `maxCodeBlocks`; the error is `limitExceeded codeBlocks` with the exact
+total. The levels are read from the `COD` and `COC` segments **before** the tiles' parameters are
+merged: the merge itself allocates arrays per resolution, so 256 tile `COD`s with 32 levels over a
+main header with none (56 KB) reached about 12 GB in the old decoder. Theorems
+`tileResolutions_eq` (the count is that of the merged coding) and `parse_resolutions` (every parsed
+header is within the bound) are in `Spec/HeaderResolutions.lean`.
+
+This refuses streams that were accepted before. None is in the corpus: all 86 JPEG 2000 files there
+(PDF containers not opened) stay within the bound. The largest total is 5400 (`p1_05.j2k`, 225 tiles
+× 3 components), 1/776 of the default limit.
+
+| Stream | Bytes | Before | After |
+|---|---|---|---|
+| 256 tiles × 16384 components × 33 | 52896 | 264 s | refused, 0.02 s |
+| the same by tile `COD`s | 56480 | stopped at 39 s, about 12 GB | refused, 0.03 s |
+
+CPU seconds of a serial native decode of the slowest files found that are still accepted (shared
+machine, all tile-components empty):
+
+| Stream | Bytes | CPU | Peak memory |
+|---|---|---|---|
+| 256 tiles × 16384 components × 1, `COD` and `QCD` in each tile | 58016 | 8.3–9.1 s | 923 MB |
+| 3000 tiles × 1398 components × 1, `COD` and `QCD` in each tile | 109354 | 8.3–8.6 s | 838 MB |
+| 8 tiles × 15887 components × 33 | 48101 | 7.7–7.9 s | 476 MB |
 
 ### A1 after task 9.8
 
@@ -61,7 +85,7 @@ CPU seconds of `bench --native-pass` (serial, default limits); `>` marks a run s
 | 2500 tiles, 20 components, 1280 repeated RPCL volumes | 94088 | > 44 | 4.3 |
 | 4000 tiles × 1000 empty components | 59064 | not run | 11.5 |
 
-The slowest file of about 100 KB found is A4. Apart from tile-components, the slowest are repeated
+Of the files of about 100 KB in this table, the slowest that send packets are repeated
 volumes over many tiles: `maxPackets` bounds `iterationWork` per tile, not over the image.
 
 ## Classes and public CVE examples
@@ -89,7 +113,7 @@ no record could be tied to a class, the table says so instead of guessing.
 | Box length overflow, order, count, nesting | CVE-2016-8887, CVE-2016-10250 (clean-up of box data on error); none verified that names a box length | 18 |
 | Packed packet header inconsistencies | CVE-2015-1239 (`j2k_read_ppm_v3`); CVE-2017-13745 (`jpc_ppmstabtostreams`) | 16 |
 | `TLM`/`PLT`/`CRG` and segment-length lies | CVE-2011-4517 (`CRG`); none verified for `TLM` or `PLT` | 16 |
-| Excess levels and layers, step-size count | CVE-2011-4516 (resolution levels in `COD`); CVE-2016-9560 (`jpc_tsfb_getbands2`); CVE-2016-9392, CVE-2016-9399 (`calcstepsizes`) | 16 |
+| Excess levels and layers, step-size count | CVE-2011-4516 (resolution levels in `COD`); CVE-2016-9560 (`jpc_tsfb_getbands2`); CVE-2016-9392, CVE-2016-9399 (`calcstepsizes`) | 21 |
 | Region-of-interest shift extremes | CVE-2017-5504 (`jpc_undo_roi`); CVE-2014-9029 (`jpc_dec_cp_setfromrgn`) | 8 |
 | Input that stops at once | CVE-2025-54874 (`opj_jp2_read_header`, stream too short) | 5 |
 
@@ -383,6 +407,11 @@ The stage is in parentheses. "Same" means the same outcome as under `Limits.stri
 | header: no COD | 233 | malformed (marker) | same |
 | header: no QCD | 235 | malformed (marker) | same |
 | header: two CODs | 261 | malformed (marker) | same |
+| resolutions: 256 tiles x 16384 components x 33 | 52896 | limit `components` (marker) | limit `codeBlocks` (marker) |
+| resolutions: 256 x 16384 x 33, one tile present | 49326 | limit `components` (marker) | limit `codeBlocks` (marker) |
+| resolutions: 256 x 16384 x 33 by tile CODs | 56480 | limit `components` (marker) | limit `codeBlocks` (marker) |
+| resolutions: one above the limit, by one tile COC | 52908 | limit `components` (marker) | limit `codeBlocks` (marker) |
+| resolutions: 16 tiles x 100 components x 33 | 684 | limit `components` (marker) | unsupported (color) |
 
 ### Region-of-interest shift extremes
 
