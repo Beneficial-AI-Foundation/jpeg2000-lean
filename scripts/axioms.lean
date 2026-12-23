@@ -2028,6 +2028,35 @@ end AxiomsSelfCheck
 #print axioms JPEG2000.Spec.Resources.Tier1Work.stripe_pass_budget
 #print axioms JPEG2000.Spec.Resources.Tier1Work.fused_scan_work
 #print axioms JPEG2000.Spec.Resources.Tier1Work.compact_scan_work
+#print axioms JPEG2000.Spec.Resources.Tier1Work.measure_value
+#print axioms JPEG2000.Spec.Resources.Tier1Work.measure_le
+#print axioms JPEG2000.Spec.Resources.Tier1Work.schedule_allowance
+#print axioms JPEG2000.Spec.Resources.Compiled.step_work
+#print axioms JPEG2000.Spec.Resources.Compiled.start_work
+#print axioms JPEG2000.Spec.Resources.Compiled.decision_shifts
+#print axioms JPEG2000.Spec.Resources.Compiled.kernel_pass_work
+#print axioms JPEG2000.Spec.Resources.Compiled.border_work
+#print axioms JPEG2000.Spec.Resources.Compiled.pass_work
+#print axioms JPEG2000.Spec.Resources.Compiled.pass_workM
+#print axioms JPEG2000.Spec.Resources.Compiled.passes_work
+#print axioms JPEG2000.Spec.Resources.Compiled.segs_work
+#print axioms JPEG2000.Spec.Resources.Compiled.fill_rows_work
+#print axioms JPEG2000.Spec.Resources.Compiled.map1Cells_work
+#print axioms JPEG2000.Spec.Resources.Compiled.map1_visits
+#print axioms JPEG2000.Spec.Resources.Compiled.map3Cells_work
+#print axioms JPEG2000.Spec.Resources.Compiled.map3_visits
+#print axioms JPEG2000.Spec.Resources.Compiled.fitsCells_work
+#print axioms JPEG2000.Spec.Resources.Compiled.colourFits_fast_work
+#print axioms JPEG2000.Spec.Resources.Compiled.ictRows_work
+#print axioms JPEG2000.Spec.Resources.Compiled.compactICT_fast_work
+#print axioms JPEG2000.Spec.Resources.Compiled.mapRun_work
+#print axioms JPEG2000.Spec.Resources.Compiled.place_work
+#print axioms JPEG2000.Spec.Resources.Compiled.column_work
+#print axioms JPEG2000.Spec.Resources.Compiled.pack_work
+#print axioms JPEG2000.Spec.Resources.Compiled.columns_count
+#print axioms JPEG2000.Spec.Resources.Compiled.rowCells_work
+#print axioms JPEG2000.Spec.Resources.Compiled.dequant_work
+#print axioms JPEG2000.Spec.Resources.Compiled.zero_fill_work
 
 -- Phase 8, task 8.3a: bounded parallel Tier-1 (JPEG2000/Parallel.lean, Spec/Parallel.lean)
 #print axioms JPEG2000.Parallel.window_resources

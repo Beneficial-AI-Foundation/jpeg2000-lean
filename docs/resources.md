@@ -445,6 +445,55 @@ the backing lengths still match the original allocation at the next tile, includ
 when that tile fails. Their sum is at most `8 * L.maxWorkSamples` bytes.
 `attempted_storage` accounts for packet contributions consumed before a later failure.
 
+### Compiled loops
+
+The stage bounds above count the reference definitions. The compiler replaces
+many of them through `@[csimp]` equalities, which preserve results and say nothing
+about cost. `Spec/Resources/Compiled/` meters the replacement loops: each meter
+repeats the compiled loop and its choice of branch with a counter, is proved to
+return the same result, and is bounded below. All names are in
+`Spec.Resources.Compiled`; `w × h` is a code-block, tile component or plane.
+
+| Compiled loop | Theorem | Bound | Temporary storage |
+|---|---|---|---|
+| Tier-1 pass, single segment and any style | `pass_work`, `pass_workM` | `2 × passCharge`, where `passCharge` is the bound of the metered reference pass | none; the two bordered arrays keep their sizes |
+| Tier-1 pass and segment loops | `passes_work`, `segs_work` | twice the bound of `Tier1Work.fast_work` and `compact_work` | none |
+| Register row kernels | `step_work`, `start_work`, `kernel_pass_work` | at most 2 decisions per row step and 4 in a cleanup prefix; `passBudget w h + (h+3)/4` per scan | none |
+| MQ renormalisation | `decision_shifts` | shift rounds equal the shift count, at most 15 for an LPS | none |
+| Tier-1 border clear and output fill | `border_work`, `fill_rows_work` | `2(w+2) + 2h` words; `h(w+1)` | none |
+| G.1 shift and RCT or ICT map in place | `map1_visits`, `map3_visits` | exactly the visits of the reference meter | none |
+| RCT overflow scan | `colourFits_fast_work` | at most `n` triples, all `n` on success | none |
+| Compact ICT | `compactICT_fast_work` | at most one tile area `A` of pixels when the areas agree, else the three areas | three output planes, `4A` bytes each, also on an overflow refusal |
+| Component placement | `place_work` | `h(1 + 2w)` | none for a packed source with fixed-width G.1 parameters, else one plane of `4wh` bytes |
+| 8- and 16-bit packing | `pack_work`, `columns_count` | `2nK + ⌈n/1024⌉(K+1) + n` for `n` pixels of `K` bytes | none besides the returned buffer |
+| Dequantisation | `dequant_work` | exactly `h(w+1)` on success | none |
+| Zero fill | `zero_fill_work` | `⌊n/4096⌋ + 1` slice copies moving `n` bytes | one shared 4,096-byte constant |
+
+These bounds have the following limits.
+
+- The unit is a loop step: a cell, a row transition, a decision or a slice copy
+  charged per cell. The number of word accesses in one step is a constant read
+  off the definition. Slice copies in the zero fill are counted as calls.
+- An MQ decision is one unit in the pass bounds. `decision_shifts` bounds the
+  renormalisation inside it separately.
+- The Tier-1 bounds compare with the proved ceiling of the reference meter, not
+  with its count on the same block. They assume `Framed`, the `(w+2) × (h+2)`
+  flag raster that the block decoder allocates. When a pass takes the fused
+  stripe scan, the meter adds the scan's own transitions to the reader
+  operations of the reference trace.
+- The RCT overflow scan goes forwards and the reference scan backwards, so after
+  an overflow either one can visit more triples. Only the `n` ceiling is shared.
+- "None" means that the definition creates no other buffer. Whether an update
+  happens in place depends on the runtime finding a unique reference, which
+  Lean cannot state. A shared buffer costs a copy.
+- The public totals below still add the reference meters. The theorems here
+  relate each compiled loop to its stage; they are not composed into a new total.
+
+Compiled code without a cost theorem in this section: the inverse wavelet word
+kernels (`idwt53Word`, `idwt97Word`), the parallel tile and component schedules
+(`withTilesPar`, `tilePar`), and the Tier-2 body reader (`readBodyFast`). The
+scalar replacements `satFast` and `rctSampleFast` contain no loop.
+
 ### Maintenance
 
 The statements name checked quantities (`GeometryWithin` mirrors `checkGeometry`;

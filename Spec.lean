@@ -183,6 +183,11 @@ import Spec.ColorResources.DisplayReads
 import Spec.ColorResources.DisplayPrefix
 import Spec.ColorResources.DiagnosticImage
 import Spec.Resources.PublicAPI
+import Spec.Resources.Compiled.Tier1Kernel
+import Spec.Resources.Compiled.Tier1
+import Spec.Resources.Compiled.Colour
+import Spec.Resources.Compiled.Placement
+import Spec.Resources.Compiled.Quant
 import Spec.Parallel
 
 /-!
