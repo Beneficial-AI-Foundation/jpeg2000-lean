@@ -17,8 +17,8 @@ open Resources.DiagnosticCost
 open Tier2Equiv (bind_ok)
 
 /-- Numeric leaves and internally computed refusals after native success. The
-summands cover wire indices, pre-admission component and CMAP counts, one more
-palette raster after an admitted prefix, three luma planes and the byte fold. -/
+summands cover wire indices, pre-admission component and CMAP counts, the
+total palette area, three luma planes and the byte fold. -/
 def imageCap (L : Limits) (bytes : Nat) : Nat :=
   65535 + L.maxComponents + bytes / 4 + L.maxPaletteEntries +
     L.maxWorkSamples + 3 * (L.maxImageSide * L.maxImageSide) +
@@ -373,10 +373,18 @@ private def sourceStage {L : Limits} {bytes m cs acc total src fmt}
 
 private def mappingStage {L : Limits} {bytes m cs}
     (bounds : MapBounds (imageCap L bytes) m)
-    (sides : ∀ c ∈ cs, c.plane.width ≤ L.maxImageSide ∧ c.plane.height ≤ L.maxImageSide) :
+    (sides : ∀ c ∈ cs, c.plane.width ≤ L.maxImageSide ∧ c.plane.height ≤ L.maxImageSide)
+    (areas : ∀ c ∈ cs, c.plane.width * c.plane.height ≤ L.maxImageArea) :
     Stage L (imageCap L bytes) (fun _ => True) (applyMapping L m cs) := by
   unfold applyMapping
   apply chain (checked bounds.count)
+  intro _ _ count
+  have total : paletteArea m cs ≤ imageCap L bytes := by
+    have h := Nat.le_trans (paletteArea_le (m := m) areas) (Nat.mul_le_mul_right _ count)
+    simp only [Limits.bound, Nat.mul_comm L.maxComponents] at h
+    unfold imageCap
+    omega
+  apply chain (checked total)
   intro _ _ _
   dsimp only
   rw [← Array.foldlM_toList]
@@ -621,7 +629,7 @@ private noncomputable def suffixStage {L data opts d} (hd : decodeCodestream L d
   let layout := (MappingPrefix.choice opts info d).2
   let r := Assemble.reduceRect (imageRect d.header.siz) opts.reduce
   have raw := raw_sides hd
-  apply chain (mappingStage (chosenBounds hd hi) raw)
+  apply chain (mappingStage (chosenBounds hd hi) raw (raw_areas hd))
   intro cs hm _
   have cert := applyMapping_resources hm
   have count := mapped_count cert

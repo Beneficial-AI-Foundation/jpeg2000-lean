@@ -125,8 +125,8 @@ theorem decodeBlock_eq (data : ByteArray) (p : CompParams) (r : Nat) (b : Band) 
 at irreversible working precision. -/
 def entryValue (rev : Bool) (F : Nat) (u v : Int) (e : Entry) : Int :=
   let c := e.coeff u v
-  if rev then Quant.dequantRev e.q.roiShift c else
-    WideQuant.roundSigned c.sign (Quant.dequantIrrevScaled e.q.roiShift e.q.delta F c)
+  if rev then Quant.dequantRev e.q.Mb e.q.roiShift c else
+    WideQuant.roundSigned c.sign (Quant.dequantIrrevScaled e.q.Mb e.q.roiShift e.q.delta F c)
 
 /-- The loop invariant after any prefix of the packet traversal. Every readable band
 cell contains the value of the newest covering spec entry or exactly zero. -/
@@ -360,7 +360,7 @@ private theorem tileComp_compare {A : Prop} (L : Limits) (data : ByteArray) (tc 
       rw [budget']
       simp only [Equiv.ok_bind]
       rw [alloc]
-      simp only [Equiv.ok_bind, JPEG2000.WideAssembly.visitBlocks,
+      simp only [Equiv.ok_bind, JPEG2000.WideAssembly.visitDecoded_eq, JPEG2000.WideAssembly.visitBlocks,
         Equiv.imagePrecs_getD, List.forIn_map, Array.forIn_toList]
       simp only [Equiv.imagePrecs, List.length_map, Array.length_toList, Tier2Equiv.imageBand,
         List.forIn_map, Array.forIn_toList]
@@ -513,7 +513,7 @@ theorem bandGrid97_close {rect : Rect} {nl F : Nat} {pl : JPEG2000.WideQuant.Pla
   | some e =>
     dsimp only [Option.map_some, Option.getD_some, entryValue, Bool.false_eq_true, ↓reduceIte,
       Quant.dequantIrrevScaled]
-    generalize Quant.dequantIrrev _ _ _ * _ = t
+    generalize Quant.dequantIrrev _ _ _ _ * _ = t
     apply Spec.DWT97.abs_le_iff.mpr
     cases (e.coeff u v).sign <;>
       simp only [WideQuant.roundSigned, Decode.roundHalf, Bool.false_eq_true, ↓reduceIte]

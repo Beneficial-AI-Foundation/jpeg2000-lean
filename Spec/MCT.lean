@@ -1,4 +1,5 @@
 import Spec.DWT97
+import JPEG2000.Pow2
 
 /-!
 # Multiple-component transforms, DC level shift and clamping: specification
@@ -124,6 +125,31 @@ def sampleMin (signed : Bool) (depth : Nat) : Int :=
 /-- Largest sample value of a component: `2^(B−1) − 1` signed, `2^B − 1` unsigned. -/
 def sampleMax (signed : Bool) (depth : Nat) : Int :=
   if signed then (2 : Int) ^ (depth - 1) - 1 else (2 : Int) ^ depth - 1
+
+/-! Compiled forms of the three constants without GMP powers (task 9.16): the decoder evaluates
+them for every tile-component. -/
+
+/-- `dcOffset` with a machine-word power. -/
+def dcOffsetFast (signed : Bool) (depth : Nat) : Int := if signed then 0 else pow2I (depth - 1)
+
+/-- Compiled code runs `dcOffsetFast`. -/
+@[csimp] theorem dcOffset_eq_fast : @dcOffset = @dcOffsetFast := by
+  funext s d; simp only [dcOffset, dcOffsetFast, pow2I_eq]
+
+/-- `sampleMin` with a machine-word power. -/
+def sampleMinFast (signed : Bool) (depth : Nat) : Int := if signed then -(pow2I (depth - 1)) else 0
+
+/-- Compiled code runs `sampleMinFast`. -/
+@[csimp] theorem sampleMin_eq_fast : @sampleMin = @sampleMinFast := by
+  funext s d; simp only [sampleMin, sampleMinFast, pow2I_eq]
+
+/-- `sampleMax` with a machine-word power. -/
+def sampleMaxFast (signed : Bool) (depth : Nat) : Int :=
+  if signed then pow2I (depth - 1) - 1 else pow2I depth - 1
+
+/-- Compiled code runs `sampleMaxFast`. -/
+@[csimp] theorem sampleMax_eq_fast : @sampleMax = @sampleMaxFast := by
+  funext s d; simp only [sampleMax, sampleMaxFast, pow2I_eq]
 
 /-- Clamp `x` to `[lo, hi]`. -/
 def clamp (lo hi x : Int) : Int :=

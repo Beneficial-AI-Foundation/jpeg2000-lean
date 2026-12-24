@@ -624,6 +624,8 @@ def mainHeaderPayload (L : Limits) (c : Nat) :
       split
       · exact free _ _
       split
+      · exact free _ _
+      split
       · apply widen (mainHeaderPayload L c f _ _)
         rw [hd]; omega
       split
@@ -656,6 +658,8 @@ def tileHeaderPayload (L : Limits) (c : Nat) (first ppm : Bool) :
     · exact free _ _
     · rename_i m r1 hr
       have hd := (Reader.u16be_pos hr).2.2.1
+      split
+      · exact free _ _
       split
       · exact free _ _
       split
@@ -1305,6 +1309,7 @@ private theorem lengths_loop {L : Limits} {c f : Nat} {first ppm : Bool} {a z : 
     split at h <;> try contradiction
     rename_i m r1 hr
     have hd := (Reader.u16be_pos hr).2.2.1
+    split at h <;> try contradiction
     split at h
     · cases h; exact ha
     split at h <;> try contradiction
@@ -1578,13 +1583,13 @@ def selectionBudget (L : Limits) (bytes : Nat) :=
   let k := L.maxTilePartsPerTile*(L.maxTileParts*bytes) + L.maxTilePartsPerTile*(bytes+1)
   L.maxTilePartsPerTile*(2+k) + gatherBudget k bytes
 
-/-- Cost of headerStreamAt on any parsed tile, including missing ranks, missing
+/-- Cost of headerStreamAt on any tile of a header with `HeaderFacts`, including missing ranks, missing
 chunks, a bad range in the middle of the gather and inline headers. -/
-def selectPayload {L : Limits} {h : Header} {d : ByteArray} {tp : TileParams}
-    (parsed : Header.parse L d = .ok h) (member : tp ∈ h.tiles) (ranks : Array Nat) :
+def selectPayloadOf {L : Limits} {h : Header} {d : ByteArray} {tp : TileParams}
+    (facts : HeaderFacts L d h) (member : tp ∈ h.tiles) (ranks : Array Nat) :
     Account (headerStreamAt h d tp ranks) (selectionBudget L d.size) := by
-  obtain ⟨parts,ppt,_⟩ := HeaderWork.parse_tile_storage parsed tp member
-  have widths := (HeaderWork.parse_ppm parsed).2.2
+  obtain ⟨parts,ppt,_⟩ := facts.storage tp member
+  have widths := facts.ppm.2.2
   let w := L.maxTileParts*d.size
   let k := L.maxTilePartsPerTile*w+L.maxTilePartsPerTile*(d.size+1)
   have cw : ∀ x ∈ h.ppm.chunks, x.size ≤ w := fun x hx =>
@@ -1634,6 +1639,12 @@ def selectPayload {L : Limits} {h : Header} {d : ByteArray} {tp : TileParams}
     · apply before; apply widen (gatherPayload _ _ _ k (by dsimp [k]; omega))
       exact Nat.le_add_left ..
     · exact free _ _
+
+/-- `selectPayloadOf` at a header of the strict parser. -/
+def selectPayload {L : Limits} {h : Header} {d : ByteArray} {tp : TileParams}
+    (parsed : Header.parse L d = .ok h) (member : tp ∈ h.tiles) (ranks : Array Nat) :
+    Account (headerStreamAt h d tp ranks) (selectionBudget L d.size) :=
+  selectPayloadOf (.of_parse parsed) member ranks
 
 private theorem row_shape (a : Array (Array Nat)) (j k v : Nat) :
     (a.modify j (·.setIfInBounds k v)).map Array.size = a.map Array.size := by
@@ -1698,7 +1709,7 @@ private theorem parsed_tiles {L : Limits} {d : ByteArray} {h : Header} (ok : Hea
   unfold parseCodestreamIn at ok
   iterate 5 obtain ⟨_,_,ok⟩ := bind_ok ok
   obtain ⟨ts,tiles,ok⟩ := bind_ok ok
-  obtain ⟨_,_,ok⟩ := bind_ok ok
+  iterate 2 obtain ⟨_,_,ok⟩ := bind_ok ok
   obtain ⟨tps,hm,ok⟩ := bind_ok ok
   obtain ⟨_,_,ok⟩ := bind_ok ok
   cases ok
@@ -1822,6 +1833,7 @@ private theorem main_entries {L : Limits} {c f : Nat} {a z : Acc} {r t : Reader}
     have hd := (Reader.u16be_pos h1).2.2.1
     split at ok
     · cases ok; exact ha
+    split at ok <;> try contradiction
     split at ok <;> try contradiction
     split at ok
     · rw [← hd]; apply ih _ ok; simpa only [hd] using ha
@@ -2129,6 +2141,60 @@ private def tileCodingPayload {L : Limits} {mh : MainHeader} {r tail : Reader} {
     have cw := Nat.mul_le_mul count (Nat.add_le_add_left (show segWeight ts ≤ width from sw) 2)
     dsimp only [scans]; omega
 
+/-- Charge of `Header.tileResolutions` on one tile: the segment scan of `tileSegs`, the `COC`
+array and its component table, and one lookup and addition per component. -/
+def resolutionCharge (csiz : Nat) (t : Tile) : Nat :=
+  t.parts.size + segmentCount t.parts*(2+segWeight (tileSegs t)) +
+    ((tileSegs t).coc.size + (csiz + (tileSegs t).coc.size*(2+csiz))) + 2*csiz
+
+/-- Bound of the resolution count before the tiles are merged (`Header.checkResolutions`): the
+default sum, then `resolutionCharge` for every present tile. It visits components, never single
+resolutions. -/
+def resolutionBudget (L : Limits) (b : Nat) :=
+  let p := L.maxTilePartsPerTile
+  let width := p*((b+1)*(b+1))
+  L.maxComponents + 2 +
+    L.maxTiles*(p + p*(b+1)*(2+width) + overrideBudget L.maxComponents width + 2*L.maxComponents)
+
+private def resolutionPayload {L : Limits} {b : Nat} {s : SIZ} (d : Coding) {ts : Array Tile}
+    (hc : s.csiz ≤ L.maxComponents) (count : ts.size ≤ L.maxTiles)
+    (fit : ∀ t ∈ ts, tableFits L b t.parts) :
+    Account (checkResolutions L s d ts) (resolutionBudget L b) := by
+  let p := L.maxTilePartsPerTile
+  let width := p*((b+1)*(b+1))
+  let cap := p + p*(b+1)*(2+width) + overrideBudget L.maxComponents width + 2*L.maxComponents
+  refine ⟨(checkResolutions L s d ts,
+    s.csiz + 2 + (ts.toList.map (resolutionCharge s.csiz)).sum),rfl,?_⟩
+  have each (t : Tile) (mem : t ∈ ts) : resolutionCharge s.csiz t ≤ cap := by
+    have ht := fit t mem
+    have sw : segWeight (tileSegs t) ≤ width := seg_weight ht
+    have cw : (tileSegs t).coc.size ≤ width := by unfold segWeight at sw; omega
+    have segs := Nat.le_trans (segment_count t.parts (b+1) (fun q hq => (ht.2 q hq).1.1))
+      (Nat.mul_le_mul_right _ ht.1)
+    have scan := Nat.mul_le_mul segs (Nat.add_le_add_left sw 2)
+    have table := Nat.mul_le_mul cw (Nat.add_le_add_left hc 2)
+    have parts : t.parts.size ≤ p := ht.1
+    have split : width*(4+L.maxComponents) = width*(2+L.maxComponents) + width*2 := by
+      rw [← Nat.mul_add]; congr 1; omega
+    change _ ≤ p*(b+1)*(2+width) at scan
+    unfold resolutionCharge cap overrideBudget
+    rw [split]
+    omega
+  have sum (xs : List Tile) (h : ∀ t ∈ xs, resolutionCharge s.csiz t ≤ cap) :
+      (xs.map (resolutionCharge s.csiz)).sum ≤ xs.length*cap := by
+    induction xs with
+    | nil => simp
+    | cons x xs ih =>
+      have a := h x (by simp)
+      have b := ih fun t ht => h t (by simp [ht])
+      simp only [List.map_cons,List.sum_cons,List.length_cons,Nat.succ_mul]
+      omega
+  have total := Nat.le_trans (sum ts.toList (fun t ht => each t (by simpa using ht)))
+    (Nat.mul_le_mul_right cap (by simpa using count))
+  change _ ≤ L.maxComponents + 2 + L.maxTiles*cap
+  dsimp only
+  omega
+
 /-! ## Public parser and tile-prefix bounds -/
 
 /-- Raw pointer descriptors and PPM chunk construction for at most `m` main
@@ -2143,12 +2209,13 @@ def partsBudget (L : Limits) (b : Nat) :=
     L.maxTiles*(2+tileBudget L.maxTilePartsPerTile (b+1)))
 
 /-- Public container and codestream header tariffs. The final charge counts
-geometry admission visits. The arithmetic inside a visit is a separate stage. -/
+geometry admission visits. The arithmetic inside a visit is a separate stage. The resolution
+count that precedes the tile merge has its own term, `resolutionBudget`. -/
 def headerBudget (L : Limits) (b : Nat) :=
   let boxes := 2*b+(L.maxBoxes+1)*3+(L.maxBoxes+1)*(3+boxBudget L b)
   boxes + (mainBudget L b + (mainCodingBudget L b + (pointersBudget L (b+2) +
-    (partsBudget L b + (overrideBudget L.maxComponents (b+2) +
-    (L.maxTiles*(tileCodingBudget L b+2*L.maxComponents+2) + (L.maxTiles+L.maxCodeBlocks)))))))
+    (partsBudget L b + (resolutionBudget L b + (overrideBudget L.maxComponents (b+2) +
+    (L.maxTiles*(tileCodingBudget L b+2*L.maxComponents+2) + (L.maxTiles+L.maxCodeBlocks))))))))
 
 private theorem ptr_mono {L : Limits} {i j : Nat} (h : i ≤ j) : pointersBudget L i ≤ pointersBudget L j := by
   unfold pointersBudget sortBudget
@@ -2187,6 +2254,9 @@ def headerPayload (L : Limits) (data : ByteArray) : Account (Header.parse L data
   apply seqAct (widen (tilePartsPayload ..) ?_)
   · intro ts hts
     obtain ⟨tc,shapes⟩ := tile_shapes hts
+    have fits : ∀ t ∈ ts, tableFits L data.size t.parts := by simpa only [ht,hd] using shapes
+    apply seqAct (resolutionPayload d hc tc fits)
+    intro _ _
     apply seqAct (widen (overrideTables ..) (override_mono hc (by omega)))
     intro ov _
     apply seqAct (widen (mapArray _ (tileCodingBudget L data.size+2*L.maxComponents+2) ts ?_) (Nat.mul_le_mul_right _ tc))
@@ -2304,13 +2374,25 @@ private theorem prepared {L : Limits} {d : ByteArray} {red : Nat} {h dst}
   obtain ⟨_,_,hp⟩ := bind_ok hp
   cases hp; exact h
 
-private def visitSelection {L : Limits} {h : Header} {d : ByteArray} (hp : Header.parse L d = .ok h)
+/-- Packed-header selection at one visited tile, zero for a tile without a tile-part. -/
+def visitSelection {L : Limits} {h : Header} {d : ByteArray} (hp : Header.parse L d = .ok h)
     (idx : Array (Array Nat)) (v : PacketTraversal.TileVisit) : Nat :=
   match hit : h.tiles[v.cursor]? with
   | none => 0
   | some tp => if tp.index = v.tile then
       (selectPayload hp (Array.mem_of_getElem? hit) (idx.getD v.cursor #[])).run.2
     else 0
+
+/-- One visit selects at most one packed header. -/
+theorem visitSelection_le {L : Limits} {h : Header} {d : ByteArray} (hp : Header.parse L d = .ok h)
+    (idx : Array (Array Nat)) (v : PacketTraversal.TileVisit) :
+    visitSelection hp idx v ≤ selectionBudget L d.size := by
+  unfold visitSelection
+  split
+  · exact Nat.zero_le _
+  split
+  · exact (selectPayload ..).bound
+  · exact Nat.zero_le _
 
 private theorem visits_bound {L : Limits} {h : Header} {d : ByteArray} (hp : Header.parse L d = .ok h)
     (idx : Array (Array Nat)) (vs : List PacketTraversal.TileVisit) :

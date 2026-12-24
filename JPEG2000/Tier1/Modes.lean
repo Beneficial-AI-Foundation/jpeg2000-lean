@@ -1,4 +1,4 @@
-import JPEG2000.Tier1.Decode
+import JPEG2000.Tier1.Kernel
 
 /-!
 # Fast Tier-1 code-block decoder, every code-block style (T.800 D.4–D.7, Table A.19)
@@ -226,7 +226,21 @@ causal). With `vsc = false` this is the publishing part of `becomeSig`. -/
 
 /-- The significance propagation pass (D.3.1), mode-aware. -/
 def sigPropPassM (g : Geo) (vsc : Bool) (one : UInt32) (s : St) : St :=
-  scanBlock (spColM g vsc one) g s
+  scanSkipping (spColM g vsc one) (spSkip g) (spStepM g vsc one) g rfl s
+
+/-- Without vertically causal context formation the mode-aware row step is the plain one. -/
+theorem spStepM_false (g : Geo) (one : UInt32) : spStepM g false one = spStep g one := rfl
+
+/-- `sigPropPassM`, sent to the plain pass (and its register kernel, task 8.2k) when context
+formation is not vertically causal. -/
+def sigPropPassMK (g : Geo) (vsc : Bool) (one : UInt32) (s : St) : St :=
+  if vsc then scanSkipping (spColM g vsc one) (spSkip g) (spStepM g vsc one) g rfl s
+  else sigPropPass g one s
+
+/-- The compiler runs `sigPropPassMK`; equal in every style. -/
+@[csimp] theorem sigPropPassM_eq_kernel : @sigPropPassM = @sigPropPassMK := by
+  funext g vsc one s
+  cases vsc <;> rfl
 
 /-- `cuStep` with `zeroCodeM`. -/
 @[inline] def cuStepM (g : Geo) (vsc : Bool) (one : UInt32) (s : St) (i : Nat) : St :=
@@ -249,7 +263,138 @@ def sigPropPassM (g : Geo) (vsc : Bool) (one : UInt32) (s : St) : St :=
 
 /-- The cleanup pass (D.3.4), mode-aware; the `VIS` bits are cleared afterwards. -/
 def cleanupPassM (g : Geo) (vsc : Bool) (one : UInt32) (s : St) : St :=
-  clearVis (scanBlock (cuColM g vsc one) g s)
+  clearVis (scanCleanup (cuColM g vsc one) (becomeSigM g vsc one false) (cuStepM g vsc one) g rfl s)
+
+/-! ### Clearing `VIS` inside the mode-aware cleanup pass (task 8.2d3) -/
+
+/-- `setSig` (`vis = false`) preserves the relation and leaves its own `VIS` clear. -/
+private theorem setSig_visOff {P : Nat → Prop} {a b : Array UInt32} (g : Geo) (vsc : Bool) (one : UInt32)
+    (neg : Bool) (mq : MQ.Dec) (mags : Array UInt32) (i : Nat)
+    (H : VisOffA P a b) (hi : fget a i = fget b i) :
+    VisOff P (setSig g vsc one false neg mq a mags i) (setSig g vsc one false neg mq b mags i) ∧
+      fget (setSig g vsc one false neg mq b mags i).flags i &&& VIS = 0 := by
+  have hn : (if neg = true then NEG else 0) &&& VIS = 0 := mask_vis _ _ _ (by decide) (by decide)
+  have m1 := mask_vis neg (SIG_S ||| NEG_S) SIG_S (by decide) (by decide)
+  have m2 := mask_vis neg (SIG_E ||| NEG_E) SIG_E (by decide) (by decide)
+  have m3 := mask_vis neg (SIG_W ||| NEG_W) SIG_W (by decide) (by decide)
+  have m4 := mask_vis neg (SIG_N ||| NEG_N) SIG_N (by decide) (by decide)
+  have H0 := H.fset i ((fget b i &&& ~~~VIS) ||| SIG ||| (if neg = true then NEG else 0) |||
+    (if false = true then VIS else 0)) (fun _ => visClr_of _ (own_vis _ _ hn))
+  have c0 : fget (fset b i ((fget b i &&& ~~~VIS) ||| SIG ||| (if neg = true then NEG else 0) |||
+      (if false = true then VIS else 0))) i &&& VIS = 0 := by
+    rw [fget_fset_eq]; split
+    · exact own_vis _ _ hn
+    · rename_i h
+      have hs : ¬ i < b.size := fun hs => h ⟨rfl, hs⟩
+      rw [fget_oob _ _ hs]; decide
+  unfold setSig
+  simp only [hi]
+  refine ⟨⟨rfl, rfl, ?_⟩, ?_⟩
+  · split
+    all_goals
+      repeat (first | with_reducible apply VisOffA.fadd | with_reducible exact H0)
+    all_goals first | assumption | decide
+  · split
+    all_goals
+      repeat' (first | with_reducible exact c0 | with_reducible apply fadd_vis)
+    all_goals first | assumption | decide
+
+/-- `becomeSigM` at a fresh index adds it to the cleared set. -/
+private theorem becomeSigM_visOff_ext {P : Nat → Prop} {F R : St} (g : Geo) (vsc : Bool) (one : UInt32)
+    (i : Nat) (H : VisOff P F R) (hi : ¬ P i) :
+    VisOff (fun k => P k ∨ k = i) (becomeSigM g vsc one false F i) (becomeSigM g vsc one false R i) := by
+  have hfi := H.fl.off i hi
+  obtain ⟨mqF, flF, mgF⟩ := F
+  obtain ⟨mqR, flR, mgR⟩ := R
+  obtain ⟨hmq, hmg, hA⟩ := H
+  simp only at hmq hmg hfi hA
+  subst hmq hmg
+  simp only [becomeSigM, hfi]
+  generalize (mqF.decode _) = p
+  obtain ⟨b, mq⟩ := p
+  obtain ⟨H', hc⟩ := setSig_visOff g vsc one (b != (scEntry (fget flR i) &&& 1 != 0)) mq mgF i hA hfi
+  exact ⟨H'.mq, H'.mags, H'.fl.ext i (H'.fl.off i hi) hc⟩
+
+/-- Mode-aware cleanup zero coding adds a fresh unvisited index to the cleared set. -/
+private theorem zeroCodeM_visOff_ext {P : Nat → Prop} {F R : St} (g : Geo) (vsc : Bool) (one : UInt32)
+    (i : Nat) (H : VisOff P F R) (hi : ¬ P i) (hc : fget R.flags i &&& VIS = 0) :
+    VisOff (fun k => P k ∨ k = i) (zeroCodeM g vsc one false F i) (zeroCodeM g vsc one false R i) := by
+  have hfi := H.fl.off i hi
+  obtain ⟨mqF, flF, mgF⟩ := F
+  obtain ⟨mqR, flR, mgR⟩ := R
+  obtain ⟨hmq, hmg, hA⟩ := H
+  simp only at hmq hmg hfi hA hc
+  subst hmq hmg
+  simp only [zeroCodeM, hfi]
+  generalize (mqF.decode _) = p
+  obtain ⟨b, mq⟩ := p
+  cases b
+  · simp only [Bool.false_eq_true, ↓reduceIte]
+    exact ⟨rfl, rfl, hA.ext i hfi hc⟩
+  · simp only [↓reduceIte]
+    exact becomeSigM_visOff_ext g vsc one i
+      (show VisOff P ⟨mq, flF, mgF⟩ ⟨mq, flR, mgF⟩ from ⟨rfl, rfl, hA⟩) hi
+
+/-- `cuStepM` that also clears the `VIS` bit of the coefficient it visits. -/
+@[inline] def cuStepMV (g : Geo) (vsc : Bool) (one : UInt32) (s : St) (i : Nat) : St :=
+  let f := fget s.flags i
+  if f &&& (SIG ||| VIS) == 0 then zeroCodeM g vsc one false s i
+  else if f &&& VIS == 0 then s
+  else
+    let ⟨mq, fl, mags⟩ := s
+    ⟨mq, fset fl i (f &&& ~~~VIS), mags⟩
+
+/-- The fused mode-aware cleanup step is the reference step followed by clearing its own `VIS`. -/
+private theorem cuStepMV_visOff {P : Nat → Prop} {F R : St} (g : Geo) (vsc : Bool) (one : UInt32) (i : Nat)
+    (H : VisOff P F R) (hi : ¬ P i) :
+    VisOff (fun k => P k ∨ k = i) (cuStepMV g vsc one F i) (cuStepM g vsc one R i) := by
+  have hfi := H.fl.off i hi
+  unfold cuStepMV cuStepM
+  rw [hfi]
+  by_cases h1 : (fget R.flags i &&& (SIG ||| VIS) == 0) = true
+  · simp only [h1, ↓reduceIte]
+    exact zeroCodeM_visOff_ext g vsc one i H hi (and_vis_of_mask _ _ (by simpa using h1) (by decide))
+  · simp only [h1, Bool.false_eq_true, ↓reduceIte]
+    by_cases h2 : (fget R.flags i &&& VIS == 0) = true
+    · simp only [h2, ↓reduceIte]
+      exact ⟨H.mq, H.mags, H.fl.ext i hfi (by simpa using h2)⟩
+    · simp only [h2, Bool.false_eq_true, ↓reduceIte]
+      obtain ⟨mqF, flF, mgF⟩ := F
+      refine ⟨H.mq, H.mags, ?_⟩
+      have := H.fl.clr i hi
+      simp only at this hfi ⊢
+      rw [← hfi]; exact this
+
+/-- `cuColM` with `cuStepMV`. -/
+@[inline] def cuColMV (g : Geo) (vsc : Bool) (one : UInt32) : St → Nat → Nat → St :=
+  cleanupPrefix g (becomeSigM g vsc one false) (colRows (cuStepMV g vsc one) g.st)
+
+/-- The mode-aware cleanup pass with the `VIS` bits cleared during the scan (task 8.2d3);
+equal to `cleanupPassM` (`cleanupPassM_eq_fused`). When context formation is not vertically
+causal it is the plain cleanup pass, compiled to its register kernel (task 8.2k). -/
+def cleanupPassMV (g : Geo) (vsc : Bool) (one : UInt32) (s : St) : St :=
+  if vsc = false then cleanupPass g one s
+  else if g.st = g.w + 2 then
+    let t := scanCleanup (cuColMV g vsc one) (becomeSigM g vsc one false) (cuStepMV g vsc one) g rfl s
+    ⟨t.mq, clearBorder g t.flags, t.mags⟩
+  else clearVis (scanCleanup (cuColM g vsc one) (becomeSigM g vsc one false) (cuStepM g vsc one) g rfl s)
+
+/-- The compiler replaces the mode-aware cleanup pass with the fused one (every geometry,
+vertically causal or not, bit-plane and state). -/
+@[csimp] theorem cleanupPassM_eq_fused : @cleanupPassM = @cleanupPassMV := by
+  funext g vsc one s
+  unfold cleanupPassM cleanupPassMV
+  split
+  · rename_i hv
+    subst hv
+    rfl
+  split
+  · rename_i hw
+    exact clearVis_eq_clearBorder g hw _ _ (scanBlock_visOff (cuColMV g vsc one) (cuColM g vsc one) g
+      (fun P F R i rows H hf => cleanupPrefix_visOff g (becomeSigM g vsc one false) (cuStepMV g vsc one)
+        (cuStepM g vsc one) (fun _ _ _ i H hi => becomeSigM_visOff_ext g vsc one i H hi)
+        (fun _ _ _ i H hi => cuStepMV_visOff g vsc one i H hi) (by omega) P F R i rows H hf) hw s)
+  · rfl
 
 /-! ## D.6 — raw significance propagation and magnitude refinement -/
 
@@ -272,7 +417,7 @@ def cleanupPassM (g : Geo) (vsc : Bool) (one : UInt32) (s : St) : St :=
 
 /-- A raw significance propagation pass (D.6). -/
 def rawSigPropPass (g : Geo) (vsc : Bool) (one : UInt32) (s : St) : St :=
-  scanBlock (rawSpCol g vsc one) g s
+  scanSkipping (rawSpCol g vsc one) (spSkip g) (rawSpStep g vsc one) g rfl s
 
 /-- One raw magnitude refinement step (`Spec.Tier1.rawMagRefStep`): the coefficients of
 `mrStep`; the refinement bit is a raw bit. -/
@@ -290,7 +435,258 @@ def rawSigPropPass (g : Geo) (vsc : Bool) (one : UInt32) (s : St) : St :=
   if mrSkip g s i rows then s else colRows (rawMrStep one) g.st rows s i
 
 /-- A raw magnitude refinement pass (D.6). -/
-def rawMagRefPass (g : Geo) (one : UInt32) (s : St) : St := scanBlock (rawMrCol g one) g s
+def rawMagRefPass (g : Geo) (one : UInt32) (s : St) : St :=
+  scanSkipping (rawMrCol g one) (mrSkip g) (rawMrStep one) g rfl s
+
+/-! ### Raw passes on machine registers (task 8.2k)
+
+The raw passes run on `Kernel.kLoop` like the MQ passes: `rawU` is `rawBit` with the reader's
+byte (`C`), bit count (`CT`) and byte pointer in loop variables. The byte pointer stays
+addressable because the reader consumes at most one byte past the segment end, after which it
+holds `0xFF` and repeats it (`RawGood`). -/
+
+namespace Kernel
+
+open JPEG2000.MQ.Kernel
+
+/-- One raw bit and the reader registers after it. -/
+structure RawBit where
+  /-- The bit. -/
+  b : Bool
+  /-- Current byte. -/
+  c : UInt32
+  /-- Unread bits. -/
+  ct : UInt32
+  /-- Byte pointer. -/
+  pos : USize
+
+/-- `rawBit` on registers. -/
+@[inline] def rawU (data : ByteArray) (stop : USize) (hs : stop.toNat ≤ data.size)
+    (c ct : UInt32) (pos : USize) : RawBit :=
+  if ct == 0 then
+    let v := byteU data stop hs pos
+    if c == 0xFF then
+      if v > 0x8F then ⟨((0xFF : UInt32) >>> 7) &&& 1 != 0, 0xFF, 7, pos⟩
+      else ⟨(v >>> 6) &&& 1 != 0, v, 6, pos + 1⟩
+    else ⟨(v >>> 7) &&& 1 != 0, v, 7, pos + 1⟩
+  else ⟨(c >>> (ct - 1)) &&& 1 != 0, c, ct - 1, pos⟩
+
+/-- Where the raw reader's byte pointer can be in a segment ending at `sn`. -/
+def RawPos (sn : Nat) (c : UInt32) (pos : Nat) : Prop := pos ≤ sn ∨ (c = 0xFF ∧ pos ≤ sn + 1)
+
+instance (sn : Nat) (c : UInt32) (pos : Nat) : Decidable (RawPos sn c pos) := by
+  unfold RawPos; infer_instance
+
+/-- What a raw pass keeps invariant. -/
+def RawGood (sn : Nat) (k : KS) : Prop := RawPos sn k.r.c k.r.pos.toNat ∧ k.Sz
+
+/-- `rawU` is `rawBit`, and keeps `RawPos`. -/
+theorem rawU_eq {data : ByteArray} {stop : USize} {sn : Nat} (S : Seg data stop sn)
+    (a c ct : UInt32) (pos : USize) (cx : ByteArray) (bit : Bool) (h : RawPos sn c pos.toNat) :
+    let q := rawU data stop S.hs c ct pos
+    rawBit (Regs.dec data sn S.hsn ⟨a, c, ct, pos, cx, bit⟩) =
+        (q.b, Regs.dec data sn S.hsn ⟨a, q.c, q.ct, q.pos, cx, bit⟩) ∧
+      RawPos sn q.c q.pos.toNat := by
+  have hd := S.hd
+  have hp : pos.toNat ≤ sn + 1 := by rcases h with h | h <;> omega
+  have hlim : posLim + 255 = lim := rfl
+  have e1 : (pos + 1).toNat = pos.toNat + 1 := by rw [uadd (by rw [lit1]; omega), lit1]
+  have ev := byteU_eq (Regs.dec data sn S.hsn ⟨a, c, ct, pos, cx, bit⟩) stop S.hs S.e pos
+  have oob : ¬ pos.toNat < sn → byteU data stop S.hs pos = 0xFF := by
+    intro hn
+    rw [show byteU data stop S.hs pos = _ from ev]
+    simp only [MQ.Dec.byteAt, Regs.dec, hn, ↓reduceDIte]
+  simp only [Regs.dec] at ev
+  intro q
+  have hq : q = rawU data stop S.hs c ct pos := rfl
+  clear_value q
+  unfold rawU at hq
+  unfold rawBit
+  simp only [Regs.dec, ← ev]
+  by_cases h0 : (ct == 0) = true
+  · simp only [h0, ↓reduceIte] at hq ⊢
+    by_cases h1 : (c == 0xFF) = true
+    · simp only [h1, ↓reduceIte] at hq ⊢
+      by_cases h2 : byteU data stop S.hs pos > 0x8F
+      · simp only [h2, ↓reduceIte] at hq ⊢
+        subst hq
+        exact ⟨rfl, h.elim Or.inl fun h => Or.inr ⟨rfl, h.2⟩⟩
+      · simp only [h2, ↓reduceIte] at hq ⊢
+        subst hq
+        have : pos.toNat < sn := Classical.byContradiction fun hn => h2 (by rw [oob hn]; decide)
+        exact ⟨by simp only [e1]; rfl, Or.inl (by rw [e1]; omega)⟩
+    · simp only [h1, Bool.false_eq_true, ↓reduceIte] at hq ⊢
+      subst hq
+      have hc : ¬ c = 0xFF := by simpa using h1
+      have hle : pos.toNat ≤ sn := h.resolve_right fun x => hc x.1
+      refine ⟨by simp only [e1]; rfl, ?_⟩
+      simp only [e1]
+      by_cases hlt : pos.toNat < sn
+      · exact Or.inl hlt
+      · exact Or.inr ⟨oob hlt, by omega⟩
+  · simp only [h0, Bool.false_eq_true, ↓reduceIte] at hq ⊢
+    subst hq
+    exact ⟨rfl, h⟩
+
+/-- `setSig` without vertically causal publishing, in terms of `publishRef`. -/
+theorem setSig_false (g : Geo) (one : UInt32) (vis neg : Bool) (mq : MQ.Dec)
+    (fl mags : Array UInt32) (i : Nat) :
+    setSig g false one vis neg mq fl mags i =
+      ⟨mq, publishRef fl i g.st neg vis, fset mags i (fget mags i + one)⟩ := rfl
+
+/-- `rawSpStep` (not vertically causal) on a kernel state. -/
+@[inline] def rawSpK (data : ByteArray) (stop : USize) (hs : stop.toNat ≤ data.size) (st : USize)
+    (one : UInt32) (k : KS) (i : USize) : KS :=
+  let ⟨⟨a, c, ct, pos, cx, bit⟩, fl, mags⟩ := k
+  let f := rd fl i
+  if (f &&& 0x10FF) - 1 < 0xFF then
+    let ⟨b, c, ct, pos⟩ := rawU data stop hs c ct pos
+    if b then
+      let ⟨neg, c, ct, pos⟩ := rawU data stop hs c ct pos
+      ⟨⟨a, c, ct, pos, cx, bit⟩, publish fl i st neg true, wr mags i (rd mags i + one)⟩
+    else ⟨⟨a, c, ct, pos, cx, bit⟩, wr fl i (f ||| VIS), mags⟩
+  else ⟨⟨a, c, ct, pos, cx, bit⟩, fl, mags⟩
+
+/-- `rawSpK` is `rawSpStep` (not vertically causal), and keeps `RawGood`. -/
+theorem rawSpK_eq {data : ByteArray} {stop : USize} {sn : Nat} (S : Seg data stop sn) (g : Geo)
+    {st : USize} (hst : st.toNat = g.st) {L : Nat} (hL : L ≤ lim) (one : UInt32)
+    (k : KS) (i : USize) (hk : RawGood sn k) (hi : Inner L g.st i.toNat) :
+    (rawSpK data stop S.hs st one k i).st data sn S.hsn =
+        rawSpStep g false one (k.st data sn S.hsn) i.toNat ∧
+      RawGood sn (rawSpK data stop S.hs st one k i) := by
+  obtain ⟨⟨a, c, ct, pos, cx, bit⟩, fl, mags⟩ := k
+  obtain ⟨hr, hf, hm⟩ := hk
+  simp only at hr hf hm
+  have B1 := rawU_eq S a c ct pos cx bit hr
+  unfold rawSpK rawSpStep
+  simp only [KS.st, rd_eq hf]
+  by_cases t : (fget fl i.toNat &&& SIG == 0 && fget fl i.toNat &&& SIG_NBRS != 0) = true
+  · have t' := (sp_test _).mpr t
+    simp only [t, t', ↓reduceIte, B1.1]
+    generalize rawU data stop S.hs c ct pos = q1 at B1 ⊢
+    obtain ⟨b, c1, ct1, pos1⟩ := q1
+    have h1 := B1.2
+    simp only at h1 ⊢
+    cases b
+    · simp only [Bool.false_eq_true, ↓reduceIte, wr_eq hf]
+      exact ⟨trivial, h1, by simp only [fset_size]; exact hf, hm⟩
+    · have B2 := rawU_eq S a c1 ct1 pos1 cx bit h1
+      simp only [↓reduceIte, B2.1]
+      generalize rawU data stop S.hs c1 ct1 pos1 = q2 at B2 ⊢
+      obtain ⟨neg, c2, ct2, pos2⟩ := q2
+      have hp := publish_eq hf hL (hst ▸ hi) (st := st) neg true
+      simp only [setSig_false, hp.1, hst, wr_eq hm, rd_eq hm]
+      refine ⟨trivial, B2.2, ?_, ?_⟩
+      · rw [← hst, ← hp.1, hp.2]; exact hf
+      · simp only [fset_size]; exact hm
+  · have t' : ¬ (fget fl i.toNat &&& 0x10FF) - 1 < 0xFF := fun x => t ((sp_test _).mp x)
+    simp only [t, t', Bool.false_eq_true, ↓reduceIte]
+    exact ⟨trivial, hr, hf, hm⟩
+
+/-- `rawMrStep` on a kernel state. -/
+@[inline] def rawMrK (data : ByteArray) (stop : USize) (hs : stop.toNat ≤ data.size) (one : UInt32)
+    (k : KS) (i : USize) : KS :=
+  let ⟨⟨a, c, ct, pos, cx, bit⟩, fl, mags⟩ := k
+  let f := rd fl i
+  if f &&& (SIG ||| VIS) == SIG then
+    let ⟨b, c, ct, pos⟩ := rawU data stop hs c ct pos
+    ⟨⟨a, c, ct, pos, cx, bit⟩, wr fl i (f ||| REF), wr mags i (rd mags i + (if b then one else 0))⟩
+  else ⟨⟨a, c, ct, pos, cx, bit⟩, fl, mags⟩
+
+/-- `rawMrK` is `rawMrStep`, and keeps `RawGood`. -/
+theorem rawMrK_eq {data : ByteArray} {stop : USize} {sn : Nat} (S : Seg data stop sn)
+    (one : UInt32) (k : KS) (i : USize) (hk : RawGood sn k) :
+    (rawMrK data stop S.hs one k i).st data sn S.hsn =
+        rawMrStep one (k.st data sn S.hsn) i.toNat ∧
+      RawGood sn (rawMrK data stop S.hs one k i) := by
+  obtain ⟨⟨a, c, ct, pos, cx, bit⟩, fl, mags⟩ := k
+  obtain ⟨hr, hf, hm⟩ := hk
+  simp only at hr hf hm
+  have B1 := rawU_eq S a c ct pos cx bit hr
+  unfold rawMrK rawMrStep
+  simp only [KS.st, rd_eq hf, mr_test]
+  by_cases t : (fget fl i.toNat &&& SIG != 0 && fget fl i.toNat &&& VIS == 0) = true
+  · simp only [t, ↓reduceIte, B1.1]
+    generalize rawU data stop S.hs c ct pos = q1 at B1 ⊢
+    obtain ⟨b, c1, ct1, pos1⟩ := q1
+    simp only [wr_eq hf, wr_eq hm, rd_eq hm]
+    refine ⟨?_, B1.2, by simp only [fset_size]; exact hf, by simp only [fset_size]; exact hm⟩
+    cases b
+    · simp only [Bool.false_eq_true, ↓reduceIte, UInt32.add_zero, fset_fget]
+    · simp only [↓reduceIte]
+  · simp only [t, Bool.false_eq_true, ↓reduceIte]
+    exact ⟨trivial, hr, hf, hm⟩
+
+/-- When a raw pass may use machine registers. -/
+def RawFits (g : Geo) (s : St) : Prop := Fits g s ∧ RawPos s.mq.stop s.mq.c s.mq.pos
+
+instance (g : Geo) (s : St) : Decidable (RawFits g s) := by unfold RawFits; infer_instance
+
+/-- `RawFits` gives the loop invariant of the raw passes. -/
+theorem RawFits.good {g : Geo} {s : St} (h : RawFits g s) : RawGood s.mq.stop (KS.of s) := by
+  obtain ⟨⟨h1, _, h3, h4, _⟩, h5⟩ := h
+  refine ⟨?_, h3, h4⟩
+  simp only [KS.of]
+  rw [utoNat (Nat.le_trans h1 (by decide))]; exact h5
+
+/-- The raw significance propagation pass on machine registers (reference when vertically
+causal). -/
+def rawSigPropPassK (g : Geo) (vsc : Bool) (one : UInt32) (s : St) : St :=
+  if h : RawFits g s ∧ vsc = false then
+    passK (fun _ _ _ => plainStart) (fun data stop hs => rawSpK data stop hs g.st.toUSize one)
+      g s h.1.1
+  else rawSigPropPass g vsc one s
+
+/-- The raw magnitude refinement pass on machine registers. -/
+def rawMagRefPassK (g : Geo) (one : UInt32) (s : St) : St :=
+  if h : RawFits g s then
+    passK (fun _ _ _ => plainStart) (fun data stop hs => rawMrK data stop hs one) g s h.1
+  else rawMagRefPass g one s
+
+/-- D.6: the compiler runs the register kernel; equal for all arguments. -/
+@[csimp] theorem rawSigPropPass_eq_kernel : @rawSigPropPass = @rawSigPropPassK := by
+  funext g vsc one s
+  unfold rawSigPropPassK
+  split
+  · rename_i h
+    obtain ⟨h, rfl⟩ := h
+    have col : rawSpCol g false one = fun s i rows => colRows (rawSpStep g false one) g.st rows s i := by
+      funext s i rows
+      unfold rawSpCol
+      split
+      · rename_i c
+        refine (colRows_skip c fun j hj => ?_).symm
+        simp only [rawSpStep, hj, bne_self_eq_false, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+      · rfl
+    rw [passK_eq _ _ g (rawSpStep g false one) (rawSpCol g false one) RawGood
+      (fun S k i hk hi => rawSpK_eq S g (st_toUSize h.1) (Nat.le_refl _) one k i hk hi)
+      (fun S k i rows hk hr hi hi' => by
+        rw [col]; exact plainStart_ok _ _ g.st lim (KS.st _ _ S.hsn) k i rows hk hr hi hi') s h.1 h.good]
+    rfl
+  · rfl
+
+/-- D.6: the compiler runs the register kernel; equal for all arguments. -/
+@[csimp] theorem rawMagRefPass_eq_kernel : @rawMagRefPass = @rawMagRefPassK := by
+  funext g one s
+  unfold rawMagRefPassK
+  split
+  · rename_i h
+    have col : rawMrCol g one = fun s i rows => colRows (rawMrStep one) g.st rows s i := by
+      funext s i rows
+      unfold rawMrCol
+      split
+      · rename_i c
+        refine (colRows_skip c fun j hj => ?_).symm
+        simp only [rawMrStep, hj, bne_self_eq_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+      · rfl
+    rw [passK_eq _ _ g (rawMrStep one) (rawMrCol g one) RawGood
+      (fun S k i hk _ => rawMrK_eq S one k i hk)
+      (fun S k i rows hk hr hi hi' => by
+        rw [col]; exact plainStart_ok _ _ g.st lim (KS.st _ _ S.hsn) k i rows hk hr hi hi') s h.1 h.good]
+    rfl
+  · rfl
+
+end Kernel
 
 /-! ## D.5, D.7 — end of a pass -/
 

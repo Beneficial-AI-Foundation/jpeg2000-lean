@@ -262,6 +262,7 @@ private theorem loop_fits {L : Limits} {c n : Nat} (fuel : Nat) {r t : Reader} {
     split at ok
     · cases ok; exact old
     split at ok <;> try contradiction
+    split at ok <;> try contradiction
     split at ok
     · apply ih h1 _ ok; exact old
     split at ok <;> try contradiction

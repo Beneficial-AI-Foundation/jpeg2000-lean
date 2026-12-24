@@ -30,7 +30,7 @@ simple, total parser per segment type, plus the main-header driver.
 
 Limits (Plan.md §3 rule 3), each checked before the corresponding array is read:
 `Csiz ≤ maxComponents`, decomposition levels ≤ `maxDecompLevels`, layers ≤ `maxLayers`,
-`POC` entries (per segment and in total) ≤ `maxPocEntries`.
+`POC` entries (per segment and in total) ≤ `maxPocEntries`, markers ≤ `maxMarkerSegments`.
 
 Strictness choices (Part 1 only; recorded for the ledger):
 * **Lenient:** unknown marker segments in the main header are kept (`MainHeader.unknown`)
@@ -791,8 +791,14 @@ def addSegment (L : Limits) (csiz : Nat) (acc : Acc) (m : UInt16) (body : Reader
     else
       return { acc with unknown := acc.unknown.push raw }
 
+/-- The error for the marker at `r` when `count` markers of the headers were read before it and
+`Limits.maxMarkerSegments` leaves no room for it. -/
+def markerLimit (L : Limits) (r : Reader) (count : Nat) : Error :=
+  .limitExceeded (.atOffset r.stage r.pos) .markerSegments (count + 1) L.maxMarkerSegments
+
 /-- The segment loop after SIZ: reads marker segments until `SOT`, which it leaves unread.
-`fuel` starts at the remaining byte count; every iteration consumes ≥ 2 bytes. -/
+`fuel` starts at the remaining byte count; every iteration consumes ≥ 2 bytes. Every marker needs
+room under `maxMarkerSegments` before it is looked at. -/
 def segmentLoop (L : Limits) (csiz : Nat) : Nat → Acc → Reader → Except Error (Acc × Reader)
   | 0, _, r => .error (r.truncErr "main header: no SOT")
   | fuel + 1, acc, r =>
@@ -800,6 +806,7 @@ def segmentLoop (L : Limits) (csiz : Nat) : Nat → Acc → Reader → Except Er
     | .error e => .error e
     | .ok (m, r1) =>
       if m == Code.SOT then .ok (acc, r)
+      else if L.maxMarkerSegments ≤ acc.markers.size then .error (markerLimit L r acc.markers.size)
       else if m < 0xFF01 then .error (malformedAt r s!"expected a marker, found {hex m.toNat}")
       else if 0xFF30 ≤ m ∧ m ≤ 0xFF3F then
         segmentLoop L csiz fuel

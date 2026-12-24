@@ -1,6 +1,7 @@
 import Spec.DWTPlane.Out
 import Spec.DWTPlane.Local
 import Spec.DWTPlane.Err97
+import Spec.DWTPlane.Lines
 
 /-!
 # The 2-D inverse DWT plane loops = spec (5/3) and within C8 (9/7)
@@ -251,20 +252,31 @@ theorem idwt97Fast_spec (p : Plane) (tc : Header.Rect) (nl : Nat) (q : Plane)
       split at h
       · rename_i hok
         cases h
-        rw [levels97_eq] at hok ⊢
-        obtain ⟨c1, c2, c3⟩ := fast_core kspec97 p tc nl hw.1 _ _ _ _ _ _ hok
-        generalize (levelsG _ tc p.width _ _ _ _ _ nl ⟨p, rfl⟩ _ true).1 = P at c1 c3
         have hW : 0 < p.width := by omega
-        refine ⟨c1, ?_, fun _ => gOk_okMulti _ _ _ c2, fun j hj => ?_⟩
+        have hd : p.width * p.height / p.width = p.height := Nat.mul_div_cancel_left _ hW
+        obtain ⟨sf, sS⟩ := levelLines_sim (T := max p.width (batch * p.height)) tc p.width
+          (by rw [hd]) (by omega) (by rw [hd]; omega)
+          (by rw [← hw.2]; exact Nat.le_max_right _ _)
+          (Nat.le_trans (Nat.le_of_eq hw.1.symm) (Nat.le_max_left _ _)) nl ⟨p, rfl⟩ ⟨p, rfl⟩
+          ⟨Plane.zero _ 1, Nat.mul_one _⟩ true (fun _ _ _ => rfl)
+        have hwid := levelLines_width tc p.width (by rw [hd]) (by omega) (by rw [hd]; omega) nl
+          ⟨p, rfl⟩ true
+        rw [sf, levels97_eq] at hok
+        obtain ⟨_, c2, c3⟩ := fast_core kspec97 p tc nl hw.1 _ _ _ _ _ _ hok
+        rw [← levels97_eq] at c3
+        generalize (DWT97.levelLines tc p.width _ _ _ nl ⟨p, rfl⟩ true).1 = P at hwid sS ⊢
+        refine ⟨hwid, ?_, fun _ => gOk_okMulti _ _ _ c2, fun j hj => ?_⟩
         · have := P.2
-          rw [c1] at this
+          rw [hwid] at this
           exact Nat.eq_of_mul_eq_mul_left hW this
         · rw [get?_rd P j hj]
           have hjd := Nat.div_add_mod j p.width
           have hjy : j / p.width < p.height := by
             rw [Nat.div_lt_iff_lt_mul hW, Nat.mul_comm]; exact hj
-          have := c3 (j / p.width) (j % p.width) (by rw [← hw.1]; exact Nat.mod_lt _ hW)
+          have hx := Nat.mod_lt j hW
+          have := c3 (j / p.width) (j % p.width) (by rw [← hw.1]; exact hx)
             (by rw [← hw.2]; exact hjy)
+          rw [← sS _ _ hx] at this
           rw [show j / p.width * p.width + j % p.width = j by rw [Nat.mul_comm]; exact hjd] at this
           rw [this, gMulti_qsr1d]
       · cases h

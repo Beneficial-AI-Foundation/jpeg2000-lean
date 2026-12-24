@@ -16,6 +16,7 @@ namespace JPEG2000.Spec.Resources.GeometryInit
 open JPEG2000.Header JPEG2000.Marker JPEG2000.TilePart JPEG2000.Progression
 open JPEG2000.Tier2.Geometry JPEG2000.Tier2.Packet
 open PacketLocalWork (Counted)
+open PacketTraversal (PartialStore)
 open Tier2Equiv (bind_ok)
 
 private def pay {α : Type} (x : Except Error α) (n : Nat) : Counted x n :=
@@ -414,20 +415,11 @@ def StoreGeometry (L : Limits) (out : TileCodeBlocks) : Prop :=
   ∀ i r, let row := (out.comps.getD i #[]).getD r #[]
     row.size ≤ L.maxPrecincts ∧ ∀ p ∈ row, p.bands.size ≤ 3 ∧ ∀ b ∈ p.bands, b.blocks.size ≤ L.maxCodeBlocks
 
-private theorem raw_store {L : Limits} {h : Header} {data : ByteArray} {tp : TileParams}
-    {hs : Option ByteArray} {pb : Nat} {out : TileCodeBlocks}
-    (ok : decodeTilePacketsWith L h data tp hs pb = .ok out) : StoreGeometry L out := by
-  unfold decodeTilePacketsWith at ok
-  obtain ⟨⟨g,coding⟩,_,ok⟩ := bind_ok ok
-  obtain ⟨_,_,ok⟩ := bind_ok ok
-  obtain ⟨⟨ps,base,spans⟩,init,ok⟩ := bind_ok ok
-  obtain ⟨⟨buf,parts⟩,_,ok⟩ := bind_ok ok
-  obtain ⟨s,run,ok⟩ := bind_ok ok
-  cases ok
-  have same := Tier2WF.forPackets_pres (fun s : LoopState => s.precs.map Tier2WF.pshape = ps.map Tier2WF.pshape)
-    g coding.progression coding.poc _ (fun _ _ _ prev step =>
-      (Tier2WF.fastStep_pres (L := L) (sop := coding.sop) (eph := coding.eph) (same := hs.isNone)
-        (base := base) (pb := pb) step).trans prev) _ s rfl run
+private theorem state_geometry {L : Limits} {g ps base spans parts} {s : LoopState} {out : TileCodeBlocks}
+    (init : initPrecincts L g = .ok (ps,base,spans))
+    (same : s.precs.map Tier2WF.pshape = ps.map Tier2WF.pshape)
+    (comps : out.comps = spans.map (fun si => si.map fun (start,n) =>
+      (Array.range n).map fun k => (s.precs.getD (start+k) default).out parts k)) : StoreGeometry L out := by
   have states : ∀ k, Shape L (Tier2WF.pshape (s.precs.getD k default)) := by
     intro k
     rw [Array.getD_eq_getD_getElem?]
@@ -440,6 +432,7 @@ private theorem raw_store {L : Limits} {h : Header} {data : ByteArray} {tp : Til
       obtain ⟨old,ho,eq⟩ := Array.mem_map.mp hm
       exact eq ▸ init_shapes init old ho
   intro i r
+  rw [comps]
   dsimp only
   rw [Tier2WF.getD_map_arr _ _ _ #[] (by simp), Tier2WF.getD_map_arr _ _ _ (0,0) (by simp)]
   generalize hpair : (spans.getD i #[]).getD r (0,0) = sn
@@ -466,6 +459,32 @@ private theorem raw_store {L : Limits} {h : Header} {data : ByteArray} {tp : Til
     intro b hb
     obtain ⟨old,ho,rfl⟩ := Array.mem_map.mp hb
     simpa [Tier2WF.bshape] using bb (Tier2WF.bshape old) (Array.mem_map_of_mem ho)
+
+/-- Rows, bands and blocks of the store of a finished or stopped packet loop. -/
+theorem reached_geometry {L : Limits} {h : Header} {data : ByteArray} {tp : TileParams}
+    {hs : Option JPEG2000.Tier2.Headers.HeaderStream} {pb : Nat} {out : TileCodeBlocks}
+    (kept : PartialStore L h data tp hs pb out) : StoreGeometry L out := by
+  obtain ⟨g,coding,ps,base,spans,buf,parts,s,reached,_,_,comps⟩ := kept
+  exact state_geometry reached.init (reached.invariant
+    (fun s => s.precs.map Tier2WF.pshape = ps.map Tier2WF.pshape)
+    (fun _ _ _ prev step => (Tier2WF.fastStep_pres (L := L) (sop := coding.sop) (eph := coding.eph)
+      (base := base) (pb := pb) step).trans prev) rfl) comps
+
+private theorem raw_store {L : Limits} {h : Header} {data : ByteArray} {tp : TileParams}
+    {hs : Option ByteArray} {pb : Nat} {out : TileCodeBlocks}
+    (ok : decodeTilePacketsWith L h data tp hs pb = .ok out) : StoreGeometry L out := by
+  unfold decodeTilePacketsWith at ok
+  obtain ⟨⟨g,coding⟩,_,ok⟩ := bind_ok ok
+  obtain ⟨_,_,ok⟩ := bind_ok ok
+  obtain ⟨⟨ps,base,spans⟩,init,ok⟩ := bind_ok ok
+  obtain ⟨⟨buf,parts⟩,_,ok⟩ := bind_ok ok
+  obtain ⟨s,run,ok⟩ := bind_ok ok
+  cases ok
+  exact state_geometry init (Tier2WF.forPackets_pres
+    (fun s : LoopState => s.precs.map Tier2WF.pshape = ps.map Tier2WF.pshape)
+    g coding.progression coding.poc _ (fun _ _ _ prev step =>
+      (Tier2WF.fastStep_pres (L := L) (sop := coding.sop) (eph := coding.eph) (same := hs.isNone)
+        (base := base) (pb := pb) step).trans prev) _ s rfl run) rfl
 
 /-- The actual translated public tile store has bounded resolution rows, band
 arrays and block arrays, independently of segment/range fragmentation. -/
@@ -748,7 +767,8 @@ component rectangles, followed by the full header resolution fold. -/
 def headerBudget (L : Limits) := 3*L.maxTiles + L.maxCodeBlocks + foldBudget L
 
 /-- Public parse projected onto its tile rectangle arrays and `checkWork`. Earlier
-parser stages cost zero in this projection. An earlier failure suppresses the whole fold.
+parser stages, the resolution count of `checkResolutions` included, cost zero in this
+projection (`HeaderPayload.headerPayload` charges them). An earlier failure suppresses the whole fold.
 A failure of an aggregate guard retains the complete component fold. -/
 def parseWork (L : Limits) (data : ByteArray) : Counted (Header.parse L data) (headerBudget L) := by
   unfold Header.parse
@@ -760,6 +780,7 @@ def parseWork (L : Limits) (data : ByteArray) : Counted (Header.parse L data) (h
   refine before _ (fun defaults made => ?_)
   refine before _ (fun ⟨_,_⟩ _ => ?_)
   refine before _ (fun tiles assembled => ?_)
+  refine before _ (fun _ _ => ?_)
   refine before _ (fun ov overrides => ?_)
   let locCost := 2+mh.siz.csiz
   have nt := tile_count assembled
@@ -790,24 +811,6 @@ codestreams and incomplete tile grids. -/
 theorem parse_geometry_work (L : Limits) (data : ByteArray) :
     (parseWork L data).result = Header.parse L data ∧ (parseWork L data).work ≤ headerBudget L :=
   ⟨(parseWork ..).erase, (parseWork ..).within⟩
-
-
-private theorem parsed_tiles {L : Limits} {data : ByteArray} {h : Header}
-    (ok : Header.parse L data = .ok h) : h.tiles.size ≤ L.maxTiles := by
-  unfold Header.parse at ok
-  obtain ⟨_,_,ok⟩ := bind_ok ok
-  unfold parseCodestreamIn at ok
-  obtain ⟨_,_,ok⟩ := bind_ok ok
-  obtain ⟨⟨mh,_⟩,_,ok⟩ := bind_ok ok
-  obtain ⟨_,hg,ok⟩ := bind_ok ok
-  obtain ⟨_,_,ok⟩ := bind_ok ok
-  obtain ⟨⟨_,_⟩,_,ok⟩ := bind_ok ok
-  obtain ⟨tiles,ht,ok⟩ := bind_ok ok
-  obtain ⟨_,_,ok⟩ := bind_ok ok
-  obtain ⟨tps,hm,ok⟩ := bind_ok ok
-  obtain ⟨_,_,ok⟩ := bind_ok ok
-  cases ok
-  exact (map_size hm) ▸ Nat.le_trans (tile_count ht) ((Resources.checkGeometry_ok_iff L mh).1 hg).2.2.2.1
 
 private def lookup (t : Nat) : List TileParams → Option TileParams × Nat
   | [] => (none,0)
@@ -844,9 +847,9 @@ each component reached by the map. -/
 def layoutBudget (L : Limits) := 2+L.maxTiles + L.maxComponents*(6+L.maxTiles)
 
 private def layoutWork {L : Limits} {data : ByteArray} {h : Header}
-    (parsed : Header.parse L data = .ok h) (t : Nat) : Counted (Layout.ofHeader h t) (layoutBudget L) := by
-  have hc := (HeaderWork.parse_storage parsed).2.1
-  have ht := parsed_tiles parsed
+    (facts : HeaderFacts L data h) (t : Nat) : Counted (Layout.ofHeader h t) (layoutBudget L) := by
+  have hc := facts.components
+  have ht := facts.tiles
   unfold Layout.ofHeader
   dsimp only
   split
@@ -864,25 +867,55 @@ private def layoutWork {L : Limits} {data : ByteArray} {h : Header}
     simp only [Nat.mul_add,Nat.mul_succ,Nat.mul_zero,Nat.zero_add] at *
     omega
 
-private def packetGeom {L : Limits} {h : Header} {data : ByteArray} (parsed : Header.parse L data = .ok h)
+private def packetGeom {L : Limits} {h : Header} {data : ByteArray} (facts : HeaderFacts L data h)
     (tp : TileParams) (hs : Option JPEG2000.Tier2.Headers.HeaderStream) (pb : Nat) :
     Counted (JPEG2000.Tier2.Headers.decodeWithStream L h data tp hs pb) (layoutBudget L+initBudget L) := by
   unfold JPEG2000.Tier2.Headers.decodeWithStream
   refine widen (chain (n := layoutBudget L+initBudget L) ?_ (fun _ _ => pay _ 0)) (by omega)
   unfold decodeTilePacketsWith
-  refine chain (layoutWork parsed tp.index) ?_
+  refine chain (layoutWork facts tp.index) ?_
   rintro ⟨g,c⟩ layout
   refine before _ (fun _ _ => ?_)
-  have bounds := HeaderWork.layout_budget parsed layout
+  have bounds := facts.layout_budget layout
   exact widen (chain (initWork L g bounds.1 bounds.2) (fun _ _ => pay _ 0)) (by omega)
 
-private def centered {L : Limits} {h : Header} {data : ByteArray} (parsed : Header.parse L data = .ok h)
+private def centered {L : Limits} {h : Header} {data : ByteArray} (facts : HeaderFacts L data h)
     (red t : Nat) (store : Option TileCodeBlocks) :
     Counted (JPEG2000.Decode.centeredTile L h data red t store) (layoutBudget L) := by
   unfold JPEG2000.Decode.centeredTile
-  exact widen (chain (layoutWork parsed t) (fun _ _ => pay _ 0)) (by omega)
+  exact widen (chain (layoutWork facts t) (fun _ _ => pay _ 0)) (by omega)
 
-private def perTile (L : Limits) := layoutBudget L+initBudget L+layoutBudget L
+/-- Geometry charge of one grid tile: the layout for its packets, the initialised precincts and
+the layout for its reconstruction. -/
+def perTile (L : Limits) := layoutBudget L+initBudget L+layoutBudget L
+
+/-- Geometry reserved for one tile read ahead by the compiled tile window, which builds both
+layouts and may initialise every precinct before an earlier tile is known to fail. For any header with `HeaderFacts`. -/
+def aheadWorkOf {L : Limits} {h : Header} {data : ByteArray} (facts : HeaderFacts L data h)
+    (t : Nat) : Nat :=
+  2*(layoutWork facts t).work + match layout : Layout.ofHeader h t with
+  | .error _ => 0
+  | .ok (g,_) => (initWork L g (facts.layout_budget layout).1
+      (facts.layout_budget layout).2).work
+
+/-- That reservation fits the per-tile term of `geometryBudget`. -/
+theorem aheadWorkOf_le {L : Limits} {h : Header} {data : ByteArray} (facts : HeaderFacts L data h)
+    (t : Nat) : aheadWorkOf facts t ≤ perTile L := by
+  have a := (layoutWork facts t).within
+  unfold aheadWorkOf perTile
+  split
+  · omega
+  · have := (initWork L _ (facts.layout_budget ‹_›).1
+      (facts.layout_budget ‹_›).2).within
+    omega
+
+/-- `aheadWorkOf` at a header of the strict parser. -/
+def aheadWork {L : Limits} {h : Header} {data : ByteArray} (parsed : Header.parse L data = .ok h)
+    (t : Nat) : Nat := aheadWorkOf (.of_parse parsed) t
+
+/-- The reservation of a tile read ahead fits the per-tile term of `geometryBudget`. -/
+theorem aheadWork_le {L : Limits} {h : Header} {data : ByteArray} (parsed : Header.parse L data = .ok h)
+    (t : Nat) : aheadWork parsed t ≤ perTile L := aheadWorkOf_le (.of_parse parsed) t
 
 private def nativeWork {L : Limits} {h : Header} {data : ByteArray} (parsed : Header.parse L data = .ok h)
     (red : Nat) : Counted (JPEG2000.Decode.nativeFromHeader L h data red) (L.maxTiles*perTile L) := by
@@ -899,15 +932,15 @@ private def nativeWork {L : Limits} {h : Header} {data : ByteArray} (parsed : He
     cases h.tiles[s.2.2.2]? with
     | none =>
       simp only [pure_bind, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]
-      exact widen (chain (centered parsed red t none) (fun _ _ => pay _ 0)) (by unfold perTile; omega)
+      exact widen (chain (centered (.of_parse parsed) red t none) (fun _ _ => pay _ 0)) (by unfold perTile; omega)
     | some tp =>
       by_cases index : tp.index = t
       · simp only [index,↓reduceIte,pure_bind,Option.isSome_some]
         refine before _ (fun hs _ => ?_)
-        refine chain (packetGeom parsed tp hs s.2.1) (fun store _ => ?_)
-        exact widen (chain (centered parsed red t (some store)) (fun _ _ => pay _ 0)) (by omega)
+        refine chain (packetGeom (.of_parse parsed) tp hs s.2.1) (fun store _ => ?_)
+        exact widen (chain (centered (.of_parse parsed) red t (some store)) (fun _ _ => pay _ 0)) (by omega)
       · simp only [index,↓reduceIte,pure_bind,Option.isSome_none,Bool.false_eq_true]
-        exact widen (chain (centered parsed red t none) (fun _ _ => pay _ 0)) (by unfold perTile; omega)
+        exact widen (chain (centered (.of_parse parsed) red t none) (fun _ _ => pay _ 0)) (by unfold perTile; omega)
 
 /-- The geometry projection at the ordinary codestream API. It measures the
 header's component rectangles and quota folds, then each visited tile's packet

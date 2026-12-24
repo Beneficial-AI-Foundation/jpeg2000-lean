@@ -77,14 +77,16 @@ theorem allocation_work {L : Limits} {data : ByteArray} {h : Header}
   have physical := (Spec.NativeOutput.allocOutput_bounds ha).2.2
   lia
 
-private def entryAllocation (L : Limits) (data : ByteArray) (red : Nat) :=
+/-- Allocation charge of the destination planes on the public path, zero when an earlier check fails. -/
+def entryAllocation (L : Limits) (data : ByteArray) (red : Nat) :=
   match L.check JPEG2000.Decode.loc .decompLevels red with
   | .error _ => 0
   | .ok _ => match Header.parse L data with
     | .error _ => 0
     | .ok h => allocation L h.siz red
 
-private theorem entry_le (L : Limits) (data : ByteArray) (red : Nat) :
+/-- The destination planes fit the allocation ceiling. -/
+theorem entry_le (L : Limits) (data : ByteArray) (red : Nat) :
     entryAllocation L data red ≤ allocationBudget L := by
   unfold entryAllocation
   split <;> try exact Nat.zero_le _
@@ -142,19 +144,29 @@ def bodyCharge (rows : List SegmentHistory.BodyEvent) :=
 def bodyLimit (L : Limits) := L.maxPackets*(3*L.maxCodeBlocks) +
   L.maxPackets*(3*L.maxCodeBlocks*L.maxPassesPerCodeBlock)
 
-private theorem body_le {L : Limits} {h : Header} {data : ByteArray}
-    (hp : Header.parse L data = .ok h) (tp : TileParams) (hs : Option HeaderStream)
+/-- Body updates and piece skips of one tile fit `bodyLimit`, for any header with
+`HeaderFacts`. -/
+theorem body_le_of {L : Limits} {h : Header} {data : ByteArray}
+    (facts : HeaderFacts L data h) (tp : TileParams) (hs : Option HeaderStream)
     (pb : Nat) (prior : pb ≤ L.maxCodingPasses) :
     bodyCharge (SegmentHistory.bodyHistory L h data tp hs pb) ≤ bodyLimit L := by
-  have ⟨calls,updates,pieces⟩ := (SegmentHistory.packet_prefix_counts hp tp hs pb prior).2.2
+  have ⟨calls,updates,pieces⟩ := (SegmentHistory.packet_prefix_counts_of facts tp hs pb prior).2.2
     (SegmentHistory.bodyHistory L h data tp hs pb) ⟨[],by simp⟩
   exact Nat.add_le_add (Nat.le_trans updates (Nat.mul_le_mul_right _ calls))
     (Nat.le_trans pieces (Nat.mul_le_mul_right _ calls))
 
+/-- Body updates and piece skips of one tile fit `bodyLimit`. -/
+theorem body_le {L : Limits} {h : Header} {data : ByteArray}
+    (hp : Header.parse L data = .ok h) (tp : TileParams) (hs : Option HeaderStream)
+    (pb : Nat) (prior : pb ≤ L.maxCodingPasses) :
+    bodyCharge (SegmentHistory.bodyHistory L h data tp hs pb) ≤ bodyLimit L :=
+  body_le_of (.of_parse hp) tp hs pb prior
+
 private def preflightLimit (L : Limits) := 1+2*L.maxPocEntries+3*L.maxComponents +
   (L.maxPocEntries+1)*(4+L.maxComponents*(3+3*L.maxComponents+2*(L.maxDecompLevels+1)))
 
-private def gatherLimit (L : Limits) (n : Nat) :=
+/-- Ceiling of gathering the tile-part data of one tile. -/
+def gatherLimit (L : Limits) (n : Nat) :=
   2 + 4*L.maxTilePartsPerTile + L.maxTilePartsPerTile*(n+L.maxTilePartsPerTile*n)
 
 private def stepCharge {α β : Type} (x : Except Error α) (n : Nat)
@@ -216,7 +228,8 @@ theorem packetMeter_result {L : Limits} {h : Header} {data : ByteArray} {tp : Ti
           simp only [Counted.erase]
           rfl
 
-private def streamLimit (L : Limits) (n : Nat) :=
+/-- Ceiling of the packet setup, gather, iteration and translation of one tile. -/
+def streamLimit (L : Limits) (n : Nat) :=
   preflightLimit L + (gatherLimit L n +
     (setupLimit L L.maxLayers L.maxPocEntries + SegmentHistory.translationBudget L))
 
@@ -252,7 +265,8 @@ private theorem stream_le {L : Limits} {h : Header} {data : ByteArray} {tp : Til
 def ranks (L : Limits) (h : Header) : Except Error (Array (Array Nat)) :=
   if h.ppm.segments.isEmpty then pure #[] else ppmChunkIndex L h
 
-private theorem prepared {L : Limits} {data : ByteArray} {red : Nat} {h dst}
+/-- The admission prefix returns the parsed header and the allocated destinations. -/
+theorem prepared {L : Limits} {data : ByteArray} {red : Nat} {h dst}
     (ok : PublicPacketWork.prepareTiles L data red = .ok (h,dst)) :
     Header.parse L data = .ok h ∧ JPEG2000.NativeOutput.allocOutput L h.siz red = .ok dst := by
   unfold PublicPacketWork.prepareTiles at ok
@@ -500,7 +514,8 @@ theorem attempted_storage (L : Limits) (data : ByteArray) (red : Nat) {v p a}
     Nat.le_trans records (Nat.mul_le_mul_right _ (Nat.le_of_lt seq)),
     bodyStorage shape records seq,shape,layer,erase,action,work⟩
 
-private def visitWork (L : Limits) (h : Header) (data : ByteArray) (idx : Array (Array Nat))
+/-- Packet setup, gathers, body updates and translation of one visited tile. -/
+def visitWork (L : Limits) (h : Header) (data : ByteArray) (idx : Array (Array Nat))
     (v : TileVisit) :=
   match presentAt h v.tile v.cursor with
   | none => 0
@@ -548,7 +563,8 @@ private theorem history_spec {α : Type} (xs : Array α) (f : Fin xs.size → Ex
         cases (componentHistory f k (j+1) (by omega)).2 <;>
           simp [Except.map]
 
-private theorem packet_origin {L : Limits} {h : Header} {data : ByteArray}
+/-- A selected packet store comes from the packets of its own tile. -/
+theorem packet_origin {L : Limits} {h : Header} {data : ByteArray}
     {idx t j pb a} (hp : Header.parse L data = .ok h)
     (store : SegmentHistory.packetStore L h data idx t j pb = .ok a) :
     ∃ b, TileDispatch.Packets L h data t a b := by
@@ -633,6 +649,31 @@ def ComponentStorage (L : Limits) (h : Header) (data : ByteArray) (g : Layout) (
         ReconstructionCost.transforms payload L data tc d F red (AssemblyCost.selected a i) ≤
         (4+TileColorPlacement.componentBytes L+4+47)*L.maxWorkSamples + ReconstructionCost.transformBudget payload L
 
+/-- A packed Mallat buffer holds four bytes per cell of its component. -/
+theorem PackedBuffer.bytes {L : Limits} {tc : JPEG2000.Tier2.Geometry.TileCompGeom} {red : Nat} {p : Plane}
+    (made : PackedBuffer L (Assemble.reduceRect tc.rect red) p) :
+    p.data.size = 4*AssemblyCost.planeArea tc red := by
+  cases made with
+  | zero ok =>
+    unfold Plane.zeroChecked at ok
+    obtain ⟨_,_,ok⟩ := Tier2Equiv.bind_ok ok
+    cases ok
+    exact Plane.size_eq _
+  | write ok => exact (AssemblyCost.packed_storage ok).2.2
+
+/-- A wide Mallat buffer keeps the rectangle and cell width of its component at every step. -/
+theorem WideBuffer.mallat {L : Limits} {h : Header} {data : ByteArray} {t red : Nat} {g : Layout}
+    {c : Coding} {i : Fin g.numComps} (hp : Header.parse L data = .ok h)
+    (layout : Layout.ofHeader h t = .ok (g,c)) {p : JPEG2000.WideQuant.Plane}
+    (made : WideBuffer L data (Assemble.reduceRect (g.comp i).rect red) (g.comp i).params
+      (h.siz.components.getD i default).depth.toNat red
+      (Assemble.fracBitsOf h.siz (c.mctApplies h.siz) i) p) :
+    ReconstructionCost.Mallat (Assemble.reduceRect (g.comp i).rect red) p := by
+  have bound := ReconstructionCost.mallat_prefix (red := red) hp layout i
+  induction made with
+  | zero ok => exact bound.1 _ ok
+  | write _ decoded placed ih => exact bound.2 _ _ _ _ _ _ ih decoded placed
+
 private theorem component_storage {L : Limits} {h : Header} {data : ByteArray} {g c t red a b}
     (hp : Header.parse L data = .ok h) (layout : Layout.ofHeader h t = .ok (g,c))
     (origin : TileDispatch.Packets L h data t a b) (admitted : tileCells g red ≤ L.maxWorkSamples)
@@ -647,26 +688,13 @@ private theorem component_storage {L : Limits} {h : Header} {data : ByteArray} {
   apply ReconstructionCost.live_workspace hp layout origin admitted (done.take i.val)
     ((below.map _).trans ord) (fun e he => calls e (below.subset he)) i packed wide
   · intro p hit
-    cases hpck p hit with
-    | zero ok =>
-      unfold Plane.zeroChecked at ok
-      obtain ⟨_,_,ok⟩ := Tier2Equiv.bind_ok ok
-      cases ok
-      rfl
-    | write ok =>
-      have bytes := (AssemblyCost.packed_storage ok).2.2
-      rw [p.size_eq] at bytes
-      change p.width*p.height = _
-      change 4*(p.width*p.height) = 4*_ at bytes
-      unfold AssemblyCost.planeArea
-      omega
+    have bytes := (hpck p hit).bytes
+    rw [p.size_eq] at bytes
+    change p.width*p.height = _
+    change 4*(p.width*p.height) = 4*_ at bytes
+    omega
   · intro p hit
-    have bound := ReconstructionCost.mallat_prefix (red := red) hp layout i
-    have reached := hwide p hit
-    clear hit hwide
-    induction reached with
-    | zero ok => exact bound.1 _ ok
-    | write _ decoded placed ih => exact bound.2 _ _ _ _ _ _ ih decoded placed
+    exact (hwide p hit).mallat hp layout
 
 /-- Live spatial payload at the exact component prefix, plus the predecessors
 captured by a lazy native colour reader when the tile reaches placement. -/
@@ -757,15 +785,51 @@ private theorem stages_le (L : Limits) (data : ByteArray) (red : Nat) :
 references, logical sample payload and the widths of arithmetic operands. -/
 def prices : ReconstructionCost.Prices := ⟨1,1,1,1,1⟩
 
-private def reconstructionLimit (L : Limits) (n : Nat) :=
+/-- Ceiling of the reconstruction, colour and placement of one tile. -/
+def reconstructionLimit (L : Limits) (n : Nat) :=
   ReconstructionCost.prefixBudget prices L n (ReconstructionCost.storeCaps L) +
     ReconstructionCost.nativeBudget prices L
 
-private def finishCharge : Except Error CodestreamImage → Nat
+/-- All packet charges of one visited tile, with the unit prices of `measure`. -/
+def visitPackets (L : Limits) (h : Header) (data : ByteArray) (idx : Array (Array Nat)) (v : TileVisit) :=
+  visitWork L h data idx v + 1 + (v.packets.length + membershipTests (v.packets.map Prod.fst)) +
+    attempts v.packets*attemptBudget L
+
+/-- Ceiling of `visitPackets` at the parsed limits. -/
+def packetLimit (L : Limits) (n : Nat) :=
+  (streamLimit L n + bodyLimit L) + 1 + L.maxPackets + L.maxPackets*attemptBudget L
+
+/-- The packet charges of any visit with public cursors, whether the serial loop reaches the
+tile or the compiled window reads it ahead. -/
+theorem visitPackets_le {L : Limits} {h : Header} {data : ByteArray} (hp : Header.parse L data = .ok h)
+    (idx : Array (Array Nat)) {t j pb : Nat} {v : TileVisit} (within : VisitWithin L h data t j pb v) :
+    visitPackets L h data idx v ≤ packetLimit L data.size := by
+  have prior : v.passesBefore ≤ L.maxCodingPasses := by
+    have := within.nextPasses; rw [within.start]; omega
+  have work : visitWork L h data idx v ≤ streamLimit L data.size + bodyLimit L := by
+    unfold visitWork
+    split
+    · exact Nat.zero_le _
+    split
+    · exact Nat.zero_le _
+    exact Nat.add_le_add (stream_le hp (SegmentHistory.present_mem ‹_›) ..) (body_le hp _ _ _ prior)
+  have cost : charge (v.packets.map Prod.fst) ≤ L.maxPackets := by
+    have := within.cost
+    cases hv : v.present <;> simp [hv] at this <;> omega
+  have tests := visits_tests_le_charge (v.packets.map Prod.fst)
+  rw [List.length_map] at tests
+  have calls := Nat.mul_le_mul_right (attemptBudget L)
+    (Nat.le_trans within.calls (Nat.le_trans within.positions cost))
+  unfold visitPackets packetLimit
+  omega
+
+/-- Charge of the returned record. -/
+def finishCharge : Except Error CodestreamImage → Nat
   | .error _ => 0
   | .ok d => 1 + 2*d.comps.size
 
-private theorem finish_le (L : Limits) (data : ByteArray) (red : Nat) :
+/-- The returned record holds two units per component. -/
+theorem finish_le (L : Limits) (data : ByteArray) (red : Nat) :
     finishCharge (decodeCodestream L data red) ≤ 1 + 2*L.maxComponents := by
   cases eq : decodeCodestream L data red with
   | error => exact Nat.zero_le _
@@ -815,7 +879,8 @@ def prefixBudget (L : Limits) (n tiles : Nat) :=
 only of caller limits and original byte length. -/
 def budget (L : Limits) (n : Nat) := prefixBudget L n L.maxTiles
 
-private theorem prefix_mono (L : Limits) (n : Nat) {k t : Nat} (le : k ≤ t) :
+/-- More visited tiles only raise the prefix budget. -/
+theorem prefix_mono (L : Limits) (n : Nat) {k t : Nat} (le : k ≤ t) :
     prefixBudget L n k ≤ prefixBudget L n t := by
   unfold prefixBudget
   repeat' first | exact le | exact Nat.le_refl _ | apply Nat.add_le_add | apply Nat.mul_le_mul
@@ -830,20 +895,25 @@ private theorem share_le (L : Limits) (data : ByteArray) (red : Nat) :
   change 0 < 1+1+ReconstructionCost.placementBytes L*1
   omega
 
-/-- The public measure recovers the exact image or first error. The prefix cap
-uses the number of actual visited tiles and the closed cap uses only limits
-and input size. The shared placement charge occurs once in the stage sum. -/
-theorem decode_work (L : Limits) (data : ByteArray) (red : Nat) :
-    let m := measure L data red
-    let visits := (PublicPacketWork.measure L data red).1
-    let shared := (PublicPacketWork.measurePlacement 0 L data red).2
-    let recon := (ReconstructionCost.measure prices L data red).2
-    m.1 = decodeCodestream L data red ∧
-      (HeaderPayload.publicHeaderCharge L data red + shared) + (recon-shared) =
-        HeaderPayload.publicHeaderCharge L data red + recon ∧
-      m.2 ≤ prefixBudget L data.size visits.length ∧ m.2 ≤ budget L data.size ∧
-      ∀ img, m.1 = .ok img → NativeResources.Within L data red img := by
-  obtain ⟨erase,reconstruction,_⟩ := ReconstructionCost.public_work prices L data red
+/-- Ceiling that one more visited tile adds to `prefixBudget`. -/
+def visitBudget (L : Limits) (n : Nat) :=
+  8*(HeaderPayload.selectionBudget L n + placementBudget 0 L) + reconstructionLimit L n +
+    packetLimit L n + placementBudget 0 L*(8*L.maxWorkSamples)
+
+/-- `prefixBudget` is linear in the number of visited tiles. -/
+theorem prefixBudget_add (L : Limits) (n k e : Nat) :
+    prefixBudget L n (k+e) = prefixBudget L n k + e*visitBudget L n := by
+  unfold prefixBudget visitBudget packetLimit
+  simp only [Nat.add_mul,Nat.mul_add,Nat.mul_assoc,Nat.mul_left_comm _ 8]
+  omega
+
+/-- Reconstruction work beyond the serial charge fits the same prefix budget as long as it fits
+the reconstruction term. `extra := 0` is the serial bound. -/
+theorem decode_work_extra (L : Limits) (data : ByteArray) (red extra : Nat)
+    (reconstruction : (ReconstructionCost.measure prices L data red).2 + extra ≤
+      (PublicPacketWork.measure L data red).1.length*reconstructionLimit L data.size) :
+    (measure L data red).2 + extra ≤
+      prefixBudget L data.size (PublicPacketWork.measure L data red).1.length := by
   obtain ⟨_,header,_⟩ := HeaderPayload.decode_header_work 0 L data red
   obtain ⟨out,nt,calls,positions,_,_⟩ := PublicPacketWork.decode_packet_work L data red
   obtain ⟨_,geom⟩ := GeometryInit.decode_geometry_work L data red
@@ -861,25 +931,44 @@ theorem decode_work (L : Limits) (data : ByteArray) (red : Nat) :
     (Nat.le_trans (Nat.le_add_right ..) physical))
   have finish := finish_le L data red
   rw [← out] at finish
-  have shared := share_le L data red
   have headerOnly := Nat.le_trans (Nat.le_add_right ..) header
-  have prefixCap : (measure L data red).2 ≤
-      prefixBudget L data.size (PublicPacketWork.measure L data red).1.length := by
-    unfold measure prefixBudget
-    dsimp only
-    repeat' first
-      | exact Nat.le_refl _
-      | exact entry_le ..
-      | exact header
-      | exact Nat.le_trans (Nat.sub_le ..) reconstruction
-      | exact Nat.mul_le_mul_left 7 headerOnly
-      | exact geom
-      | exact stages_le ..
-      | exact physical
-      | exact attempts
-      | exact Nat.mul_le_mul_right _ placement
-      | exact finish
-      | apply Nat.add_le_add
+  have swap (a b c d e f g h i j k l m x : Nat) :
+      a+b+c+d+e+f+g+h+i+j+k+l+m+x = a+b+c+d+(e+x)+f+g+h+i+j+k+l+m := by
+    omega
+  unfold measure prefixBudget
+  dsimp only
+  rw [swap]
+  repeat' first
+    | exact Nat.le_refl _
+    | exact entry_le ..
+    | exact header
+    | exact Nat.le_trans (Nat.add_le_add_right (Nat.sub_le ..) _) reconstruction
+    | exact Nat.mul_le_mul_left 7 headerOnly
+    | exact geom
+    | exact stages_le ..
+    | exact physical
+    | exact attempts
+    | exact Nat.mul_le_mul_right _ placement
+    | exact finish
+    | apply Nat.add_le_add
+
+/-- The public measure recovers the exact image or first error. The prefix cap
+uses the number of actual visited tiles and the closed cap uses only limits
+and input size. The shared placement charge occurs once in the stage sum. -/
+theorem decode_work (L : Limits) (data : ByteArray) (red : Nat) :
+    let m := measure L data red
+    let visits := (PublicPacketWork.measure L data red).1
+    let shared := (PublicPacketWork.measurePlacement 0 L data red).2
+    let recon := (ReconstructionCost.measure prices L data red).2
+    m.1 = decodeCodestream L data red ∧
+      (HeaderPayload.publicHeaderCharge L data red + shared) + (recon-shared) =
+        HeaderPayload.publicHeaderCharge L data red + recon ∧
+      m.2 ≤ prefixBudget L data.size visits.length ∧ m.2 ≤ budget L data.size ∧
+      ∀ img, m.1 = .ok img → NativeResources.Within L data red img := by
+  obtain ⟨erase,reconstruction,_⟩ := ReconstructionCost.public_work prices L data red
+  have nt := (PublicPacketWork.decode_packet_work L data red).2.1
+  have shared := share_le L data red
+  have prefixCap := decode_work_extra L data red 0 reconstruction
   refine ⟨erase,by omega,prefixCap,Nat.le_trans prefixCap (prefix_mono L _ nt),?_⟩
   intro img eq
   exact NativeResources.decodeCodestream_resources (erase.symm.trans eq)

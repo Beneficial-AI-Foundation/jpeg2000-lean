@@ -58,6 +58,12 @@ jobs:
       - name: Build libraries
         run: lake build
 
+      # Independent kernel re-check (task 9.4): every module through lean4lean, built from pinned,
+      # verified commits outside the Lake dependencies. About 3 minutes; Linux only.
+      - name: Second kernel check (lean4lean)
+        if: runner.os == 'Linux'
+        run: scripts/lean4lean-check.sh --require --jobs 2
+
       - name: Build test executable
         run: lake build tests
 
@@ -143,6 +149,14 @@ jobs:
       - name: Fuzz smoke
         if: runner.os == 'Linux'
         run: scripts/fuzz.sh --iters 300 --limits tight
+
+      # The same for the lenient decoder (task 9.26), with tight and with default limits. Fails also
+      # when lenient and strict decoding do not agree as theorem S5 says.
+      - name: Fuzz smoke (lenient)
+        if: runner.os == 'Linux'
+        run: |
+          scripts/fuzz.sh --lenient --iters 300 --limits tight
+          scripts/fuzz.sh --lenient --iters 100 --limits default --seed 20260102
 
       - name: Proof hygiene guard
         run: scripts/check-hygiene.sh

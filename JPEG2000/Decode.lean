@@ -110,7 +110,14 @@ def narrowFromHeader (L : Limits) (h : Header) (data : ByteArray) (reduce : Nat)
 
 end Decode
 
-/-- Decode into Int32 planes, preserving the compact decoder's original domain and errors. -/
+/-- Decode into Int32 planes, preserving the compact decoder's original domain and errors.
+
+**Not for untrusted input.** The sizes are checked against `L`, but the time is not bounded in
+practice: when the `Int32` 9/7 transform would overflow, `DWT97.idwt97` recomputes the whole
+tile-component in exact rational arithmetic (`DWT97.idwt97Spec`). A mutated 256×256 stream can
+then take minutes (`docs/fuzz-findings.md`). This function is the subject of theorem C9 and a
+reference for tests; `JPEG2000.decode` and `decodeCodestream` never call it. Use
+`decodeCodestream`, which has no such fallback. -/
 def decodeCodestreamNarrow (L : Limits) (data : ByteArray) (reduce : Nat := 0) :
     Except Error DecodedImage := do
   L.check Decode.loc .decompLevels reduce
@@ -199,6 +206,25 @@ def nativeFromHeader (L : Limits) (h : Header) (data : ByteArray) (reduce : Nat)
   withTiles L h data initial (centeredTile L h data reduce) (·.saturated)
     (fun dst t => NativeOutput.writeTile L h.siz reduce t.layout t.coding dst t.sources)
     fun ds sat => ⟨h, reduce, ds.map .native, sat⟩
+
+/-- `nativeFromHeader` with every tile's header entry looked up once for the image (task 9.16). -/
+def nativeFromHeaderFast (L : Limits) (h : Header) (data : ByteArray) (reduce : Nat) :
+    Except Error CodestreamImage := do
+  let initial ← NativeOutput.allocOutput L h.siz reduce
+  let tbl := tileTable h
+  withTiles L h data initial (fun t => centeredTile L (onlyTile tbl h t) data reduce t) (·.saturated)
+    (fun dst t => NativeOutput.writeTile L h.siz reduce t.layout t.coding dst t.sources)
+    fun ds sat => ⟨h, reduce, ds.map .native, sat⟩
+
+/-- The compiled decoder runs `nativeFromHeaderFast`; proofs about `nativeFromHeader` are
+unchanged. -/
+@[csimp] theorem nativeFromHeader_eq_fast : @nativeFromHeader = @nativeFromHeaderFast := by
+  funext L h data reduce
+  unfold nativeFromHeader nativeFromHeaderFast
+  have same : (fun t => centeredTile L (onlyTile (tileTable h) h t) data reduce t) =
+      centeredTile L h data reduce := by
+    funext t tcb; exact centeredTile_onlyTile ..
+  simp only [same]
 
 end Decode
 

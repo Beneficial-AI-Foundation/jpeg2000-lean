@@ -295,7 +295,7 @@ private theorem readSegment_pos {r sub r2 : Reader} {n : Nat} (h : readSegment r
 private theorem segLoop_seg (L : Limits) (csiz fuel : Nat) (acc acc' : Acc) (m : UInt16)
     (body rest : List UInt8) (r : Reader) (hb : body.length + 2 < 65536)
     (hm1 : (m == Code.SOT) = false) (hm2 : ¬ m < 0xFF01) (hm3 : ¬(0xFF30 ≤ m ∧ m ≤ 0xFF3F))
-    (hm4 : forbiddenInMain m = false) (h : Rd r (encSegBytes m body ++ rest))
+    (hm4 : forbiddenInMain m = false) (room : acc.markers.size < L.maxMarkerSegments) (h : Rd r (encSegBytes m body ++ rest))
     (hadd : ∀ sub : Reader, Rd sub body →
       addSegment L csiz
         { acc with markers := acc.markers.push (⟨m, r.pos, body.length + 4⟩ : MarkerPos) } m sub =
@@ -306,7 +306,7 @@ private theorem segLoop_seg (L : Limits) (csiz fuel : Nat) (acc acc' : Acc) (m :
   have p1 := Reader.u16be_pos h1
   have p2 := readSegment_pos h2
   refine ⟨r2, ?_, hr2, by omega, by simp_all, by simp_all, by simp_all⟩
-  simp only [segmentLoop, h1, h2, hm1, hm2, hm3, hm4, Bool.false_eq_true, ite_false,
+  simp only [segmentLoop, h1, h2, hm1, hm2, hm3, hm4, Nat.not_le.2 room, Bool.false_eq_true, ite_false,
     show body.length + 2 + 2 = body.length + 4 by omega, hadd sub hs]
 
 /-- The `MainHeader` the decoder must read from `encMainBytes` placed at offset `base` (marker index
@@ -336,6 +336,7 @@ theorem parseMainHeader_enc (L : Limits) (p : Params) (img : Image) (guard : Nat
     (h1 : (Encode.Marker.sizBytes (encSIZ img)).length + 2 < 65536)
     (h2 : (Encode.Marker.codBytes (encCOD p img)).length + 2 < 65536)
     (h3 : (Encode.Marker.qcdBytes (encQCD p guard exps)).length + 2 < 65536)
+    (hM : 4 ≤ L.maxMarkerSegments)
     (r : Reader) (rest : List UInt8)
     (h : Rd r (encMainBytes p img guard exps ++ (Encode.Marker.be16 Code.SOT ++ rest))) :
     ∃ r', parseMainHeader L r = .ok (encMain p img guard exps r.pos, r') ∧
@@ -361,14 +362,16 @@ theorem parseMainHeader_enc (L : Limits) (p : Params) (img : Image) (guard : Nat
   let mCOD : MarkerPos := ⟨Code.COD, r3.pos, (Encode.Marker.codBytes (encCOD p img)).length + 4⟩
   let acc1 : Acc := { acc0 with cod := some (encCOD p img), markers := acc0.markers.push mCOD }
   obtain ⟨r4, e4, hr4, q4⟩ := segLoop_seg L (encSIZ img).csiz (k + 2) acc0 acc1
-    Code.COD _ _ r3 h2 (by decide) (by decide) (by decide) (by decide) hr3
+    Code.COD _ _ r3 h2 (by decide) (by decide) (by decide) (by decide)
+    (by simp [acc0]; omega) hr3
     (fun sub hs => by
       simp [addSegment, parseCOD_rd L _ hC sub hs, require, bind, Except.bind, pure, Except.pure,
         acc0, acc1, mCOD])
   let mQCD : MarkerPos := ⟨Code.QCD, r4.pos, (Encode.Marker.qcdBytes (encQCD p guard exps)).length + 4⟩
   let acc2 : Acc := { acc1 with qcd := some (encQCD p guard exps), markers := acc1.markers.push mQCD }
   obtain ⟨r5, e5, hr5, q5⟩ := segLoop_seg L (encSIZ img).csiz (k + 1) acc1 acc2
-    Code.QCD _ _ r4 h3 (by decide) (by decide) (by decide) (by decide) hr4
+    Code.QCD _ _ r4 h3 (by decide) (by decide) (by decide) (by decide)
+    (by simp [acc1, acc0]; omega) hr4
     (fun sub hs => by
       simp [addSegment, parseQCD_rd _ hQ sub hs, require, bind, Except.bind, pure, Except.pure,
         acc0, acc1, acc2, mQCD, Code.COD, Code.COC, Code.QCD])
@@ -405,13 +408,14 @@ def encTile (base n : Nat) : Tile :=
   { index := 0, parts := #[encPart base n], tnsot := 1, ppt := #[], plt := #[] }
 
 private theorem headerLoop_sod (L : Limits) (csiz : Nat) (first ppm : Bool) (fuel : Nat) (acc : TPAcc)
-    (l : List UInt8) (r : Reader) (h : Rd r (Encode.Marker.be16 Code.SOD ++ l)) :
+    (l : List UInt8) (r : Reader) (room : acc.before + acc.markers.size < L.maxMarkerSegments)
+    (h : Rd r (Encode.Marker.be16 Code.SOD ++ l)) :
     ∃ r1, headerLoop L csiz first ppm (fuel + 1) acc r =
       .ok ({ acc with markers := acc.markers.push ⟨Code.SOD, r.pos, 2⟩ }, r1) ∧ Rd r1 l ∧
       r1.pos = r.pos + 2 ∧ r1.stop = r.stop ∧ r1.data = r.data := by
   obtain ⟨r1, e1, hr1⟩ := rd_u16 h
   have q1 := Reader.u16be_pos e1
-  exact ⟨r1, by simp [headerLoop, e1], hr1, q1.1, q1.2.1, q1.2.2.1⟩
+  exact ⟨r1, by simp [headerLoop, e1, Nat.not_le.2 room], hr1, q1.1, q1.2.1, q1.2.2.1⟩
 
 /-- The tile-part loop reads the encoder's single tile-part (SOT, SOD, `n` data bytes) and stops at
 EOC. -/
@@ -419,12 +423,13 @@ theorem tilePartLoop_enc (c : Ctx) (n fuel : Nat) (st : State) (r : Reader)
     (hn : 12 + 2 + n < 2 ^ 32) (ht : c.numTiles = 1)
     (hst : st.parts = #[#[]]) (htot : st.total = 0) (hfd : st.firstDone = none)
     (hL1 : 1 ≤ c.limits.maxTileParts) (hL2 : 1 ≤ c.limits.maxTilePartsPerTile)
+    (hM : st.markers + 2 ≤ c.limits.maxMarkerSegments)
     (l : List UInt8) (hl : l.length = n)
     (h : Rd r (encSegBytes Code.SOT (Encode.TilePart.sotBytes (encSOT n)) ++
       (Encode.Marker.be16 Code.SOD ++ (l ++ Encode.Marker.be16 Code.EOC)))) :
     tilePartLoop c (fuel + 2) st r =
       .ok { parts := #[#[encPart r.pos n]], total := 1, pocEntries := st.pocEntries,
-            firstDone := some (0, 1) } := by
+            markers := st.markers + 2, firstDone := some (0, 1) } := by
   have hpsot : (encSOT n).psot.toNat = 14 + n := by
     simp [encSOT]; omega
   have hwf : WFSOT (encSOT n) := by
@@ -449,9 +454,11 @@ theorem tilePartLoop_enc (c : Ctx) (n fuel : Nat) (st : State) (r : Reader)
   rw [htl] at e3
   have htr : tp.remaining = (1 + n) + 1 := by rw [rd_len htp, htl]; omega
   obtain ⟨rD, e4, hrD, q4⟩ := headerLoop_sod c.limits c.csiz true c.ppm (1 + n)
-    { markers := #[⟨Code.SOT, r.pos, 12⟩], pocEntries := st.pocEntries } l tp
+    { markers := #[⟨Code.SOT, r.pos, 12⟩], pocEntries := st.pocEntries, before := st.markers } l tp
+    (by simp; omega)
     (by simpa only [List.append_assoc] using htp)
-  let st' : State := { parts := #[#[encPart r.pos n]], total := 1, pocEntries := st.pocEntries, firstDone := some (0, 1) }
+  let st' : State := { parts := #[#[encPart r.pos n]], total := 1, pocEntries := st.pocEntries,
+                       markers := st.markers + 2, firstDone := some (0, 1) }
   have eR : readTilePart c st r = .ok (st', rN) := by
     have hi : (encSOT n).isot = 0 := rfl
     have hn1 : (encSOT n).tnsot = 1 := rfl
@@ -479,6 +486,7 @@ tile `encTile`. -/
 theorem parseTileParts_enc (L : Limits) (mh : MainHeader) (n : Nat) (r : Reader)
     (hn : 12 + 2 + n < 2 ^ 32) (ht : numTiles mh.siz = 1)
     (hL0 : 1 ≤ L.maxTiles) (hL1 : 1 ≤ L.maxTileParts) (hL2 : 1 ≤ L.maxTilePartsPerTile)
+    (hM : mh.markers.size + 2 ≤ L.maxMarkerSegments)
     (l : List UInt8) (hl : l.length = n)
     (h : Rd r (encSegBytes Code.SOT (Encode.TilePart.sotBytes (encSOT n)) ++
       (Encode.Marker.be16 Code.SOD ++ (l ++ Encode.Marker.be16 Code.EOC)))) :
@@ -486,8 +494,9 @@ theorem parseTileParts_enc (L : Limits) (mh : MainHeader) (n : Nat) (r : Reader)
   have hrem : r.remaining = (n + 14) + 2 := by
     rw [rd_len h]; simp [encSegBytes, Encode.TilePart.sotBytes, Encode.Marker.be16, Encode.Marker.be32, hl]
   let c : Ctx := { limits := L, csiz := mh.siz.csiz, numTiles := numTiles mh.siz, ppm := mh.pointers.any (·.code == Code.PPM) }
-  let st0 : State := { parts := Array.replicate (numTiles mh.siz) #[], total := 0, pocEntries := mh.poc.foldl (fun a p => a + p.entries.size) 0 }
-  have e := tilePartLoop_enc c n (n + 14) st0 r hn ht (by simp [st0, ht]) rfl rfl hL1 hL2 l hl h
+  let st0 : State := { parts := Array.replicate (numTiles mh.siz) #[], total := 0, pocEntries := mh.poc.foldl (fun a p => a + p.entries.size) 0,
+                       markers := mh.markers.size }
+  have e := tilePartLoop_enc c n (n + 14) st0 r hn ht (by simp [st0, ht]) rfl rfl hL1 hL2 hM l hl h
   simp only [c, st0, ht, show Array.replicate 1 (#[] : Array TilePartHeader) = #[#[]] from rfl] at e
   simp only [parseTileParts, hrem, bind, Except.bind, Limits.check,
     Limits.checkLe, Limits.bound, ht, hL0]
@@ -761,6 +770,26 @@ theorem checkWork_enc (L : Limits) (p : Params) (img : Image) (guard : Nat) (exp
   simp [Std.Legacy.Range.size, hi, hc, addTile_enc L p img guard exps hw hh hw0 hh0 hcb hpr hpk,
     bind, Except.bind, pure, Except.pure]
 
+/-- The resolution check passes for the encoder's stream: its one tile has no `COD` or `COC`. -/
+theorem checkResolutions_enc (L : Limits) (p : Params) (img : Image) (guard : Nat)
+    (exps : Array Nat) (pos n : Nat)
+    (hw : img.width ≤ 2 ^ 17) (hh : img.height ≤ 2 ^ 17) (hw0 : 0 < img.width) (hh0 : 0 < img.height)
+    (fits : img.comps.size * (p.levels + 1) ≤ L.maxCodeBlocks) :
+    checkResolutions L (encSIZ img) (encCoding p img guard exps) #[encTile pos n] = .ok () := by
+  have hn := (numTiles_enc img hw hh hw0 hh0).2.2
+  have fold (k a : Nat) (q : CompParams) :
+      (List.replicate k q).foldl (fun a p => a + (p.levels + 1)) a = a + k * (q.levels + 1) := by
+    induction k generalizing a with
+    | zero => simp
+    | succ k ih => rw [List.replicate_succ, List.foldl_cons, ih, Nat.succ_mul]; omega
+  have base : (encCoding p img guard exps).resolutions = img.comps.size * (p.levels + 1) := by
+    simp only [Coding.resolutions, encCoding, ← Array.foldl_toList, Array.toList_replicate, fold,
+      Nat.zero_add]
+    rfl
+  have segs : tileSegs (encTile pos n) = {} := rfl
+  refine (Limits.check_eq_ok_iff ..).2 ?_
+  simpa [declaredResolutions, tileResolutions, segs, hn, base, Limits.bound] using fits
+
 /-- The `Header` the decoder must return for the encoder's codestream with packet bytes `data`: SIZ,
 defaults `encCoding`, one tile (index 0, whole image, `encCoding`, `encTile` at the end of the
 main header), no TLM/PPM, main header `encMain`, the whole input as raw codestream. -/
@@ -774,8 +803,11 @@ def encHeader (p : Params) (img : Image) (guard : Nat) (exps : Array Nat) (data 
     codestream := ⟨0, (encCodestream p img guard exps data).size⟩, container := none }
 
 /-- The decoder's `Limits` admit the encoder's stream of `size` bytes: input size, components,
-levels, one layer, image side and area, one tile and tile-part, and the tile-component,
-code-block, precinct and packet totals. -/
+levels, one layer, image side and area, one tile and tile-part, six markers (`SOC`, `SIZ`, `COD`,
+`QCD`, `SOT`, `SOD`), and the tile-component,
+code-block, precinct, packet and tile-component-resolution totals (the last is
+`Header.checkResolutions`: an empty resolution has no code-block, so `codeBlocks` does not
+imply it). -/
 structure HeaderFits (L : Limits) (p : Params) (img : Image) (guard : Nat) (exps : Array Nat)
     (size : Nat) : Prop where
   inputBytes : size ≤ L.maxInputBytes
@@ -788,10 +820,12 @@ structure HeaderFits (L : Limits) (p : Params) (img : Image) (guard : Nat) (exps
   tiles : 1 ≤ L.maxTiles
   tileParts : 1 ≤ L.maxTileParts
   tilePartsPerTile : 1 ≤ L.maxTilePartsPerTile
+  markerSegments : 6 ≤ L.maxMarkerSegments
   tileComponents : img.comps.size ≤ L.maxCodeBlocks
   codeBlocks : img.comps.size * (encCounts p img guard exps).1 ≤ L.maxCodeBlocks
   precincts : img.comps.size * (encCounts p img guard exps).2 ≤ L.maxPrecincts
   packets : img.comps.size * (encCounts p img guard exps).2 ≤ L.maxPackets
+  resolutions : img.comps.size * (p.levels + 1) ≤ L.maxCodeBlocks
 
 private theorem rd_of {r : JPEG2000.Bytes.Reader} {l : List UInt8} (hd : r.data = Encode.Marker.pack l)
     (hp : r.pos = 0) (hs : r.stop = l.length) : Rd r l := by
@@ -871,10 +905,11 @@ theorem parse_encCodestream (L : Limits) (p : Params) (img : Image) (guard : Nat
       (by rw [rs, hsz])
     simpa only [encTailBytes, encSegBytes, List.append_assoc] using this
   obtain ⟨r', em, hr', rp', rs', rd', rst'⟩ :=
-    parseMainHeader_enc L p img guard exps hS hC hQ l1 l2 l3 r _ hRd
+    parseMainHeader_enc L p img guard exps hS hC hQ l1 l2 l3
+      (by have := hL.markerSegments; omega) r _ hRd
   rw [rp] at em rp'
   have hT := parseTileParts_enc L (encMain p img guard exps 0) data.size r' hn hnt
-    hL.tiles hL.tileParts hL.tilePartsPerTile data.data.toList (by rw [Array.length_toList]; rfl)
+    hL.tiles hL.tileParts hL.tilePartsPerTile hL.markerSegments data.data.toList (by rw [Array.length_toList]; rfl)
     (by simpa only [encSegBytes, List.append_assoc] using hr')
   rw [rp'] at hT
   simp only [Header.parse, hF, bind, Except.bind]
@@ -902,8 +937,10 @@ theorem parse_encCodestream (L : Limits) (p : Params) (img : Image) (guard : Nat
     hL.packets tp rfl rfl
   have hcr : (encSIZ img).components.map (compRect (encRect img)) = img.comps.map (fun _ => encRect img) := by
     simp [encSIZ, compRect, encRect, cdiv]
-  rw [hov]
-  simp only [hz, Nat.zero_add, Array.mapM_eq_mapM_toList, List.mapM_cons, List.mapM_nil,
+  rw [hz, checkResolutions_enc L p img guard exps _ _ hw hh hw0 hh0 hL.resolutions]
+  rw [hz] at hov
+  simp only [hov]
+  simp only [Nat.zero_add, Array.mapM_eq_mapM_toList, List.mapM_cons, List.mapM_nil,
     tileCoding_enc, bind, Except.bind, pure, Except.pure]
   have hti : (encTile (encMainBytes p img guard exps).length data.size).index = 0 := rfl
   simp only [tp] at hW

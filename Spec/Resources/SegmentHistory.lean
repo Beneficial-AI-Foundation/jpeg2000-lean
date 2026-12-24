@@ -110,17 +110,16 @@ private theorem block_records (st : PrecState) {b : BandState} {cb : CodeBlock}
   exact Nat.le_trans (member_cost slots block)
     (member_cost (fun a : BandState => (a.blocks.toList.map slots).sum) band)
 
-/-- A block selected from the completed production store inherits its tile's
+/-- A block of a store with a retained history inherits its tile's
 packet count. Translation preserves its segment count and can multiply its
 range count by the actual number of source parts. -/
-theorem completed_history {L : Limits} {h : Header} {data : ByteArray} {tp : TileParams}
-    {hs : Option HeaderStream} {pb : Nat} {out : TileCodeBlocks}
-    (parsed : Header.parse L data = .ok h) (ok : decodeWithStream L h data tp hs pb = .ok out) :
+theorem store_history {L : Limits} {tp : TileParams}
+    {out : TileCodeBlocks} (done : CompletedStore L tp out) :
     out.packets ≤ L.maxPackets ∧ ∀ i r, ∀ p ∈ (selected (some out) i).getD r #[],
       ∀ b ∈ p.bands, ∀ cb ∈ b.blocks,
         cb.segments.size ≤ out.packets * recordGrowth L ∧
         rangeCount cb ≤ (out.packets * recordGrowth L) * tp.tile.parts.size := by
-  obtain ⟨s,parts,spans,len,seq,cap,records,output⟩ := completed_store parsed ok
+  obtain ⟨s,parts,spans,len,seq,cap,records,output⟩ := done
   rw [seq] at records cap
   refine ⟨cap,?_⟩
   intro i r p hp b hb cb hc
@@ -138,6 +137,18 @@ theorem completed_history {L : Limits} {h : Header} {data : ByteArray} {tp : Til
   change (orig.segments.map _).size ≤ _ ∧ rangeCount (outputBlock parts orig) ≤ _
   rw [Array.size_map,← len]
   exact ⟨by omega,Nat.le_trans (block_ranges parts orig) (Nat.mul_le_mul_right _ (by omega))⟩
+
+/-- A block selected from the completed production store inherits its tile's
+packet count. Translation preserves its segment count and can multiply its
+range count by the actual number of source parts. -/
+theorem completed_history {L : Limits} {h : Header} {data : ByteArray} {tp : TileParams}
+    {hs : Option HeaderStream} {pb : Nat} {out : TileCodeBlocks}
+    (parsed : Header.parse L data = .ok h) (ok : decodeWithStream L h data tp hs pb = .ok out) :
+    out.packets ≤ L.maxPackets ∧ ∀ i r, ∀ p ∈ (selected (some out) i).getD r #[],
+      ∀ b ∈ p.bands, ∀ cb ∈ b.blocks,
+        cb.segments.size ≤ out.packets * recordGrowth L ∧
+        rangeCount cb ≤ (out.packets * recordGrowth L) * tp.tile.parts.size :=
+  store_history (completed_store parsed ok)
 
 private theorem initialized_shape {L : Limits} {tc : TileCompGeom} {r k res pg st}
     (hr : resolution L tc r = .ok res) (hp : precinct L res k = .ok pg)
@@ -175,17 +186,17 @@ def segmentLimit (L : Limits) := L.maxPackets * recordGrowth L
 /-- Range descriptors per output block, counting every possible source-part split. -/
 def rangeLimit (L : Limits) := segmentLimit L * L.maxTilePartsPerTile
 
-/-- All five assembly bounds for the component of the actual parsed packet store. -/
-theorem store_bounds {L : Limits} {h : Header} {data : ByteArray} {tp : TileParams}
+/-- All five assembly bounds for the store of a finished or stopped packet loop. -/
+theorem store_bounds_of {L : Limits} {h : Header} {data : ByteArray} {tp : TileParams}
     {hs : Option HeaderStream} {pb : Nat} {out : TileCodeBlocks}
-    (parsed : Header.parse L data = .ok h) (member : tp ∈ h.tiles)
-    (ok : decodeWithStream L h data tp hs pb = .ok out) (i : Nat) :
+    (facts : HeaderFacts L data h) (member : tp ∈ h.tiles)
+    (kept : PartialStore L h data tp hs pb out) (i : Nat) :
     StoreBounds (selected (some out) i) L.maxPrecincts 3 L.maxCodeBlocks (segmentLimit L) (rangeLimit L) := by
-  obtain ⟨count,hist⟩ := completed_history parsed ok
+  obtain ⟨count,hist⟩ := store_history (reached_store facts kept)
   have seq := Nat.mul_le_mul_right (recordGrowth L) count
-  have parts := (HeaderWork.parse_tile_storage parsed tp member).1
+  have parts := (facts.storage tp member).1
   intro r
-  obtain ⟨prec,bands⟩ := GeometryInit.decoded_store_geometry ok i r
+  obtain ⟨prec,bands⟩ := GeometryInit.reached_geometry kept i r
   refine ⟨prec,?_⟩
   intro p hp
   obtain ⟨nb,blocks⟩ := bands p hp
@@ -195,6 +206,14 @@ theorem store_bounds {L : Limits} {h : Header} {data : ByteArray} {tp : TilePara
   intro cb hc
   obtain ⟨ns,nk⟩ := hist i r p hp b hb cb hc
   exact ⟨Nat.le_trans ns seq,Nat.le_trans nk (Nat.mul_le_mul seq parts)⟩
+
+/-- All five assembly bounds for the component of the actual parsed packet store. -/
+theorem store_bounds {L : Limits} {h : Header} {data : ByteArray} {tp : TileParams}
+    {hs : Option HeaderStream} {pb : Nat} {out : TileCodeBlocks}
+    (parsed : Header.parse L data = .ok h) (member : tp ∈ h.tiles)
+    (ok : decodeWithStream L h data tp hs pb = .ok out) (i : Nat) :
+    StoreBounds (selected (some out) i) L.maxPrecincts 3 L.maxCodeBlocks (segmentLimit L) (rangeLimit L) :=
+  store_bounds_of (.of_parse parsed) member (.of_decoded (.of_parse parsed) ok) i
 
 /-- The packet-store selection inside the public tile loop, using its incoming
 tile cursor, PPM index and coding-pass count. -/
@@ -229,6 +248,35 @@ theorem selected_store_bounds {L : Limits} {h : Header} {data : ByteArray}
     obtain ⟨out,decoded,ok⟩ := Tier2Equiv.bind_ok ok
     cases ok
     exact store_bounds parsed (present_mem found) decoded i
+
+/-- Actual pair-task count and total reader allowance of any window on a parsed band.
+Both precision attempts are covered, including every speculative suffix of a failing window.
+The 256 extra units per record cover the dispatch descriptors and a fixed Tier-1 diagnostic. -/
+theorem worker_window {L : Limits} {h : Header} {data : ByteArray} {idx t j pb a g coding}
+    (parsed : Header.parse L data = .ok h) (ok : packetStore L h data idx t j pb = .ok a)
+    (layout : Layout.ofHeader h t = .ok (g,coding)) (i : Fin g.numComps) (r : Nat)
+    {pr : PrecinctOut} (hp : pr ∈ (selected a i).getD r #[]) {bo : BandOut} (hb : bo ∈ pr.bands)
+    (offset : Nat) (wide : Bool) :
+    let w := Parallel.width L
+    let rest := bo.blocks[offset...*]
+    let price := fun cb => 256 + readerWork wide data (g.comp i).params r bo.band cb
+    let jobs := Parallel.spawnPairs price rest[*...w].toList
+    jobs.length ≤ (w+1)/2 ∧ ((jobs.flatMap (·.get)).sum ≤
+      w * (256 + blockBudget data.size L.maxDecompLevels (segmentLimit L) (rangeLimit L))) := by
+  dsimp only
+  let rest := bo.blocks[offset...*]
+  let price := fun cb => 256 + readerWork wide data (g.comp i).params r bo.band cb
+  have limits := (((selected_store_bounds parsed ok i r).2 pr hp).2 bo hb).2
+  have params := (WideHeaderBounds.parsed_component_bounds parsed layout i 0).1
+  have bound (cb) (hc : cb ∈ rest.toList) : price cb ≤
+      256 + blockBudget data.size L.maxDecompLevels (segmentLimit L) (rangeLimit L) := by
+    have member : cb ∈ bo.blocks := Array.mem_toList_iff.mp (List.mem_of_mem_drop
+      (by simpa only [rest, Array.toList_mkSlice_rci] using hc : cb ∈ bo.blocks.toList.drop offset))
+    obtain ⟨s,k⟩ := limits cb member
+    exact Nat.add_le_add_left (Nat.le_trans (readerWork_le params wide data r bo.band cb _)
+      (blockBound_le s k data L.maxDecompLevels)) 256
+  have win := Parallel.window_resources L price id _ rest bound
+  exact ⟨Nat.le_trans (Nat.le_of_eq win.1) (by omega), by simpa [rest,price] using win.2.2.1⟩
 
 /-- Cumulative byte writes for gathering the tile's part data, once, before
 the packet loop. This count also covers a prefix ending in a gather error. -/
@@ -753,11 +801,9 @@ private theorem prefix_sum (L : Limits) (xs : List BodyEvent) (good : ∀ e ∈ 
     simp only [attempts,List.map_cons,List.countP_cons,List.sum_cons] at *
     cases h : e.event.2.attempted <;> simp [h,Nat.add_mul] at * <;> omega
 
-/-- Exact body inputs for accepted events and counts over any prefix of the real
-packet log. A refusing event contributes only the updates it finished and the
-piece skips it completed, including inside its last unsuccessful contribution. -/
-theorem packet_prefix_counts {L : Limits} {h : Header} {data : ByteArray}
-    (parsed : Header.parse L data = .ok h) (tp : TileParams) (hs : Option HeaderStream)
+/-- `packet_prefix_counts` for any header with `HeaderFacts`. -/
+theorem packet_prefix_counts_of {L : Limits} {h : Header} {data : ByteArray}
+    (facts : HeaderFacts L data h) (tp : TileParams) (hs : Option HeaderStream)
     (pb : Nat) (prior : pb ≤ L.maxCodingPasses) :
     let rows := bodyHistory L h data tp hs pb
     rows.map BodyEvent.event = (measureStream L h data tp hs pb).1 ∧
@@ -772,7 +818,7 @@ theorem packet_prefix_counts {L : Limits} {h : Header} {data : ByteArray}
   refine ⟨eq,fun e he => (hist e he).2.2,?_⟩
   intro pre sub
   have counts := prefix_sum L pre (fun e mem => hist e (sub.subset mem))
-  obtain ⟨_,positions,charge,_⟩ := measureStream_bounds parsed tp hs pb prior
+  obtain ⟨_,positions,charge,_⟩ := measureStream_bounds_of facts tp hs pb prior
   have length := sub.length_le
   have total := congrArg List.length eq
   simp only [List.length_map] at total
@@ -780,6 +826,23 @@ theorem packet_prefix_counts {L : Limits} {h : Header} {data : ByteArray}
     (l := pre.map BodyEvent.event)
   simp only [List.length_map] at calls
   exact ⟨by unfold attempts; omega,counts⟩
+
+/-- Exact body inputs for accepted events and counts over any prefix of the real
+packet log. A refusing event contributes only the updates it finished and the
+piece skips it completed, including inside its last unsuccessful contribution. -/
+theorem packet_prefix_counts {L : Limits} {h : Header} {data : ByteArray}
+    (parsed : Header.parse L data = .ok h) (tp : TileParams) (hs : Option HeaderStream)
+    (pb : Nat) (prior : pb ≤ L.maxCodingPasses) :
+    let rows := bodyHistory L h data tp hs pb
+    rows.map BodyEvent.event = (measureStream L h data tp hs pb).1 ∧
+    (∀ e ∈ rows, ∀ n, e.event.2 = .accepted n → ∃ st cs r st' r',
+      e.body = some (st,cs,r) ∧ readBody st cs r = .ok (st',r') ∧
+      e.counts = (cs.size,(cs.toList.map (·.pieces.length)).sum)) ∧
+    ∀ pre : List BodyEvent, pre <+: rows → let calls := attempts (pre.map BodyEvent.event)
+      calls ≤ L.maxPackets ∧
+      (pre.map (fun e => e.counts.1)).sum ≤ calls*(3*L.maxCodeBlocks) ∧
+      (pre.map (fun e => e.counts.2)).sum ≤ calls*((3*L.maxCodeBlocks)*L.maxPassesPerCodeBlock) :=
+  packet_prefix_counts_of (.of_parse parsed) tp hs pb prior
 
 /-- Per selected input, the direct branch borrows the original input and copies
 no data bytes. The fragmented branch charges range extraction, every segment
@@ -1030,22 +1093,18 @@ def translationBudget (L : Limits) :=
     L.maxPrecincts*(3+2*3+2*(3*L.maxCodeBlocks)+2*segmentLimit L) +
     3*(L.maxPrecincts*rangeLimit L)
 
-/-- Translation at the successful iterator before the packed-stream length
-check can discard the entire constructed store. -/
-theorem iteration_translation {L : Limits} {h : Header} {data : ByteArray} {tp : TileParams}
-    {g c precs base spans buf parts} {hs : Option HeaderStream} {pb s}
-    (parsed : Header.parse L data = .ok h) (member : tp ∈ h.tiles)
-    (layout : Layout.ofHeader h tp.index = .ok (g,c))
-    (quota : L.check JPEG2000.Tier2.Packet.loc .packets (iterationWork g c.progression c.poc) = .ok ())
-    (init : initPrecincts L g = .ok (precs,base,spans)) (input : tileData data tp.tile = .ok (buf,parts))
-    (run : forPackets g c.progression c.poc (packetStep L c base (hs.map (·.bytes)).isNone pb)
-      (firstState precs buf hs) = .ok s) :
+/-- Translation of the store of a finished or stopped packet loop. -/
+theorem reached_translation {L : Limits} {h : Header} {data : ByteArray} {tp : TileParams}
+    {hs : Option HeaderStream} {pb g c precs base spans buf parts s} (facts : HeaderFacts L data h)
+    (member : tp ∈ h.tiles) (r : Reached L h data tp hs pb g c precs base spans buf parts s) :
     translationCharge s parts spans ≤ translationBudget L := by
-  obtain ⟨valid,records,packets⟩ := completed_iteration parsed layout quota init run
+  have init := r.init
+  have input := r.input
+  obtain ⟨valid,records,packets⟩ := reached_iteration facts r
   have total : tileRecords s ≤ segmentLimit L := Nat.le_trans records (Nat.mul_le_mul_right _ packets)
   have count := HeaderWork.initPrecincts_storage init
   have np := Nat.le_trans (Nat.le_of_eq (init_span_count init)) count.1
-  have dims := HeaderWork.layout_budget parsed layout
+  have dims := facts.layout_budget r.layout
   have nc := Nat.le_trans (Nat.le_of_eq count.2.2.1) dims.1
   have nr := sum_cap spans.toList Array.size (L.maxDecompLevels+1) (by
     intro row mem
@@ -1055,7 +1114,7 @@ theorem iteration_translation {L : Limits} {h : Header} {data : ByteArray} {tp :
       (dims.2 ⟨i, count.2.2.1 ▸ hi⟩))
   have rows := Nat.le_trans nr (Nat.mul_le_mul_right _ (by simpa only [Array.length_toList] using nc))
   have partLen := ((HeaderWork.tileData_copy_charge data tp.tile).2.2 buf parts input).2
-  have partCap := Nat.le_trans (Nat.le_of_eq partLen) (HeaderWork.parse_tile_storage parsed tp member).1
+  have partCap := Nat.le_trans (Nat.le_of_eq partLen) (facts.storage tp member).1
   have probes (j : Nat) : precinctProbes parts (s.precs.getD j default) ≤ rangeLimit L :=
     Nat.le_trans (precinct_probes parts _) (Nat.mul_le_mul (Nat.le_trans (state_records s j) total) partCap)
   have probeSum := Nat.le_trans (overSpans_le spans _ _ probes) (Nat.mul_le_mul_right _ np)
@@ -1079,6 +1138,21 @@ theorem iteration_translation {L : Limits} {h : Header} {data : ByteArray} {tp :
   have slotSum := Nat.le_trans (overSpans_le spans _ _ slots) (Nat.mul_le_mul_right _ np)
   unfold translationCharge translationBudget
   omega
+
+/-- Translation at the successful iterator before the packed-stream length
+check can discard the entire constructed store. -/
+theorem iteration_translation {L : Limits} {h : Header} {data : ByteArray} {tp : TileParams}
+    {g c precs base spans buf parts} {hs : Option HeaderStream} {pb s}
+    (parsed : Header.parse L data = .ok h) (member : tp ∈ h.tiles)
+    (layout : Layout.ofHeader h tp.index = .ok (g,c))
+    (quota : L.check JPEG2000.Tier2.Packet.loc .packets (iterationWork g c.progression c.poc) = .ok ())
+    (init : initPrecincts L g = .ok (precs,base,spans)) (input : tileData data tp.tile = .ok (buf,parts))
+    (run : forPackets g c.progression c.poc (packetStep L c base (hs.map (·.bytes)).isNone pb)
+      (firstState precs buf hs) = .ok s) :
+    translationCharge s parts spans ≤ translationBudget L :=
+  have facts : HeaderFacts L data h := .of_parse parsed
+  reached_translation facts member ⟨layout,quota,init,input,_,List.prefix_refl _,
+    (forPackets_schedule g (facts.wf layout) ..).symm.trans run⟩
 
 private def outSlots (p : PrecinctOut) :=
   1 + (p.bands.toList.map fun b => 1 + (b.blocks.toList.map fun cb =>

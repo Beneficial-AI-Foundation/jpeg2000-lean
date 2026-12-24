@@ -218,8 +218,8 @@ def compactPlacement (dst : Plane) (tc : Rect) (nl r : Nat) (b : Band)
       (.error (.malformed JPEG2000.Quant.loc "dequantisation: code-block outside its band"),0)
     else
       let (ox,oy) := JPEG2000.Quant.bandOrigin tc nl r b
-      let f := if q.reversible then JPEG2000.Quant.revCoeff q.roiShift else
-        JPEG2000.Quant.irrevCoeff (JPEG2000.Quant.irrevConsts q F) q.roiShift
+      let f := if q.reversible then JPEG2000.Quant.revCoeff q.Mb q.roiShift else
+        JPEG2000.Quant.irrevCoeff (JPEG2000.Quant.irrevConsts q F) q.Mb q.roiShift
       let v := rows f o (ox + (cb.x0-band.x0)) (oy + (cb.y0-band.y0)) o.plane.height 0 dst true
       (.ok v.1, (if r = 0 then 0 else bandLevel nl r) + v.2)
 
@@ -531,20 +531,20 @@ private theorem seq_assoc {α β γ : Type} (v : Except Error α) (f : α → Ex
 private theorem wideBands_value (L : Limits) (data : ByteArray) (tc : TileCompGeom) (d F red : Nat) (ps : Store) :
     (wideBands L data tc d F red ps).1 = JPEG2000.WideAssembly.tileComp L data tc d F red ps := by
   simp only [wideBands, allocated_value, walk_value, exactStep, then_value, exact_value,
-    widePlacement, JPEG2000.WideAssembly.tileComp, planeArea, bind]
+    widePlacement, JPEG2000.WideAssembly.tileComp, JPEG2000.WideAssembly.visitDecoded_eq, planeArea, bind]
   split <;> simp only [seq_assoc] <;> rfl
 
 private theorem narrow_value (L : Limits) (data : ByteArray) (tc : TileCompGeom) (d F red : Nat) (ps : Store) :
     (narrow L data tc d F red ps).1 = JPEG2000.ReversibleDispatch.narrow L data tc d F red ps := by
   simp only [narrow, allocated_value, walk_value, after, packedStep, then_value,
-    compact_value, (compact_placement ..).1, reversibleStart, zero, JPEG2000.ReversibleDispatch.narrow,
+    compact_value, (compact_placement ..).1, reversibleStart, zero, JPEG2000.ReversibleDispatch.narrow, JPEG2000.WideAssembly.visitDecoded_eq,
     bind, seq_assoc]
   split <;> rfl
 
 private theorem bands_value (L : Limits) (data : ByteArray) (tc : TileCompGeom) (d F red : Nat) (ps : Store) :
     (bands L data tc d F red ps).1 = JPEG2000.IrreversibleDispatch.compactBands L data tc d F red ps := by
   simp only [bands, allocated_value, walk_value, after, packedStep, then_value, compact_value,
-    (compact_placement ..).1, zero, JPEG2000.IrreversibleDispatch.compactBands, bind, seq_assoc]
+    (compact_placement ..).1, zero, JPEG2000.IrreversibleDispatch.compactBands, JPEG2000.WideAssembly.visitDecoded_eq, bind, seq_assoc]
   congr 1
   funext u
   congr 1
@@ -979,6 +979,26 @@ def blockBudget (n nl s k : Nat) : Nat :=
   1 + 3*s + 2*k + (2*k+s)*(k*n) +
     (26006 + 8510*s + 66002*874) + (nl+1 + 4096 + 3*4096)
 
+/-- Work of the independent reader in a worker, including range checks, fragmented gathers
+and Tier-1 even when ordered placement later discards this result. -/
+def readerWork (wide : Bool) (data : ByteArray) (p : CompParams) (r : Nat) (b : Band)
+    (cb : CodeBlock) := (coefficientCall wide data p r b cb).2
+
+/-- Both worker modes fit the per-record allowance already used for a full traversal. -/
+theorem readerWork_le {L : Limits} {p : CompParams} (params : WideHeaderBounds.ComponentBounds L p)
+    (wide : Bool) (data : ByteArray) (r : Nat) (b : Band) (cb : CodeBlock) (nl : Nat) :
+    readerWork wide data p r b cb ≤ blockBound data nl cb :=
+  Nat.le_trans (call_bound params wide data r b cb) (Nat.le_add_right ..)
+
+/-- Per-record ceiling in terms of bounds on the segment and range descriptors. -/
+theorem blockBound_le {cb : CodeBlock} {s k : Nat} (hs : cb.segments.size ≤ s) (hk : rangeCount cb ≤ k)
+    (data : ByteArray) (nl : Nat) : blockBound data nl cb ≤ blockBudget data.size nl s k := by
+  apply Nat.le_trans (block_ceiling data nl cb)
+  unfold blockBudget
+  have copy := Nat.mul_le_mul (show 2*rangeCount cb+cb.segments.size ≤ 2*k+s by omega)
+    (Nat.mul_le_mul_right data.size hk)
+  omega
+
 /-- Packet-store bounds consumed by reconstruction: precincts per resolution,
 bands per precinct, blocks per band, and segment and range counts per block. -/
 def StoreBounds (ps : Store) (P B C S K : Nat) : Prop :=
@@ -1025,11 +1045,7 @@ theorem topology_budget (data : ByteArray) (nl : Nat) (ps : Store) (P B C S K : 
   intro cb hc
   split
   · obtain ⟨hs,hk⟩ := blocks cb hc
-    apply Nat.le_trans (block_ceiling data nl cb)
-    unfold blockBudget
-    have copy := Nat.mul_le_mul (show 2*rangeCount cb+cb.segments.size ≤ 2*K+S by omega)
-      (Nat.mul_le_mul_right data.size hk)
-    omega
+    exact blockBound_le hs hk data nl
   · exact Nat.zero_le _
 
 /-- The ordinary tile component dispatcher preserves its exact outcome and has

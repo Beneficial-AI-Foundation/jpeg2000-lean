@@ -51,7 +51,9 @@ record update of the decision; a uniquely owned `Dec` is updated in place on eve
 a decision allocates nothing. `renormStep`/`renormLoop`/`renormd` stay as the
 flowchart-shaped reference: `Spec.MQEquiv.renormS_eq` and `Spec.MQEquiv.step_eq_ref` prove
 `step` equal to the path-by-path form `Spec.MQEquiv.stepRef`, on which C2 is proved.
--/
+
+The compiled Tier-1 passes do not call `step`: they decode on loop variables with
+`JPEG2000.MQ.Kernel.stepU` (task 8.2k), proved equal to `step`. -/
 
 namespace JPEG2000.MQ
 

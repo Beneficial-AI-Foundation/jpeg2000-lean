@@ -118,6 +118,8 @@ inductive LimitKind where
   | workSamples
   /-- Progression-order-change entries (`Limits.maxPocEntries`). -/
   | pocEntries
+  /-- Markers of the main header and all tile-part headers (`Limits.maxMarkerSegments`). -/
+  | markerSegments
   /-- Palette entries of a JP2 `pclr` box (`Limits.maxPaletteEntries`). -/
   | paletteEntries
   /-- Number of boxes in a JP2/JPX file (`Limits.maxBoxes`). -/
@@ -145,6 +147,7 @@ def LimitKind.toString : LimitKind → String
   | .decodedBytes => "decodedBytes"
   | .workSamples => "workSamples"
   | .pocEntries => "pocEntries"
+  | .markerSegments => "markerSegments"
   | .paletteEntries => "paletteEntries"
   | .boxes => "boxes"
   | .boxDepth => "boxDepth"
