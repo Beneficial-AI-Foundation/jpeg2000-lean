@@ -584,6 +584,20 @@ columns 4 and 5; its first seven columns can be compared between thread counts a
 Not covered: decoding at a reduced resolution (`reduce > 0`), and comparison of repaired images with another
 decoder, for which no reference exists.
 
+### Final lenient campaign (task 9.5, 2026-12-23 and 2026-12-26)
+
+Build `b78be29`; no file under `JPEG2000/` changed since. Seeds 27001 and 27003 with `--limits tight`
+(100,000 cases each), 27002 and 27004 with `--limits default` (50,000 each), run in parts with
+`--start`. The case records of all 300,000 cases were checked for gaps.
+
+| limits | cases | crash, hang, memory | limit escapes | S5 broken | peak memory |
+|---|---|---|---|---|---|
+| tight | 200,000 | 0 | 0 | 0 | 358 MB |
+| default | 100,000 | 0 | 0 | 0 | 2717 MB |
+
+0.82 CPU hours in the decoder; no case took more than 6.5 s of CPU. 11 cases were slow (over 10 times the
+reference), all synthetic streams with very many tiles, components or resolutions.
+
 ## Suggested follow-up tasks
 
 1. Reduce the cost of a small tile-component (first slow input above).

@@ -18,7 +18,7 @@ Design document: Plan.md
 
 ## Current wave
 
-(empty; only 9.5 is left, paused by the user)
+(empty)
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -31,8 +31,8 @@ Design document: Plan.md
 | 5 | `phase-5-reconstruction` | `phase-3-tier1` | [#4](https://github.com/Beneficial-AI-Foundation/jpeg2000-lean/pull/4) | merged (2026-11-27) |
 | 6 | `phase-6-jp2-output` | `phase-5-reconstruction` | [#5](https://github.com/Beneficial-AI-Foundation/jpeg2000-lean/pull/5) | merged (2026-11-27) |
 | 7 | `phase-7-equivalence` | `phase-6-jp2-output` | [#6](https://github.com/Beneficial-AI-Foundation/jpeg2000-lean/pull/6) | merged (2026-11-27) |
-| 8 | `phase-8-speed` | `origin/main` (merged in 2026-12-12; was `phase-7-equivalence`) | [#11](https://github.com/Beneficial-AI-Foundation/jpeg2000-lean/pull/11) (#7 merged empty on 2026-11-27) | draft |
-| 9 | `phase-9-hardening` | `phase-8-speed` | — | none |
+| 8 | `phase-8-speed` | `origin/main` (merged in 2026-12-12; was `phase-7-equivalence`) | [#11](https://github.com/Beneficial-AI-Foundation/jpeg2000-lean/pull/11) (#7 merged empty on 2026-11-27) | awaiting-ci |
+| 9 | (none: all Phase 9 tasks landed on `phase-8-speed`) | — | [#11](https://github.com/Beneficial-AI-Foundation/jpeg2000-lean/pull/11) | awaiting-ci (with phase 8) |
 | 10 | `phase-10-safe-pdf` | `phase-7-equivalence` | [decoder #8](https://github.com/Beneficial-AI-Foundation/jpeg2000-lean/pull/8) and [safe-pdf #20](https://github.com/Beneficial-AI-Foundation/safe-pdf/pull/20) | merged (decoder #8 2026-12-12; safe-pdf #20 merged) |
 States: none · draft · awaiting-ci · ready (<date>) · changes-requested · merged · closed.
 
@@ -365,8 +365,8 @@ Plan.md §7 row 9, §8.6–8.7. Exit: **M9**: no crash or limit escape in N CPU-
 | 9.12 | Public S3 totals for the compiled decoder: the combined native bound and `PublicAPI` still add up the reference meters. Compose the `Spec.Resources.Compiled` bounds (8.2h1–8.2h3) into one total for the code that runs, and meter `readBodyFast` and `blitRowFast` (8.2c). Packet stage: cite `Compiled.PacketIndex.packet_stage` (9.14), whose `traversalLimit` already includes packet visits and tests, so do not add those of `PublicPacketWork` again. Parallel default: start from `ParallelWork.decode_work` (or `codestream_work`) and apply `take_extra`/`take_all` to the counts in `foldReads_le`, `tile_work`, `ahead_trace` (8.2h3) | 8.2h1, 8.2h3, 9.16, 9.17 | `Spec/Resources/*`, `docs/resources.md` | wt | done (2026-12-23) |
 | 9.13 | A4 (found by 9.8, `docs/adversarial.md`): work is constant per tile × component × resolution and the default limits allow about 138 M of those: 264 CPU s for a 90 KB file (256 tiles × 16384 empty components × 33 resolutions). `checkGeometry` bounds tiles × components only. Count tile-component-resolutions against `maxCodeBlocks` before `Header.checkWork` does per-resolution work (see Decisions); every corpus, conformance and benchmark stream must still be accepted. Also update the stale `preflight`/`volumeBudget` meters in `Spec/Resources/PacketLocalWork.lean` | 9.8 | `JPEG2000/Header.lean`, matching `Spec/*`, `Tests/Adversarial.lean`, `docs/adversarial.md`, `docs/resources.md` | wt | done (2026-12-23) |
 | 9.14 | Split from 9.13: `preflight`, `volumeBudget` and `setupLimit` in `Spec/Resources/PacketLocalWork.lean` still model the reference component rescans. Meter the `Progression.Index` build and `forVolumesIdx` instead (via `forPackets_eq_idx`, `active_scan`), so the bounds describe the compiled path | 9.13 | `Spec/Resources/PacketLocalWork.lean`, `Spec/Resources/*`, `docs/resources.md` | wt | done (2026-12-23) |
-| 9.5 | M9 check (fuzz campaign) | 9.1–9.4, 9.3b, 9.3c, 9.3d, 9.7–9.27 | — | solo | todo (strict part done; lenient campaign paused by the user, 2026-12-23) |
-Exit criterion checked: [ ]
+| 9.5 | M9 check (fuzz campaign) | 9.1–9.4, 9.3b, 9.3c, 9.3d, 9.7–9.27 | — | solo | done (2026-12-26) |
+Exit criterion checked: [x] (2026-12-26, 9.5). Fuzzing, N = 4.8 CPU-hours in all, 1.9 of them in our decoder: 1,600,000 strict cases (`b226cff`) and 300,000 lenient cases (`b78be29`), 0 crashes, hangs, memory aborts, limit escapes, S5 failures. Every CVE-class stream rejected or bounded: suite `adversarial`, green in the gate of 2026-12-26. Plan.md leaves N open.
 
 ## Phase 10 — safe-pdf integration
 Plan.md §7 row 10, §9. Exit: **M10**: safe-pdf renders every JPX image of its corpus, matches MuPDF/pdf.js within the image tolerance, no placeholder boxes for JPX.
@@ -1042,3 +1042,4 @@ Exit criterion checked: [x] (2026-12-12: local worker run at safe-pdf `9f3b6b2` 
 * 2026-12-23 — wave 49 (phases 8 and 9, PR #11): 9.27 integrated (9792518): group F (bypass with ROI; OpenJPEG starts raw passes at pass 10 + 3s), group G (POC), group D extended. All seven new cases of the strict campaign are known, 30,000 fresh cases (seed 20005) gave none new. F also affects conforming streams: a 137-byte stream decodes to the encoded samples in ours and `Spec.Decode`, not in OpenJPEG, whose own encoder and decoder do not round-trip a lossless image with both options. Adversarial time bounds made independent of machine load. Gate: 42 suites, 2520 theorems, 52/52, 9/9, 32/32; commit "wave 49 (cont.): 9.27 — new OpenJPEG disagreements recognised"
 * 2026-12-23 — 9.5: the user asked to leave the fuzzing for later. Lenient campaign (`b78be29`, `--lenient`) stopped at 127,342 of 300,000 cases: 0 crashes, hangs, memory aborts, limit escapes, S5 failures. An earlier stop came from low memory on the machine, not from the fuzzer. To continue, build `fuzz` at `b78be29` (or restart on a newer commit) and run `--start` to the end of: seed 27001 from 45223 and seed 27003 from 45379 (tight, to 100,000); seed 27002 from 19199 and seed 27004 from 17541 (default, to 50,000). M9 stays unticked until then. 8.4 waits for a quiet machine (load 50 at 21:10 UTC).
 * 2026-12-23 — wave 50 (phase 8, PR #11): 8.4 done, **M8 holds** under the reading of 8.1b2 (numbers at the Phase 8 exit criterion). Documentation brought up to date (`docs/performance.md`, `docs/verification.md`). No code changed. PR #11 stays draft because Phase 9 lands in it too and M9 (9.5) waits for the user; commit "wave 50: 8.4 — M8 holds on the benchmark set"
+* 2026-12-26 — wave 51 (phase 9, PR #11): 9.5 done, **M9 holds**. Lenient campaign resumed at the user's request and finished: 300,000 cases (seeds 27001 to 27004, no gaps), 0 crashes, hangs, memory aborts, limit escapes, S5 failures; 11 slow, all synthetic, at most 6.5 s CPU; peak 358 MB (tight), 2717 MB (default). Gate: 42 suites, 2520 theorems, 52/52, 9/9, 32/32. No code changed. PR #11 awaits CI, then is marked ready; commit "wave 51: 9.5 — M9 holds, lenient fuzz campaign finished"
