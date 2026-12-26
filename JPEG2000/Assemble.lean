@@ -147,6 +147,215 @@ def blitRow (src : Plane) : Nat → Nat → Nat → Plane → Plane
       else dst
     blitRow src k (si + 1) (di + 1) dst
 
+/-! ### Row copies as byte-slice copies (task 8.2c)
+
+`blitRow` writes one cell at a time (four checked byte stores and `Nat` index arithmetic per
+cell). When the whole run lies inside both planes it is one `ByteArray.copySlice` of
+`4 · k` bytes, in place on a uniquely held destination; `blitRow_eq_fast` proves the two equal
+and swaps the copy into compiled code (`@[csimp]`). The proofs about `blit` still unfold
+`blitRow`. -/
+
+/-- The four little-endian bytes of a cell read by `Plane.get`, written back by `Plane.set`. -/
+private theorem cell_byte (b0 b1 b2 b3 : UInt8) :
+    let u := (b0.toUInt32 + b1.toUInt32 * (256 : UInt32) + b2.toUInt32 * (65536 : UInt32)
+      + b3.toUInt32 * (16777216 : UInt32)).toInt32.toUInt32
+    u.toUInt8 = b0 ∧ (u >>> (8 : UInt32)).toUInt8 = b1 ∧ (u >>> (16 : UInt32)).toUInt8 = b2 ∧
+      (u >>> (24 : UInt32)).toUInt8 = b3 := by
+  intro u
+  have e : u = b0.toUInt32 + b1.toUInt32 * (256 : UInt32) + b2.toUInt32 * (65536 : UInt32)
+      + b3.toUInt32 * (16777216 : UInt32) := UInt32.toUInt32_toInt32 _
+  have h0 := b0.toNat_lt; have h1 := b1.toNat_lt; have h2 := b2.toNat_lt; have h3 := b3.toNat_lt
+  have hu : u.toNat = b0.toNat + b1.toNat * 256 + b2.toNat * 65536 + b3.toNat * 16777216 := by
+    rw [e]; simp [UInt32.toNat_add, UInt32.toNat_mul]; omega
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> apply UInt8.toNat_inj.mp <;>
+    simp [UInt32.toNat_toUInt8, UInt32.toNat_shiftRight, Nat.shiftRight_eq_div_pow, hu] <;> omega
+
+/-- The bytes of `Plane.set` at the cell's four positions; the others are unchanged. -/
+private theorem set_byte (d : Plane) (i : Nat) (v : Int32) (h : i < d.width * d.height) (j : Nat)
+    (hj : j < (d.set i v h).data.data.size) (hj' : j < d.data.data.size) :
+    (d.set i v h).data.data[j] =
+      if j = 4 * i then v.toUInt32.toUInt8
+      else if j = 4 * i + 1 then (v.toUInt32 >>> (8 : UInt32)).toUInt8
+      else if j = 4 * i + 2 then (v.toUInt32 >>> (16 : UInt32)).toUInt8
+      else if j = 4 * i + 3 then (v.toUInt32 >>> (24 : UInt32)).toUInt8
+      else d.data.data[j] := by
+  simp only [Plane.set, ByteArray.set, Array.getElem_set]
+  repeat' split
+  all_goals first | rfl | omega
+
+/-- `blitRow` keeps the destination's dimensions. -/
+private theorem blitRow_dims' (src : Plane) :
+    ∀ (k si di : Nat) (dst : Plane),
+      (blitRow src k si di dst).width = dst.width ∧ (blitRow src k si di dst).height = dst.height
+  | 0, _, _, _ => ⟨rfl, rfl⟩
+  | k + 1, si, di, dst => by
+    simp only [blitRow]
+    obtain ⟨h1, h2⟩ := blitRow_dims' src k (si + 1) (di + 1)
+      (if h1 : si < src.width * src.height then
+        if h2 : di < dst.width * dst.height then dst.set di (src.get si h1) h2 else dst
+      else dst)
+    rw [h1, h2]
+    split
+    · split <;> exact ⟨rfl, rfl⟩
+    · exact ⟨rfl, rfl⟩
+
+private theorem ite_t {α : Type} {c : Prop} [Decidable c] (h : c) {a b : α} :
+    (if c then a else b) = a := by simp [h]
+
+private theorem ite_f {α : Type} {c : Prop} [Decidable c] (h : ¬c) {a b : α} :
+    (if c then a else b) = b := by simp [h]
+
+/-- `set_byte` with `getD` (no index proofs). -/
+private theorem set_getD (d : Plane) (i : Nat) (v : Int32) (h : i < d.width * d.height) (j : Nat) :
+    (d.set i v h).data.data.getD j 0 =
+      if j = 4 * i then v.toUInt32.toUInt8
+      else if j = 4 * i + 1 then (v.toUInt32 >>> (8 : UInt32)).toUInt8
+      else if j = 4 * i + 2 then (v.toUInt32 >>> (16 : UInt32)).toUInt8
+      else if j = 4 * i + 3 then (v.toUInt32 >>> (24 : UInt32)).toUInt8
+      else d.data.data.getD j 0 := by
+  have hs := d.size_eq
+  have hs' : d.data.data.size = 4 * (d.width * d.height) := hs
+  have ht : (d.set i v h).data.data.size = d.data.data.size := by
+    simp [Plane.set, ByteArray.set]
+  by_cases hj : j < d.data.data.size
+  · rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem (by omega), Option.getD_some,
+      set_byte d i v h j (by omega) hj, Array.getD_eq_getD_getElem?,
+      Array.getElem?_eq_getElem hj, Option.getD_some]
+  · rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none (by omega), Array.getD_eq_getD_getElem?,
+      Array.getElem?_eq_none (by omega)]
+    repeat' split
+    all_goals first | rfl | omega
+
+/-- The bytes of a cell read with `Plane.get`. -/
+private theorem get_bytes (p : Plane) (i : Nat) (h : i < p.width * p.height) :
+    (p.get i h).toUInt32.toUInt8 = p.data.data.getD (4 * i) 0 ∧
+    ((p.get i h).toUInt32 >>> (8 : UInt32)).toUInt8 = p.data.data.getD (4 * i + 1) 0 ∧
+    ((p.get i h).toUInt32 >>> (16 : UInt32)).toUInt8 = p.data.data.getD (4 * i + 2) 0 ∧
+    ((p.get i h).toUInt32 >>> (24 : UInt32)).toUInt8 = p.data.data.getD (4 * i + 3) 0 := by
+  have hs : p.data.data.size = 4 * (p.width * p.height) := p.size_eq
+  have c := cell_byte (p.data.get (4 * i) (show 4 * i < p.data.data.size by omega))
+    (p.data.get (4 * i + 1) (show 4 * i + 1 < p.data.data.size by omega))
+    (p.data.get (4 * i + 2) (show 4 * i + 2 < p.data.data.size by omega))
+    (p.data.get (4 * i + 3) (show 4 * i + 3 < p.data.data.size by omega))
+  simp only [Plane.get]
+  simp only [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem (show 4 * i < p.data.data.size by omega),
+    Array.getElem?_eq_getElem (show 4 * i + 1 < p.data.data.size by omega),
+    Array.getElem?_eq_getElem (show 4 * i + 2 < p.data.data.size by omega),
+    Array.getElem?_eq_getElem (show 4 * i + 3 < p.data.data.size by omega), Option.getD_some]
+  exact c
+
+/-- The bytes of `blitRow` when the whole run is in range of both planes. -/
+private theorem blitRow_getD (src : Plane) :
+    ∀ (k si di : Nat) (dst : Plane), si + k ≤ src.width * src.height →
+      di + k ≤ dst.width * dst.height → ∀ j,
+      (blitRow src k si di dst).data.data.getD j 0 =
+        if 4 * di ≤ j ∧ j < 4 * (di + k) then src.data.data.getD (j - 4 * di + 4 * si) 0
+        else dst.data.data.getD j 0
+  | 0, si, di, dst, _, _, j => by
+    simp only [blitRow]
+    rw [ite_f (by omega)]
+  | k + 1, si, di, dst, hs, hd, j => by
+    have h1 : si < src.width * src.height := by omega
+    have h2 : di < dst.width * dst.height := by omega
+    simp only [blitRow, h1, h2, ↓reduceDIte]
+    have hd' : di + 1 + k ≤ (dst.set di (src.get si h1) h2).width *
+        (dst.set di (src.get si h1) h2).height := by
+      change di + 1 + k ≤ dst.width * dst.height; omega
+    rw [blitRow_getD src k (si + 1) (di + 1) _ (by omega) hd' j, set_getD]
+    obtain ⟨g0, g1, g2, g3⟩ := get_bytes src si h1
+    rw [g0, g1, g2, g3]
+    by_cases r : 4 * (di + 1) ≤ j ∧ j < 4 * (di + 1 + k)
+    · rw [ite_t r, ite_t (by omega)]
+      congr 1; omega
+    · rw [ite_f r]
+      by_cases r0 : j = 4 * di
+      · rw [ite_t r0, ite_t (by omega)]; congr 1; omega
+      rw [ite_f r0]
+      by_cases r1 : j = 4 * di + 1
+      · rw [ite_t r1, ite_t (by omega)]; congr 1; omega
+      rw [ite_f r1]
+      by_cases r2 : j = 4 * di + 2
+      · rw [ite_t r2, ite_t (by omega)]; congr 1; omega
+      rw [ite_f r2]
+      by_cases r3 : j = 4 * di + 3
+      · rw [ite_t r3, ite_t (by omega)]; congr 1; omega
+      rw [ite_f r3, ite_f (by omega)]
+
+/-- Size of the slice copy `blitRowFast` performs. -/
+private theorem copy_size (src dst : Plane) (k si di : Nat) (hs : si + k ≤ src.width * src.height)
+    (hd : di + k ≤ dst.width * dst.height) :
+    (src.data.copySlice (4 * si) dst.data (4 * di) (4 * k)).size = 4 * (dst.width * dst.height) := by
+  have e1 : src.data.data.size = 4 * (src.width * src.height) := src.size_eq
+  have e2 : dst.data.data.size = 4 * (dst.width * dst.height) := dst.size_eq
+  show (dst.data.data.extract 0 (4 * di) ++ src.data.data.extract (4 * si) (4 * si + 4 * k) ++
+    dst.data.data.extract (4 * di + min (4 * k) (src.data.data.size - 4 * si)) dst.data.data.size).size = _
+  simp only [Array.size_append, Array.size_extract]
+  omega
+
+/-- The bytes of the slice copy. -/
+private theorem copy_getD (s d : Array UInt8) (si di k j : Nat) (hs : 4 * si + 4 * k ≤ s.size)
+    (hd : 4 * di + 4 * k ≤ d.size) :
+    (d.extract 0 (4 * di) ++ s.extract (4 * si) (4 * si + 4 * k) ++
+      d.extract (4 * di + min (4 * k) (s.size - 4 * si)) d.size).getD j 0 =
+      if 4 * di ≤ j ∧ j < 4 * (di + k) then s.getD (j - 4 * di + 4 * si) 0 else d.getD j 0 := by
+  simp only [Array.getD_eq_getD_getElem?, Array.getElem?_append, Array.getElem?_extract,
+    Array.size_append, Array.size_extract]
+  repeat' split
+  all_goals first
+    | rfl
+    | omega
+    | (congr 2; omega)
+    | (rw [Array.getElem?_eq_none (xs := d) (i := j) (by omega)])
+    | (rw [Array.getElem?_eq_none (xs := s) (i := j - 4 * di + 4 * si) (by omega)])
+
+/-- `blitRow` as one byte-slice copy (`ByteArray.copySlice`, in place on a unique
+destination) when the whole run lies inside both planes (task 8.2c); otherwise `blitRow`. -/
+def blitRowFast (src : Plane) (k si di : Nat) (dst : Plane) : Plane :=
+  if h : si + k ≤ src.width * src.height ∧ di + k ≤ dst.width * dst.height then
+    match dst, h with
+    | ⟨w, ht, d, e⟩, h =>
+      ⟨w, ht, src.data.copySlice (4 * si) d (4 * di) (4 * k), copy_size src ⟨w, ht, d, e⟩ k si di h.1 h.2⟩
+  else blitRow src k si di dst
+
+/-- The compiled decoder copies tile rows with `blitRowFast`. -/
+@[csimp] theorem blitRow_eq_fast : @blitRow = @blitRowFast := by
+  funext src k si di dst
+  unfold blitRowFast
+  split
+  · rename_i h
+    obtain ⟨w, ht, d, e⟩ := dst
+    obtain ⟨hw, hh⟩ := blitRow_dims' src k si di ⟨w, ht, d, e⟩
+    have hs1 : src.data.data.size = 4 * (src.width * src.height) := src.size_eq
+    have hr : (blitRow src k si di ⟨w, ht, d, e⟩).data.data.size = 4 * (w * ht) := by
+      have := (blitRow src k si di ⟨w, ht, d, e⟩).size_eq
+      rw [hw, hh] at this; exact this
+    have e' : d.data.size = 4 * (w * ht) := e
+    cases hb : blitRow src k si di ⟨w, ht, d, e⟩ with
+    | mk w' ht' d' e'' =>
+      rw [hb] at hw hh hr
+      simp only at hw hh hr
+      subst hw hh
+      congr
+      apply ByteArray.ext
+      apply Array.ext
+      · have := copy_size src ⟨w', ht', d, e⟩ k si di h.1 h.2
+        exact hr.trans this.symm
+      · intro j h1 h2
+        have g := blitRow_getD src k si di ⟨w', ht', d, e⟩ h.1 h.2 j
+        rw [hb] at g
+        simp only [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem h1, Option.getD_some] at g
+        rw [g]
+        have e3 : d.data.size = 4 * (w' * ht') := e
+        have h2' : di + k ≤ w' * ht' := h.2
+        have c := copy_getD src.data.data d.data si di k j (by omega) (by omega)
+        have r : (src.data.copySlice (4 * si) d (4 * di) (4 * k)).data[j] =
+            (src.data.copySlice (4 * si) d (4 * di) (4 * k)).data.getD j 0 := by
+          rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem h2, Option.getD_some]
+        rw [r]
+        refine Eq.trans ?_ c.symm
+        simp only [Array.getD_eq_getD_getElem?]
+  · rfl
+
 /-- Copies rows `y, y + 1, …` (`k` of them) of `src` to `dst` at offset `(ox, oy)`. -/
 def blitRows (src : Plane) (ox oy : Nat) : Nat → Nat → Plane → Plane
   | 0, _, dst => dst

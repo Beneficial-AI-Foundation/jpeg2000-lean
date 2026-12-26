@@ -35,6 +35,11 @@ Plan.md §4 (C3), §5.2 "Tier-1 / EBCOT", §6 item 4; T.800 Annex D.
    segment byte corrupted (both decoders see the same bytes; this drives bad segmentation
    symbols and raw markers), and the strict variants must agree on acceptance. Argument
    checks of the segment interface.
+6. **Register kernels (task 8.2k).** Each compiled pass (`Kernel.sigPropPassK`, …) against the
+   reference scan of its named column (`scanBlock`, which no `@[csimp]` rule replaces) on random
+   states: arbitrary flag words, magnitudes and contexts, empty and partial stripes, and states
+   outside the kernel's register ranges or arrays of the wrong size, which must take the
+   reference path. The whole state, decoder record included, must agree.
 
 Environment: `JPEG2000_TIER1FAST_BLOCKS` (random blocks, default 400),
 `JPEG2000_TIER1FAST_REPS` (throughput repetitions, default 100),
@@ -559,6 +564,80 @@ def runSegChecks : IO Nat := do
        | _, _ => false))
   return f
 
+/-! ## 6. Register kernels against the reference scans -/
+
+/-- Equality of decoder states, every field. -/
+def sameSt (a b : Tier1.St) : Bool :=
+  a.flags == b.flags && a.mags == b.mags && a.mq.a == b.mq.a && a.mq.c == b.mq.c &&
+    a.mq.ct == b.mq.ct && a.mq.pos == b.mq.pos && a.mq.stop == b.mq.stop && a.mq.cx == b.mq.cx &&
+    a.mq.bit == b.mq.bit && a.mq.data == b.mq.data
+
+/-- A random state for `kind` (`0`: MQ registers from `INITDEC`; `1`: raw reader; `2`: registers
+outside the kernels' ranges; `3`: arrays too short for the block). Flag words keep the layout's
+16 bits, with density growing with the seed. -/
+def genSt (s : UInt64) (kind w h : Nat) : Tier1.St × UInt64 := Id.run do
+  let (len, s) := below s 60
+  let (data, s) := randBytes s len
+  let mut s := s
+  let n := if kind == 3 then (w + 2) * (h + 2) / 2 else (w + 2) * (h + 2)
+  let mut fl := #[]
+  let mut mags := #[]
+  let mut cx := ByteArray.empty
+  let (dens, s1) := below s 4
+  s := s1
+  for _ in [0:n] do
+    let (v, s1) := below s 65536
+    let (z, s2) := below s1 4
+    let (m, s3) := below s2 1000
+    s := s3
+    fl := fl.push (if z < dens then v.toUInt32 else 0)
+    mags := mags.push m.toUInt32
+  for _ in [0:19] do
+    let (v, s1) := below s 94
+    s := s1
+    cx := cx.push v.toUInt8
+  let (stop, s1) := below s (len + 1)
+  let (start, s2) := below s1 (stop + 1)
+  let (x, s3) := below s2 65536
+  let mq := if kind == 1 then Tier1.rawInit data start stop cx else MQ.Dec.init data start stop cx
+  let mq := if kind == 2 then { mq with a := x.toUInt32, ct := (x % 40).toUInt32, pos := x % 100 } else mq
+  return (⟨mq, fl, mags⟩, s3)
+
+/-- Kernels against reference scans; returns the number of failures. -/
+def runKernels : IO Nat := do
+  let mut s : UInt64 := 0x82B
+  let mut fails := 0
+  let mut fits := 0
+  let mut cases := 0
+  for i in [0:400] do
+    let (w, s1) := below s 12
+    let (h, s2) := below s1 14
+    let (p, s3) := below s2 31
+    let (st, s4) := genSt s3 (i % 4) w h
+    s := s4
+    let band := bands.getD (i / 4 % 4) .LL
+    let g : Tier1.Geo :=
+      { w, h, st := w + 2, zc := Tier1.zcFor band, hzc := Tier1.zcFor_size band }
+    let one : UInt32 := (1 : UInt32) <<< p.toUInt32
+    cases := cases + 1
+    if (if i % 4 == 1 then decide (Tier1.Kernel.RawFits g st) else decide (Tier1.Kernel.MqFits g st)) then
+      fits := fits + 1
+    let ok :=
+      sameSt (Tier1.Kernel.sigPropPassK g one st) (Tier1.scanBlock (Tier1.spCol g one) g st) &&
+      sameSt (Tier1.Kernel.magRefPassK g one st) (Tier1.scanBlock (Tier1.mrCol g one) g st) &&
+      sameSt (Tier1.Kernel.cleanupPassK g one st)
+        (Tier1.clearVis (Tier1.scanBlock (Tier1.cuCol g one) g st)) &&
+      [false, true].all (fun vsc => sameSt (Tier1.Kernel.rawSigPropPassK g vsc one st)
+        (Tier1.scanBlock (Tier1.rawSpCol g vsc one) g st)) &&
+      sameSt (Tier1.Kernel.rawMagRefPassK g one st) (Tier1.scanBlock (Tier1.rawMrCol g one) g st)
+    unless ok do
+      fails := fails + 1
+      if fails ≤ 5 then IO.eprintln s!"  mismatch: kernel case {i} ({w}x{h}, plane {p})"
+  let f ← expect s!"register kernels = reference scans ({fails}/{cases} mismatches)" (fails == 0)
+  let f' ← expect s!"kernel cases cover both paths ({fits}/{cases} on registers)"
+    (fits ≥ 200 && fits < cases)
+  return f + f'
+
 /-- Runs the suite; returns the number of failures. -/
 def run : IO Nat := do
   let mut f ← runLuts
@@ -569,6 +648,7 @@ def run : IO Nat := do
   f := f + (← runCausalUnit)
   f := f + (← runSegChecks)
   f := f + (← runModesRandom)
+  f := f + (← runKernels)
   return f
 
 end JPEG2000.Tests.Tier1Fast

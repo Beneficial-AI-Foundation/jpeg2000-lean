@@ -6,7 +6,8 @@ import Spec.DWTPlane.Levels
 Plan.md §4 (C6, C8, C9), §5.2 "DWT"; T.800 Annex F.3.6–F.3.8 (`1D_SR`, F-4 … F-7). Task 7.1d.
 
 * `kspec53 : KSpec lift1d sr1d (fun _ _ _ => True)` from `DWT53.lift1d_eq_sr1d`;
-* `kspec97 : KSpec lift1d97 qsr1d Ok1d` from `DWT97.lift1d97_eq`;
+* `kspec97 : KSpec lift1d97 qsr1d Ok1d` from `DWT97.lift1d97_eq` (the production kernel on an
+  unboxed line reads back as its reference form `lift1d97Ref`, `rd_lift1d97`);
 * frame lemmas of the in-place passes (cells outside the range are untouched);
 * `gMulti_sr1d : gMulti sr1d = Spec.DWT53.srMulti`, `gMulti_qsr1d : gMulti qsr1d = qsrMulti`,
   `gOk_okMulti : gOk qsr1d Ok1d → OkMulti`.
@@ -24,7 +25,8 @@ open JPEG2000.Spec.DWT53 (Grid Dec interleave)
 theorem liftPass_frame {N : Nat} (upd : Bool) (off n : Nat) (hN : off + n ≤ N) (hn : 2 ≤ n)
     (b : Buf N) (i : Nat) (ok : Bool) (j : Nat) (hj : j < off ∨ off + n ≤ j) :
     rd (DWT53.liftPass upd off n hN hn b i ok).1 j = rd b j := by
-  rw [DWT53.liftPass]
+  rw [DWT53.liftPass_step]
+  simp only [DWT53.liftCell]
   split
   · rename_i hi
     rw [liftPass_frame upd off n hN hn _ (i + 2) _ j hj, rd_set, if_f (by omega)]
@@ -142,13 +144,22 @@ theorem qsr1d_local (i0 i1 : Int) (y y' : Int → Int) (h : ∀ k, i0 ≤ k → 
     · simp only [show ¬ i1 ≤ i0 by omega, h2, ↓reduceIte, he (by omega)]
   · rw [← he hl]; exact hok hl
 
+/-- The production 9/7 kernel reads back exactly as its reference form (`lift1d97_agree`). -/
+theorem rd_lift1d97 {N : Nat} (off n par : Nat) (hN : off + n ≤ N) (b : Buf N) (ok : Bool)
+    (j : Nat) : rd (DWT97.lift1d97 off n par hN b ok).1 j = rd (DWT97.lift1d97Ref off n par hN b ok).1 j := by
+  unfold rd
+  split
+  · rename_i hj; rw [(DWT97.lift1d97_agree off n par hN b ok).2 j hj]
+  · rfl
+
 /-- **The 9/7 kernel contract**: `lift1d97` computes the fixed-point model `qsr1d`, with
 `Ok1d` (`lift1d97_eq`). -/
 theorem kspec97 : KSpec (fun off n par hN b ok => DWT97.lift1d97 off n par hN b ok)
     DWT97.qsr1d DWT97.Ok1d where
   mono := by
     intro N off n par hN b ok h
-    simp only [DWT97.lift1d97] at h
+    rw [(DWT97.lift1d97_agree off n par hN b ok).1] at h
+    simp only [DWT97.lift1d97Ref] at h
     split at h
     · exact scalePass97_ok _ _ _ _ _ _ _ _ _ (liftPass97_ok _ _ _ _ _ _ _ _
         (liftPass97_ok _ _ _ _ _ _ _ _ (liftPass97_ok _ _ _ _ _ _ _ _
@@ -158,7 +169,8 @@ theorem kspec97 : KSpec (fun off n par hN b ok => DWT97.lift1d97 off n par hN b 
       · exact h
   frame := by
     intro N off n par hN b ok j hj
-    simp only [DWT97.lift1d97]
+    rw [rd_lift1d97]
+    simp only [DWT97.lift1d97Ref]
     split
     · rw [liftPass97_frame _ _ _ _ _ _ _ _ j hj, liftPass97_frame _ _ _ _ _ _ _ _ j hj,
         liftPass97_frame _ _ _ _ _ _ _ _ j hj, liftPass97_frame _ _ _ _ _ _ _ _ j hj,

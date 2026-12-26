@@ -23,8 +23,7 @@ Tier-1 (`Spec.Tier1.Coeff`) and the inverse wavelet transform:
   reconstruction parameter `r` (we use `r = 1/2`, as OpenJPEG).
 * **Annex H (max-shift)** — `roiUnshift`: with `s = SPrgn > 0` the code-block carries
   `Mb + s` bit-planes; a decoded magnitude `≥ 2^s` belongs to the ROI and is shifted down by
-  `s`, a magnitude `< 2^s` is background and is kept (H.1/H.2; OpenJPEG
-  `opj_t1_clbl_decode_processor`, see below for its doubled-scale threshold).
+  `s`; a magnitude `< 2^s` is background and keeps only its planes below `Mb` (H.1, see below).
 
 ## Our Tier-1 convention and `Nb`
 
@@ -39,6 +38,20 @@ E-6 with `r = 1/2` reads, for a non-zero magnitude `q = mag`,
 counted with the extra `s` (Tier-2 passes `Mb + s`): `roiUnshift` divides a ROI magnitude by
 `2^s` and lowers its `lsbPlane` by `s` (to 0 if the last bit decoded lay below plane `s`,
 where a ROI coefficient has only zero bits).
+
+## Background bits at or above plane `Mb` (H.1, task 9.18)
+
+Read in ITU-T T.800 (06/2019), H.1. When the first `Mb` MSBs are all zero, step 4 says to
+"discard the first s MSBs and shift the remaining MSBs s places" for `i = 1, …, Mb` (H-1), and
+H-2 lowers `Nb` by `s`. `MSB_i` of the block has weight `2^(Mb + s − i)`, so what remains is
+planes `Mb − 1 … 0` at their old weight: the magnitude modulo `2^Mb`, with `lsbPlane`
+unchanged. `Spec.RoiMaxShift.roiUnshift_eq_H1` proves `roiUnshift` equal to a literal
+transcription of H.1 and E-1.
+
+The planes `Mb … s − 1` are zero in a stream whose background magnitudes are below `2^Mb`, as
+E-1 requires, and `roiUnshift_background` keeps those coefficients. If `s ≤ Mb` no plane is
+discarded at all. JasPer (`jpc_undo_roi`) masks them too, OpenJPEG keeps them. Until task 9.18 the discarded planes were kept, so a small corrupt file could
+reach values near `2^250`.
 
 ## Reversible path (5/3)
 
@@ -62,7 +75,8 @@ A 9/7 implementation consuming these coefficients must use T.800's `1/K`.
 OpenJPEG stores Tier-1 magnitudes doubled plus the midpoint (`2·mag + 2^lsbPlane`) and
 compares *that* with `2^s`; a background magnitude `≥ 2^(s−1)` is then treated as ROI.
 We follow T.800 (compare `mag` with `2^s`); the two agree whenever background magnitudes
-stay below `2^(s−1)`. `Tests/Quant.lean` transcribes OpenJPEG's rule and checks both.
+stay below `2^(s−1)` and `2^Mb`. OpenJPEG does not discard background planes at or above `Mb`.
+`Tests/Quant.lean` transcribes OpenJPEG's rule and checks both.
 -/
 
 namespace JPEG2000.Spec.Quant
@@ -132,11 +146,13 @@ def bandQuant (p : CompParams) (depth r : Nat) (b : Band) : BandQuant :=
 
 /-! ## Annex H: ROI max-shift -/
 
-/-- Annex H (max-shift) at the decoder: a magnitude `≥ 2^s` is an ROI coefficient, divided
-by `2^s` (its last decoded plane moves down by `s`, saturating at 0); a smaller one is
-background and is kept. -/
-def roiUnshift (s : Nat) (c : Coeff) : Coeff :=
-  if 2 ^ s ≤ c.mag then { c with mag := c.mag / 2 ^ s, lsbPlane := c.lsbPlane - s } else c
+/-- Annex H (max-shift) at the decoder, for a band with `Mb` magnitude bit-planes (E-2) and
+shift `s`: a magnitude `≥ 2^s` is an ROI coefficient, divided by `2^s` (its last decoded plane
+moves down by `s`, saturating at 0); a smaller one is background and keeps its planes below
+`Mb` (H-1). -/
+def roiUnshift (Mb s : Nat) (c : Coeff) : Coeff :=
+  if 2 ^ s ≤ c.mag then { c with mag := c.mag / 2 ^ s, lsbPlane := c.lsbPlane - s }
+  else { c with mag := c.mag % 2 ^ Mb }
 
 /-! ## E.1.1.2: reconstruction -/
 
@@ -164,23 +180,23 @@ def reconstructRev (c : Coeff) : Int :=
     if c.sign then -m else m
 
 /-- One coefficient, reversible path: ROI unshift, then `reconstructRev`. -/
-def dequantRev (s : Nat) (c : Coeff) : Int := reconstructRev (roiUnshift s c)
+def dequantRev (Mb s : Nat) (c : Coeff) : Int := reconstructRev (roiUnshift Mb s c)
 
 /-- One coefficient, irreversible path: ROI unshift, then `reconstructIrrev Δ`. -/
-def dequantIrrev (s : Nat) (delta : Rat) (c : Coeff) : Rat :=
-  reconstructIrrev delta (roiUnshift s c)
+def dequantIrrev (Mb s : Nat) (delta : Rat) (c : Coeff) : Rat :=
+  reconstructIrrev delta (roiUnshift Mb s c)
 
 /-- A decoded code-block (raster order), reversible path. -/
-def dequantBlockRev (s : Nat) (cs : Array Coeff) : Array Int := cs.map (dequantRev s)
+def dequantBlockRev (Mb s : Nat) (cs : Array Coeff) : Array Int := cs.map (dequantRev Mb s)
 
 /-- A decoded code-block (raster order), irreversible path. -/
-def dequantBlockIrrev (s : Nat) (delta : Rat) (cs : Array Coeff) : Array Rat :=
-  cs.map (dequantIrrev s delta)
+def dequantBlockIrrev (Mb s : Nat) (delta : Rat) (cs : Array Coeff) : Array Rat :=
+  cs.map (dequantIrrev Mb s delta)
 
 /-- The irreversible result in fixed point with `F` fractional bits, as an exact rational:
-`dequantIrrev s Δ c · 2^F` (the quantity the fast path rounds). -/
-def dequantIrrevScaled (s : Nat) (delta : Rat) (F : Nat) (c : Coeff) : Rat :=
-  dequantIrrev s delta c * ((2 ^ F : Nat) : Rat)
+`dequantIrrev Mb s Δ c · 2^F` (the quantity the fast path rounds). -/
+def dequantIrrevScaled (Mb s : Nat) (delta : Rat) (F : Nat) (c : Coeff) : Rat :=
+  dequantIrrev Mb s delta c * ((2 ^ F : Nat) : Rat)
 
 /-! ## Lemmas -/
 
@@ -249,20 +265,30 @@ theorem bandSteps_derived_exponent (pos nl : Nat) (s : StepSize) (steps : Array 
       omega
 
 /-- ROI unshift with `s = 0` changes nothing. -/
-theorem roiUnshift_zero (c : Coeff) : roiUnshift 0 c = c := by
+theorem roiUnshift_zero (Mb : Nat) (c : Coeff) : roiUnshift Mb 0 c = c := by
   unfold roiUnshift
-  split <;> simp
+  split
+  · simp
+  · rename_i h
+    have hm : c.mag = 0 := by omega
+    rw [hm, Nat.zero_mod, ← hm]
 
-/-- ROI unshift keeps a background coefficient (magnitude `< 2^s`) unchanged. -/
-theorem roiUnshift_background (s : Nat) (c : Coeff) (h : c.mag < 2 ^ s) :
-    roiUnshift s c = c := by
+/-- ROI unshift keeps a background coefficient (magnitude `< 2^s`) unchanged if it has no bit
+at or above plane `Mb`, as in every conforming stream. -/
+theorem roiUnshift_background (Mb s : Nat) (c : Coeff) (h : c.mag < 2 ^ s)
+    (hb : c.mag < 2 ^ Mb) : roiUnshift Mb s c = c := by
   unfold roiUnshift
-  simp [Nat.not_le.mpr h]
+  simp [Nat.not_le.mpr h, Nat.mod_eq_of_lt hb]
+
+/-- With `s ≤ Mb` there is no plane to discard: a background coefficient is always kept. -/
+theorem roiUnshift_background_of_le (Mb s : Nat) (c : Coeff) (h : c.mag < 2 ^ s) (hs : s ≤ Mb) :
+    roiUnshift Mb s c = c :=
+  roiUnshift_background Mb s c h (Nat.lt_of_lt_of_le h (Nat.pow_le_pow_right (by decide) hs))
 
 /-- ROI unshift recovers the index of an ROI coefficient shifted up by `s` at the encoder
 (`mag = q·2^s`, `q ≥ 1`), and lowers its last decoded plane by `s`. -/
-theorem roiUnshift_roi (s q : Nat) (c : Coeff) (hq : 0 < q) (h : c.mag = q * 2 ^ s) :
-    (roiUnshift s c).mag = q ∧ (roiUnshift s c).lsbPlane = c.lsbPlane - s := by
+theorem roiUnshift_roi (Mb s q : Nat) (c : Coeff) (hq : 0 < q) (h : c.mag = q * 2 ^ s) :
+    (roiUnshift Mb s c).mag = q ∧ (roiUnshift Mb s c).lsbPlane = c.lsbPlane - s := by
   have hp : 0 < 2 ^ s := Nat.two_pow_pos s
   have hle : 2 ^ s ≤ q * 2 ^ s := Nat.le_mul_of_pos_left _ hq
   unfold roiUnshift
@@ -329,39 +355,35 @@ theorem reconstructRev_congr (c d : Coeff) (hv : c.value = d.value)
     rw [hs]
 
 /-- ROI unshift followed by either reconstruction depends only on `±mag` and `lsbPlane`. -/
-theorem roiUnshift_congr (s : Nat) (c d : Coeff) (hv : c.value = d.value)
+theorem roiUnshift_congr (Mb s : Nat) (c d : Coeff) (hv : c.value = d.value)
     (hl : c.lsbPlane = d.lsbPlane) :
-    (roiUnshift s c).value = (roiUnshift s d).value ∧
-      (roiUnshift s c).lsbPlane = (roiUnshift s d).lsbPlane := by
+    (roiUnshift Mb s c).value = (roiUnshift Mb s d).value ∧
+      (roiUnshift Mb s c).lsbPlane = (roiUnshift Mb s d).lsbPlane := by
   unfold Spec.Tier1.Coeff.value at hv
   have hm : c.mag = d.mag := by
     revert hv; cases c.sign <;> cases d.sign <;> simp <;> omega
   unfold roiUnshift Spec.Tier1.Coeff.value
   rw [hm, hl]
-  by_cases h : 2 ^ s ≤ d.mag
-  · simp only [h, ↓reduceIte]
-    refine ⟨?_, trivial⟩
-    by_cases h0 : d.mag = 0
-    · simp [h0]
-    · have hs : c.sign = d.sign := by
-        revert hv; cases c.sign <;> cases d.sign <;> simp <;> omega
-      rw [hs]
-  · simp only [h, ↓reduceIte]
-    exact ⟨by simp only [hm] at hv ⊢; exact hv, hl⟩
+  by_cases h0 : d.mag = 0
+  · split <;> simp [h0]
+  · have hs : c.sign = d.sign := by
+      revert hv; cases c.sign <;> cases d.sign <;> simp <;> omega
+    rw [hs]
+    split <;> exact ⟨rfl, rfl⟩
 
 /-- `dequantRev` depends only on `±mag` and `lsbPlane`. -/
-theorem dequantRev_congr (s : Nat) (c d : Coeff) (hv : c.value = d.value)
-    (hl : c.lsbPlane = d.lsbPlane) : dequantRev s c = dequantRev s d := by
-  obtain ⟨h1, h2⟩ := roiUnshift_congr s c d hv hl
+theorem dequantRev_congr (Mb s : Nat) (c d : Coeff) (hv : c.value = d.value)
+    (hl : c.lsbPlane = d.lsbPlane) : dequantRev Mb s c = dequantRev Mb s d := by
+  obtain ⟨h1, h2⟩ := roiUnshift_congr Mb s c d hv hl
   exact reconstructRev_congr _ _ h1 h2
 
 /-- `dequantIrrev` depends only on `±mag` and `lsbPlane`. -/
-theorem dequantIrrev_congr (s : Nat) (delta : Rat) (c d : Coeff) (hv : c.value = d.value)
-    (hl : c.lsbPlane = d.lsbPlane) : dequantIrrev s delta c = dequantIrrev s delta d := by
-  obtain ⟨h1, h2⟩ := roiUnshift_congr s c d hv hl
+theorem dequantIrrev_congr (Mb s : Nat) (delta : Rat) (c d : Coeff) (hv : c.value = d.value)
+    (hl : c.lsbPlane = d.lsbPlane) : dequantIrrev Mb s delta c = dequantIrrev Mb s delta d := by
+  obtain ⟨h1, h2⟩ := roiUnshift_congr Mb s c d hv hl
   unfold dequantIrrev
-  generalize roiUnshift s c = c' at h1 h2
-  generalize roiUnshift s d = d' at h1 h2
+  generalize roiUnshift Mb s c = c' at h1 h2
+  generalize roiUnshift Mb s d = d' at h1 h2
   unfold reconstructIrrev
   unfold Spec.Tier1.Coeff.value at h1
   have hm : c'.mag = d'.mag := by

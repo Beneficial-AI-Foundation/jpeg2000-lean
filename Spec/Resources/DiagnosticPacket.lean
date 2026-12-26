@@ -1286,6 +1286,7 @@ private theorem parsedRows {L : Limits} {d : ByteArray} {h : Header} (hp : Heade
   iterate 5 obtain ⟨_,_,hp⟩ := Tier2Equiv.bind_ok hp
   obtain ⟨ts,parts,hp⟩ := Tier2Equiv.bind_ok hp
   obtain ⟨_,_,hp⟩ := Tier2Equiv.bind_ok hp
+  obtain ⟨_,_,hp⟩ := Tier2Equiv.bind_ok hp
   obtain ⟨_,mapped,hp⟩ := Tier2Equiv.bind_ok hp
   obtain ⟨_,_,hp⟩ := Tier2Equiv.bind_ok hp
   cases hp

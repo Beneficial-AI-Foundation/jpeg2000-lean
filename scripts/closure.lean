@@ -5,7 +5,8 @@ import Lean
 # Public entry point totality audit (Plan.md §3 and §4, S2)
 
 Walk the kernel declarations reachable from the decoder and display functions, including
-their types. Project functions must expose a safe implementation. Lean generates a
+their types, compiler simplification targets and the proofs for those replacements.
+Project functions must expose a safe implementation. Lean generates a
 native constructor-index primitive for inductive types with multiple constructors.
 -/
 
@@ -23,6 +24,9 @@ private partial def reachable (env : Environment) (todo : List Name) (seen : Nam
         | none => #[]
         | some info => info.type.getUsedConstants ++
             (info.value?.map Expr.getUsedConstants).getD #[]
+      let rest := match (Compiler.CSimp.ext.getState env).map.find? n with
+        | some entry => entry.toDeclName :: entry.thmName :: rest
+        | none => rest
       reachable env (deps.toList ++ rest) (seen.insert n)
 
 private def projectDecl (env : Environment) (n : Name) : Bool :=
@@ -58,5 +62,7 @@ elab "#check_closure " id:ident : command => do
 #check_closure JPEG2000.decode
 #check_closure JPEG2000.Image.interleaved8
 #check_closure JPEG2000.Image.interleaved16
+#check_closure JPEG2000.decodeCodestreamLenient
+#check_closure JPEG2000.decodeLenient
 
 end ClosureAudit

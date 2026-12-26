@@ -327,6 +327,66 @@ def pushZeros (acc : ByteArray) : Nat → ByteArray
   | 0 => acc
   | n + 1 => pushZeros (acc.push 0) n
 
+/-! ### Bulk zero fill (task 8.2f)
+
+`pushZeros` stores one byte per call of the runtime's `push`. The compiled code appends slices
+of a 4096-byte block of zeros instead (`ByteArray.copySlice`: one `memmove` each, in place when
+the accumulator is unique and has the capacity, as in `Plane.zero`). -/
+
+/-- Size in bytes of the block `pushZerosFast` copies from. -/
+def zeroBlockSize : Nat := 4096
+
+/-- `zeroBlockSize` zero bytes, built once. -/
+def zeroBlock : ByteArray := pushZeros (ByteArray.emptyWithCapacity zeroBlockSize) zeroBlockSize
+
+/-- Append `n` copies of `zeroBlock`. -/
+def pushZeroBlocks (acc : ByteArray) : Nat → ByteArray
+  | 0 => acc
+  | n + 1 => pushZeroBlocks (zeroBlock.copySlice 0 acc acc.size zeroBlockSize false) n
+
+/-- `pushZeros` by whole blocks and one partial block. -/
+def pushZerosFast (acc : ByteArray) (n : Nat) : ByteArray :=
+  let acc := pushZeroBlocks acc (n / zeroBlockSize)
+  zeroBlock.copySlice 0 acc acc.size (n % zeroBlockSize) false
+
+/-- The bytes of `pushZeros`. -/
+private theorem data_pushZeros (acc : ByteArray) (n : Nat) :
+    (pushZeros acc n).data = acc.data ++ Array.replicate n 0 := by
+  induction n generalizing acc with
+  | zero => simp [pushZeros]
+  | succ n ih =>
+    rw [pushZeros, ih, Nat.add_comm n 1, ← Array.replicate_append_replicate]
+    rw [← Array.append_assoc]
+    exact congrArg (· ++ Array.replicate n (0 : UInt8)) Array.push_eq_append
+
+/-- Appending a slice of `zeroBlock` is `pushZeros`. -/
+private theorem data_zeroSlice (acc : ByteArray) (k : Nat) (hk : k ≤ zeroBlockSize) :
+    (zeroBlock.copySlice 0 acc acc.size k false).data = acc.data ++ Array.replicate k 0 := by
+  have hz : zeroBlock.data = Array.replicate zeroBlockSize 0 := by
+    rw [zeroBlock, data_pushZeros]
+    exact Array.empty_append
+  simp only [ByteArray.copySlice, hz, ← ByteArray.size_data]
+  rw [Array.extract_eq_empty_of_le (as := acc.data) (i := acc.data.size + _) (by omega)]
+  simp [Nat.min_eq_left hk, - ByteArray.size_data]
+
+/-- The bytes of `pushZeroBlocks`. -/
+private theorem data_pushZeroBlocks (acc : ByteArray) (n : Nat) :
+    (pushZeroBlocks acc n).data = acc.data ++ Array.replicate (zeroBlockSize * n) 0 := by
+  induction n generalizing acc with
+  | zero => rw [Nat.mul_zero]; exact Array.append_empty.symm
+  | succ n ih =>
+    unfold pushZeroBlocks
+    rw [ih, data_zeroSlice _ _ (Nat.le_refl _), Array.append_assoc,
+      Array.replicate_append_replicate, Nat.mul_succ, Nat.add_comm]
+
+/-- The compiled decoder fills zero planes block by block (task 8.2f). -/
+@[csimp] theorem pushZeros_eq_fast : @pushZeros = @pushZerosFast := by
+  funext acc n
+  apply ByteArray.ext
+  simp only [pushZerosFast]
+  rw [data_zeroSlice _ _ (Nat.le_of_lt (Nat.mod_lt _ (by decide))), data_pushZeroBlocks,
+    data_pushZeros, Array.append_assoc, Array.replicate_append_replicate, Nat.div_add_mod]
+
 /-- `pushZeros` adds exactly `n` bytes. -/
 theorem size_pushZeros (acc : ByteArray) (n : Nat) : (pushZeros acc n).size = acc.size + n := by
   induction n generalizing acc with
@@ -486,5 +546,118 @@ theorem get_zero (w h i : Nat) (hi : i < (zero w h).width * (zero w h).height) :
   rfl
 
 end Plane
+
+/-! ### Cells at machine-word byte offsets (task 8.2f)
+
+`Plane.get`/`Plane.set` take a `Nat` cell index and compute `4 * i`, `4 * i + 1`, … in `Nat`
+arithmetic on every access. A loop that walks a plane in raster order can keep the byte offset
+in a `USize` instead: `loadCell`/`storeCell` are the same four byte accesses without a boxed
+number (`load_eq_get`, `store_eq_set`). -/
+
+/-- Adding a small constant to an offset inside a buffer does not wrap. -/
+theorem offset_add {o k : USize} {n : Nat} (h : o.toNat + k.toNat ≤ n) (hz : n < USize.size) :
+    (o + k).toNat = o.toNat + k.toNat := by
+  rw [USize.toNat_add]
+  exact Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt h hz)
+
+/-- `offset_add` for the literals 1 to 4. -/
+private theorem lits : (1 : USize).toNat = 1 ∧ (2 : USize).toNat = 2 ∧ (3 : USize).toNat = 3 ∧
+    (4 : USize).toNat = 4 :=
+  ⟨USize.toNat_ofNat_of_lt_32 (by decide), USize.toNat_ofNat_of_lt_32 (by decide),
+    USize.toNat_ofNat_of_lt_32 (by decide), USize.toNat_ofNat_of_lt_32 (by decide)⟩
+
+/-- Advancing an offset by one cell. -/
+theorem offset_next {o : USize} {n : Nat} (h : o.toNat + 4 ≤ n) (hz : n < USize.size) :
+    (o + 4).toNat = o.toNat + 4 := by
+  have := offset_add (o := o) (k := 4) (by rw [lits.2.2.2]; exact h) hz
+  rwa [lits.2.2.2] at this
+
+/-- Advancing an index by one. -/
+theorem index_next {o : USize} {n : Nat} (h : o.toNat < n) (hz : n < USize.size) :
+    (o + 1).toNat = o.toNat + 1 := by
+  have := offset_add (o := o) (k := 1) (by rw [lits.1]; exact h) hz
+  rwa [lits.1] at this
+
+private theorem off1 {o : USize} {n : Nat} (h : o.toNat + 4 ≤ n) (hz : n < USize.size) :
+    (o + 1).toNat = o.toNat + 1 := by
+  have := offset_add (o := o) (k := 1) (by rw [lits.1]; exact Nat.le_trans (by omega) h) hz
+  rwa [lits.1] at this
+
+private theorem off2 {o : USize} {n : Nat} (h : o.toNat + 4 ≤ n) (hz : n < USize.size) :
+    (o + 2).toNat = o.toNat + 2 := by
+  have := offset_add (o := o) (k := 2) (by rw [lits.2.1]; exact Nat.le_trans (by omega) h) hz
+  rwa [lits.2.1] at this
+
+private theorem off3 {o : USize} {n : Nat} (h : o.toNat + 4 ≤ n) (hz : n < USize.size) :
+    (o + 3).toNat = o.toNat + 3 := by
+  have := offset_add (o := o) (k := 3) (by rw [lits.2.2.1]; exact Nat.le_trans (by omega) h) hz
+  rwa [lits.2.2.1] at this
+
+/-- The little-endian `Int32` cell at byte offset `o`. -/
+@[inline] def loadCell (a : ByteArray) (o : USize) (h : o.toNat + 4 ≤ a.size)
+    (hz : a.size < USize.size) : Int32 :=
+  let b0 := (a.uget o (by omega)).toUInt32
+  let b1 := (a.uget (o + 1) (by rw [off1 h hz]; omega)).toUInt32
+  let b2 := (a.uget (o + 2) (by rw [off2 h hz]; omega)).toUInt32
+  let b3 := (a.uget (o + 3) (by rw [off3 h hz]; omega)).toUInt32
+  (b0 + b1 * (256 : UInt32) + b2 * (65536 : UInt32) + b3 * (16777216 : UInt32)).toInt32
+
+/-- Size of `ByteArray.uset` (not in v4.36 core). -/
+private theorem busize_set (a : ByteArray) (i : USize) (v : UInt8) (hi : i.toNat < a.size) :
+    (a.uset i v hi).size = a.size := bsize_set a i.toNat v hi
+
+/-- Overwrites the little-endian `Int32` cell at byte offset `o` (in place when `a` is
+unique). -/
+@[inline] def storeCell (a : ByteArray) (o : USize) (v : Int32) (h : o.toNat + 4 ≤ a.size)
+    (hz : a.size < USize.size) : ByteArray :=
+  let u := v.toUInt32
+  let d0 := a.uset o u.toUInt8 (by omega)
+  let d1 := d0.uset (o + 1) (u >>> (8 : UInt32)).toUInt8 (by rw [busize_set, off1 h hz]; omega)
+  let d2 := d1.uset (o + 2) (u >>> (16 : UInt32)).toUInt8
+    (by rw [busize_set, busize_set, off2 h hz]; omega)
+  d2.uset (o + 3) (u >>> (24 : UInt32)).toUInt8
+    (by rw [busize_set, busize_set, busize_set, off3 h hz]; omega)
+
+/-- `storeCell` keeps the size. -/
+theorem size_storeCell (a : ByteArray) (o : USize) (v : Int32) (h : o.toNat + 4 ≤ a.size)
+    (hz : a.size < USize.size) : (storeCell a o v h hz).size = a.size := by
+  simp only [storeCell, busize_set]
+
+private theorem uget_at (a : ByteArray) (o : USize) (j : Nat) (e : o.toNat = j)
+    (h : o.toNat < a.size) (hj : j < a.size) : a.uget o h = a.get j hj := by
+  subst e; rfl
+
+private theorem uset_at (a b : ByteArray) (o : USize) (j : Nat) (v : UInt8) (e : o.toNat = j)
+    (ab : a = b) (h : o.toNat < a.size) (hj : j < b.size) : a.uset o v h = b.set j v hj := by
+  subst e; subst ab; rfl
+
+/-- `loadCell` at offset `4 * i` is `Plane.get` at cell `i`. -/
+theorem load_eq_get (p : Plane) (i : Nat) (hi : i < p.width * p.height) (o : USize)
+    (e : o.toNat = 4 * i) (h : o.toNat + 4 ≤ p.data.size) (hz : p.data.size < USize.size) :
+    loadCell p.data o h hz = p.get i hi := by
+  have hs := p.size_eq
+  unfold loadCell Plane.get
+  rw [uget_at p.data o (4 * i) e _ (by omega),
+    uget_at p.data (o + 1) (4 * i + 1) (by rw [off1 h hz, e]) _ (by omega),
+    uget_at p.data (o + 2) (4 * i + 2) (by rw [off2 h hz, e]) _ (by omega),
+    uget_at p.data (o + 3) (4 * i + 3) (by rw [off3 h hz, e]) _ (by omega)]
+
+/-- `storeCell` at offset `4 * i` is `Plane.set` at cell `i`. -/
+theorem store_eq_set (p : Plane) (i : Nat) (v : Int32) (hi : i < p.width * p.height) (o : USize)
+    (e : o.toNat = 4 * i) (h : o.toNat + 4 ≤ p.data.size) (hz : p.data.size < USize.size) :
+    storeCell p.data o v h hz = (p.set i v hi).data := by
+  unfold storeCell Plane.set
+  exact uset_at _ _ _ _ _ (by rw [off3 h hz, e])
+    (uset_at _ _ _ _ _ (by rw [off2 h hz, e])
+      (uset_at _ _ _ _ _ (by rw [off1 h hz, e]) (uset_at _ _ _ _ _ e rfl _ _) _ _) _ _) _ _
+
+/-- A buffer of at most `2^32 − 1` bytes is addressable by `USize` offsets on every platform. -/
+theorem addressable {n : Nat} (h : n ≤ 4294967295) : n < USize.size :=
+  Nat.lt_of_lt_of_le (Nat.lt_succ_of_le h) USize.le_size
+
+/-- Two planes of the same shape with the same bytes are equal. -/
+theorem Plane.ext_data {p q : Plane} (hw : p.width = q.width) (hh : p.height = q.height)
+    (hd : p.data = q.data) : p = q := by
+  cases p; cases q; cases hw; cases hh; cases hd; rfl
 
 end JPEG2000.Bytes

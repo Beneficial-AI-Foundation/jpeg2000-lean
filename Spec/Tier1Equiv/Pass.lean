@@ -130,6 +130,11 @@ theorem or_test (a c M : UInt32) :
   simp only [Bool.and_eq_true, beq_iff_eq]
   exact hiff
 
+/-- The short-circuit flag reads test exactly the mask of the original full-column OR. -/
+theorem colClear_eq (g : Tier1.Geo) (fl : Array UInt32) (i : Nat) (mask : UInt32) :
+    Tier1.colClear g fl i mask = (Tier1.colOr g fl i &&& mask == 0) := by
+  simp only [Tier1.colClear, Tier1.colOr, or_test]
+
 /-- The column test of a full stripe column is the conjunction of the four word tests. -/
 theorem colOr_test (w h : Nat) (b : Band) (fl : Array UInt32) (x y0 : Nat) (M : UInt32) :
     (Tier1.colOr (fgeo w h b) fl (bidx w x y0) &&& M == 0) =
@@ -174,7 +179,7 @@ theorem spCol_rel (one : UInt32) (p : Nat) (hone : HOne one p) (s : Tier1.St) (d
   unfold Tier1.spCol
   split
   · rename_i hskip
-    simp only [Tier1.spSkip, Bool.and_eq_true, beq_iff_eq] at hskip
+    simp only [Tier1.spSkip, colClear_eq, Bool.and_eq_true, beq_iff_eq] at hskip
     obtain ⟨h4, hc⟩ := hskip
     rw [h4, range4]
     obtain ⟨c0, c1, c2, c3⟩ := colOr_test' w h b s.flags x y0 _ hc
@@ -206,7 +211,7 @@ theorem mrCol_rel (one : UInt32) (p : Nat) (hone : HOne one p) (s : Tier1.St) (d
   unfold Tier1.mrCol
   split
   · rename_i hskip
-    simp only [Tier1.mrSkip, Bool.and_eq_true, beq_iff_eq] at hskip
+    simp only [Tier1.mrSkip, colClear_eq, Bool.and_eq_true, beq_iff_eq] at hskip
     obtain ⟨h4, hc⟩ := hskip
     rw [h4, range4]
     obtain ⟨c0, c1, c2, c3⟩ := colOr_test' w h b s.flags x y0 _ hc
@@ -282,7 +287,7 @@ theorem cuCol_rel (one : UInt32) (p : Nat) (hone : HOne one p) (s : Tier1.St) (d
       Spec.Tier1.runLengthColumn (sgeom w h b) d.coeffs
         ((List.range (min 4 (h - y0))).map fun r => (x, y0 + r)) := by
     rw [runLength_eq]
-    simp only [Tier1.rlCond]
+    simp only [Tier1.rlCond, colClear_eq]
     by_cases h4 : min 4 (h - y0) = 4
     · rw [h4, colOr_test]
       have hy3 : y0 + 3 < h := by omega
@@ -354,12 +359,12 @@ theorem cuCol_rel (one : UInt32) (p : Nat) (hone : HOne one p) (s : Tier1.St) (d
           (becomeSig_rel R3 hx (by omega) (insig r (by omega)) one p hone false) hx (by omega)
       cases b1 <;> cases b0 <;>
         simp only [Bool.false_eq_true, ↓reduceIte, Nat.zero_add, Nat.add_zero] <;>
-        simp [List.drop, List.range, List.range.loop]
+        simp [List.drop]
       · have := go 0 (by omega); simpa [List.range, List.range.loop] using this
       · have := go 1 (by omega); simpa [List.range, List.range.loop, Nat.add_assoc] using this
       · have := go 2 (by omega); simpa [List.range, List.range.loop, Nat.add_assoc] using this
       · have := go 3 (by omega); simpa [List.range, List.range.loop, Nat.add_assoc] using this
-  · exact hcu _ s d x y0 R hx (by omega)
+  · exact hcu (min 4 (h - y0)) s d x y0 R hx (by omega)
 
 end cols
 

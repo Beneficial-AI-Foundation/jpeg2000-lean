@@ -1,286 +1,461 @@
 import JPEG2000.Image
-import Lean.Data.Json
 
 /-!
-# Decoder benchmark (task 8.1): `lake exe bench`
+# Public decoder benchmark (Plan.md §§6 and 8.4, T.800 Annexes B, D–G and I)
 
-Plan.md §6 (speed targets, measured on the benchmark set), §8.4; `docs/performance.md`
-(the OpenJPEG 2.5.3 baseline and the 2x budget).
+`--one INPUT REDUCE OUTPUT` decodes once, through the public image API, and writes
+8-bit interleaved colours including opacity. `--native-pass INPUT REDUCE [MODE]` times the
+public `decodeCodestream`. `--stage-pass INPUT REDUCE [MODE]` times a separate, measurement-only
+replica of `Decode.nativeFromHeader` (task 8.1c): the same production functions, called in the
+same order, with a clock around each stage inside the checked centred-tile path
+(`Decode.centeredTile` → `TileDispatch.tile` → `ReversibleDispatch.tileComp` /
+`IrreversibleDispatch.component` → `WideAssembly.visitSlide` → `Parallel.foldSlide`). It separates
+Tier-1 and dequantisation per code-block, inverse 5/3 and 9/7, MCT and G.1 placement, and counts
+compact attempts and wide retries with the stage that refused the compact precision.
 
-`lake exe bench [--runs N] [--files a,b,..] [--manifest PATH] [--root DIR]` decodes every
-corpus file whose manifest role list contains `benchmark`, `N` times each (default 5, after
-one warm-up), and prints one Markdown table row per file with the median wall time (ms, from
-`IO.monoNanosNow`, one thread) of
-
-* `decodeCodestream` (planes only),
-* `JPEG2000.decode` (colour handling, up-sampling) and `Image.interleaved8`,
-* the per-stage split: Tier-2 (packet headers and code-block segments, all tiles, plus the
-  header parse), Tier-1 (all code-blocks), dequantisation, inverse DWT, MCT + DC shift +
-  clamp, and the remaining glue (layout, plane allocation, copying tiles into the component
-  planes);
-
-and the ratio of decode + interleave to the OpenJPEG 1-thread time (`opj1` below; OpenJPEG's
-figure includes process start-up and the output write, ours does not).
-
-The stage split is MEASUREMENT-ONLY: `stagedDecode` replicates the pipeline loops of
-`JPEG2000.decodeCodestream`, `Assemble.decodeTile` and `Assemble.reconstructTileComp` (read
-from `JPEG2000/Decode.lean`, `JPEG2000/Assemble.lean`), calling the same stage functions with
-a clock around each call. It does not replace them; the sum of its stages is compared with
-the real `decodeCodestream` time in the "sum/cs" sanity column. Files that fail to decode or
-are refused by `Limits` get an error row.
+`MODE` is `default` (the default `Limits`, so `Parallel.foldSlide` runs Tier-1 records on
+`Task.spawn`) or `serial` (`tier1BatchSize := 1`: every value below four selects the serial
+fold and spawns no task). The manifest CLI delegates to scripts/bench-decode.py.
 -/
 
 namespace JPEG2000.Bench.Decode
 
-open JPEG2000 JPEG2000.Bytes JPEG2000.Marker JPEG2000.Header JPEG2000.TilePart
-  JPEG2000.Tier2.Geometry JPEG2000.Tier2.Packet JPEG2000.Assemble
+open JPEG2000 JPEG2000.Header JPEG2000.TilePart JPEG2000.Bytes JPEG2000.Tier2.Geometry
+open JPEG2000.Tier2.Packet
 
-/-- OpenJPEG 2.5.3 `opj_decompress -threads 1` wall times in ms (process start-up, decode and
-output write), from `docs/performance.md` "Baseline" (task 0.6). -/
-def opj1 : List (String × Nat) :=
-  [("p0_07.j2k", 824), ("p0_08.j2k", 402), ("p1_03.j2k", 120), ("zoo1.jp2", 648),
-   ("Bretagne2.j2k", 720), ("kodak_2layers_lrcp.j2c", 349), ("123.j2c", 267),
-   ("movie_00000.j2k", 73), ("_00042.j2k", 77), ("test_lossless.j2k", 87),
-   ("pacs.ge.j2k", 21), ("buxI.j2k", 17), ("issue208.jp2", 47),
-   ("issue559-eci-090-CIELab.jp2", 22), ("cthead1.j2k", 4)]
+-- Keep the thunk evaluation inside the two clock reads in the compiled benchmark.
+@[noinline] private def timed {α : Type} (f : Unit → Except Error α) : IO (α × Nat) := do
+  let start ← IO.monoNanosNow
+  let value ← IO.ofExcept (f ())
+  let stop ← IO.monoNanosNow
+  return (value, stop - start)
 
-/-- Per-stage nanosecond totals of one staged decode. -/
-structure Stages where
-  /-- Header parse. -/
+/-- Time `f x` without throwing. `x` is passed as an owned argument so a uniquely held
+destination stays unique, and the second clock read happens inside the branch on the result,
+so the compiler cannot sink the pure computation past it. -/
+@[noinline] def clock {σ α : Type} (f : σ → Except Error α) (x : σ) : IO (Except Error α × Nat) := do
+  let start ← IO.monoNanosNow
+  match f x with
+  | .ok a =>
+    let stop ← IO.monoNanosNow
+    return (.ok a, stop - start)
+  | .error e =>
+    let stop ← IO.monoNanosNow
+    return (.error e, stop - start)
+
+/-- `clock` for the `Option`-valued checked lifting kernels. -/
+@[noinline] def clockOpt {σ α : Type} (f : σ → Option α) (x : σ) : IO (Option α × Nat) := do
+  let start ← IO.monoNanosNow
+  match f x with
+  | some a =>
+    let stop ← IO.monoNanosNow
+    return (some a, stop - start)
+  | none =>
+    let stop ← IO.monoNanosNow
+    return (none, stop - start)
+
+private def writeImage (path : System.FilePath) (data : ByteArray) (reduce : Nat) : IO Unit := do
+  let (img, decodeNs) ← timed fun _ => decode {} data { reduce }
+  let channels := (img.outChannels true).size
+  let header := match channels with
+    | 1 => s!"P5\n{img.width} {img.height}\n255\n"
+    | 3 => s!"P6\n{img.width} {img.height}\n255\n"
+    | _ => s!"P7\nWIDTH {img.width}\nHEIGHT {img.height}\nDEPTH {channels}\nMAXVAL 255\nENDHDR\n"
+  let nativeSamples := img.decoded.comps.foldl (fun n c => n + c.width * c.height) 0
+  let (out, packNs) ← timed fun _ => img.interleaved8 {} (withAlpha := true) (mode := .opj)
+  IO.FS.withFile path .write fun h => do
+    h.write header.toUTF8
+    h.write out
+  IO.println s!"{decodeNs} {packNs} {nativeSamples}"
+
+/-- Accumulated stage clocks (ns) and counters of one stage pass. -/
+structure Stats where
+  /-- Reduction check and main/tile-part header parse. -/
   parse : Nat := 0
-  /-- Tier-2 packet decoding. -/
+  /-- `NativeOutput.allocOutput`. -/
+  outAlloc : Nat := 0
+  /-- PPM index, header streams and `decodeWithStream`. -/
   tier2 : Nat := 0
-  /-- Tier-1 block decoding. -/
-  tier1 : Nat := 0
-  /-- Dequantisation into the plane. -/
-  dequant : Nat := 0
-  /-- Inverse DWT. -/
-  dwt : Nat := 0
-  /-- Inverse MCT, DC shift and clamp. -/
+  /-- `Layout.ofHeader`, the tile work check and component plane allocation. -/
+  layout : Nat := 0
+  /-- Tier-1 in compact attempts (per block serially; launching and waiting in parallel). -/
+  t1Compact : Nat := 0
+  /-- Tier-1 in wide reconstruction. -/
+  t1Wide : Nat := 0
+  /-- Compact dequantisation (ordered placement of each block). -/
+  dqCompact : Nat := 0
+  /-- Wide dequantisation. -/
+  dqWide : Nat := 0
+  /-- Checked compact inverse 5/3 (`DWT53.idwt53Fast`). -/
+  dwt53Compact : Nat := 0
+  /-- Wide inverse 5/3 (`ReversibleDispatch.wideSource`). -/
+  dwt53Wide : Nat := 0
+  /-- Checked compact inverse 9/7 (`IrreversibleDispatch.compactSpatial`). -/
+  dwt97Compact : Nat := 0
+  /-- Wide inverse 9/7 (`WideDWT97.idwt97`). -/
+  dwt97Wide : Nat := 0
+  /-- `TileDispatch.sources`: RCT or ICT, compact or wide. -/
   mct : Nat := 0
-  /-- Everything else: layout, allocation, tile placement. -/
-  glue : Nat := 0
-  deriving Inhabited
+  /-- `NativeOutput.writeTile`: G.1 DC shift, clamp and placement. -/
+  place : Nat := 0
+  /-- Code-block records decoded by compact Tier-1 attempts. -/
+  blocksCompact : Nat := 0
+  /-- Code-block records decoded by wide Tier-1. -/
+  blocksWide : Nat := 0
+  /-- Tile-components decoded through a sliding Tier-1 window. -/
+  windows : Nat := 0
+  /-- Tile-components reconstructed. -/
+  comps : Nat := 0
+  /-- Tile-components that needed the wide path. -/
+  retries : Nat := 0
+  /-- Wide retries caused by a compact Tier-1 or range error. -/
+  retryTier1 : Nat := 0
+  /-- Wide retries caused by dequantisation beyond the compact precision. -/
+  retryDequant : Nat := 0
+  /-- Wide retries caused by checked lifting overflow. -/
+  retryDwt : Nat := 0
+  /-- Wide retries refused before any compact work (level or rectangle guard, allocation). -/
+  retryGuard : Nat := 0
+  /-- Clocked time spent in compact attempts that were then discarded. -/
+  wasted : Nat := 0
+  /-- Tiles with a colour transform. -/
+  mctTiles : Nat := 0
+  /-- Tiles whose colour transform took the wide or lazy-view path. -/
+  mctWide : Nat := 0
 
-/-- The measurement monad. -/
-abbrev M := ExceptT Error IO
+/-- Which stage refused a compact attempt. -/
+inductive Fail where
+  | tier1 | dequant | dwt | guard
 
-/-- Lifts a pure result into `M`. -/
-def ex {α : Type} (e : Except Error α) : M α := ExceptT.mk (pure e)
+private def addT1 (st : IO.Ref Stats) (wide : Bool) (ns : Nat) : IO Unit :=
+  st.modify fun s => if wide then { s with t1Wide := s.t1Wide + ns } else { s with t1Compact := s.t1Compact + ns }
 
-/-- Forces a pure result at this point of the IO sequence (strict call, not inlined). -/
-@[noinline] def force {α : Type} (e : Except Error α) : IO (Except Error α) := pure e
+private def addDq (st : IO.Ref Stats) (wide : Bool) (ns : Nat) : IO Unit :=
+  st.modify fun s => if wide then { s with dqWide := s.dqWide + ns } else { s with dqCompact := s.dqCompact + ns }
 
-/-- Wall time in ns of evaluating the pure computation `f ()` (forced between the two clock
-reads), with its result. -/
-def timed {α : Type} (f : Unit → Except Error α) : M (α × Nat) := do
+private def addBlocks (st : IO.Ref Stats) (wide : Bool) (n w : Nat) : IO Unit :=
+  st.modify fun s =>
+    if wide then { s with blocksWide := s.blocksWide + n, windows := s.windows + w }
+    else { s with blocksCompact := s.blocksCompact + n, windows := s.windows + w }
+
+/-- A prepared Tier-1 job, as `WideAssembly.visitSlide` builds it. -/
+abbrev Job (β : Type) := WideAssembly.Record × Except Error β
+
+private def jobFailed {β : Type} : Job β → Bool
+  | (_, .error _) => true
+  | _ => false
+
+/-- Ordered placement of joined jobs (`foldlM commit`). The destination is threaded as
+the sole owned argument of each step, so it stays uniquely referenced. -/
+def commitAll {σ β : Type} (st : IO.Ref Stats) (wide : Bool) (commit : σ → Job β → Except Error σ) :
+    List (Job β) → σ → IO (Except (Error × Bool) σ)
+  | [], acc => return .ok acc
+  | job :: rest, acc => do
+    let (next, ns) ← clock (fun z => commit z job) acc
+    addDq st wide ns
+    match next with
+    | .ok v => commitAll st wide commit rest v
+    | .error e => return .error (e, jobFailed job)
+
+/-- Serial `List.foldlM (fun z x => commit z (prepare x))`, clocking each preparation and
+each placement. -/
+def serialRecords {σ β : Type} (st : IO.Ref Stats) (wide : Bool)
+    (prepare : WideAssembly.Record → Job β) (commit : σ → Job β → Except Error σ) :
+    List WideAssembly.Record → σ → IO (Except (Error × Bool) σ)
+  | [], acc => return .ok acc
+  | x :: rest, acc => do
+    let (job, ns) ← clockOpt (fun c => some (prepare c)) x
+    addT1 st wide ns
+    let job := job.getD (x, .error (.malformed Assemble.loc "unreachable"))
+    let (next, ns) ← clock (fun z => commit z job) acc
+    addDq st wide ns
+    match next with
+    | .ok v => serialRecords st wide prepare commit rest v
+    | .error e => return .error (e, jobFailed job)
+
+/-- `Parallel.slide`: launch what fits with `Parallel.refill` and join the oldest group (both
+clocked as Tier-1 wall time), then place its results in order. `fuel` is the record count
+plus one; every step commits a group. -/
+def slideRecords {σ β : Type} (st : IO.Ref Stats) (wide : Bool) (L : Limits)
+    (prepare : WideAssembly.Record → Job β) (commit : σ → Job β → Except Error σ) :
+    Nat → List WideAssembly.Record → List (Parallel.Flight (Job β)) → σ →
+      IO (Except (Error × Bool) σ)
+  | 0, _, _, acc => return .ok acc
+  | fuel + 1, todo, q, acc => do
+    let (next, ns) ← clockOpt (fun q => some (Parallel.refill
+      (fun (x : WideAssembly.Record) => Parallel.codedBytes x.2.2) Parallel.groupBytes
+      (Parallel.groupMost L) prepare (Parallel.width L - Parallel.inFlight q) todo q)) q
+    addT1 st wide ns
+    match next.getD (todo, []) with
+    | (todo, []) => serialRecords st wide prepare commit todo acc
+    | (todo, (_, t) :: q) =>
+      let (ready, ns) ← clockOpt (fun (t : Task (List (Job β))) => some t.get) t
+      addT1 st wide ns
+      match ← commitAll st wide commit (ready.getD []) acc with
+      | .ok v => slideRecords st wide L prepare commit fuel todo q v
+      | .error e => return .error e
+
+/-- Measurement replica of `WideAssembly.visitSlide` with `Parallel.foldSlide` expanded: the
+same `prepare` (Tier-1) and ordered `commit` (dequantisation) closures, the same decision and
+the same sliding window. `windows` counts tile-components that open one. Returns the
+production result and whether a failure came from Tier-1 (`true`). -/
+def visitTimed {α β : Type} (st : IO.Ref Stats) (L : Limits) (wide : Bool) (nl : Nat)
+    (precs : Array (Array PrecinctOut)) (init : α) (decode : Nat → Band → CodeBlock → Except Error β)
+    (place : α → Nat → Band → CodeBlock → β → Except Error α) : IO (Except (Error × Bool) α) := do
+  let prepare : WideAssembly.Record → Job β := fun x => (x, decode x.1 x.2.1 x.2.2)
+  let commit : α → Job β → Except Error α := fun dst y => y.2 >>= place dst y.1.1 y.1.2.1 y.1.2.2
+  let xs := WideAssembly.records nl precs
+  if Parallel.worthSliding L xs.length (xs.foldl (fun n x => n + Parallel.codedBytes x.2.2) 0) then
+    addBlocks st wide xs.length 1
+    slideRecords st wide L prepare commit (xs.length + 1) xs [] init
+  else
+    addBlocks st wide xs.length 0
+    serialRecords st wide prepare commit xs init
+
+private def addLayout (st : IO.Ref Stats) (ns : Nat) : IO Unit :=
+  st.modify fun s => { s with layout := s.layout + ns }
+
+/-- Replica of `WideAssembly.tileComp` (wide Tier-1 and dequantisation). -/
+def wideBands (st : IO.Ref Stats) (L : Limits) (data : ByteArray) (tc : TileCompGeom)
+    (depth F reduce : Nat) (precs : Array (Array PrecinctOut)) : IO (Except Error WideQuant.Plane) := do
+  let p := tc.params
+  if reduce > p.levels then
+    return .error (.unsupported Assemble.loc
+      s!"resolution reduction {reduce} exceeds the {p.levels} decomposition levels of a tile-component")
+  if let .error e := L.check Assemble.loc .decompLevels p.levels then return .error e
+  let rect := Assemble.reduceRect tc.rect reduce
+  if let .error e := L.check Assemble.loc .workSamples (rectArea rect) then return .error e
+  let (plane, ns) ← clock (WideQuant.zeroChecked L) rect
+  addLayout st ns
+  let .ok plane := plane | return plane
+  let out ← visitTimed st L true (p.levels - reduce) precs plane (WideAssembly.decodeBlock data p)
+    fun dst r b cb cells => WideQuant.dequantBlock L dst p depth reduce r b cb.geom.rect F cells
+  return out.mapError (·.1)
+
+private def retry (st : IO.Ref Stats) (k : Fail) (wasted : Nat) : IO Unit :=
+  let one (b : Bool) := if b then 1 else 0
+  let (a, b, c, d) := match k with
+    | .tier1 => (1, 0, 0, 0) | .dequant => (0, 1, 0, 0) | .dwt => (0, 0, 1, 0) | .guard => (0, 0, 0, one true)
+  st.modify fun s =>
+    { s with
+      retries := s.retries + 1, wasted := s.wasted + wasted, retryTier1 := s.retryTier1 + a,
+      retryDequant := s.retryDequant + b, retryDwt := s.retryDwt + c, retryGuard := s.retryGuard + d }
+
+/-- Replica of `ReversibleDispatch.compactPlane?`/`narrow`: `.ok p` on success, otherwise the
+stage that sent the component to wide reconstruction. -/
+def revCompact (st : IO.Ref Stats) (L : Limits) (data : ByteArray) (tc : TileCompGeom)
+    (depth F reduce : Nat) (precs : Array (Array PrecinctOut)) : IO (Except Fail Plane) := do
+  let p := tc.params
+  unless reduce ≤ p.levels && p.levels ≤ L.maxDecompLevels do return .error .guard
+  let r := Assemble.reduceRect tc.rect reduce
+  unless r.x0 ≤ r.x1 && r.y0 ≤ r.y1 do return .error .guard
+  let nl := p.levels - reduce
+  let rect := Assemble.reduceRect tc.rect reduce
+  let (plane, ns) ← clock (fun (w, h) => Plane.zeroChecked L Assemble.loc w h) (rect.width, rect.height)
+  addLayout st ns
+  let .ok plane := plane | return .error .guard
+  let out ← visitTimed st L false nl precs (plane, 0) (ReversibleDispatch.checkedBlock data p)
+      fun (dst, sat) r b cb o => do
+    let q := Spec.Quant.bandQuant p depth r b
+    let (pl, ok) ← Quant.dequantBlock dst rect nl r b cb.geom.rect q F o
+    return (pl, if ok then sat else sat+1)
+  match out with
+  | .error (_, t1) => return .error (if t1 then .tier1 else .dequant)
+  | .ok (pl, sat) =>
+    if sat ≠ 0 then return .error .dequant
+    let (q, ns) ← clockOpt (fun pl => DWT53.idwt53Fast pl rect nl) pl
+    st.modify fun s => { s with dwt53Compact := s.dwt53Compact + ns }
+    match q with
+    | some q => return .ok q
+    | none => return .error .dwt
+
+/-- Replica of `ReversibleDispatch.tileComp`. -/
+def revComp (st : IO.Ref Stats) (L : Limits) (data : ByteArray) (tc : TileCompGeom)
+    (depth F reduce : Nat) (precs : Array (Array PrecinctOut)) : IO (Except Error NativeOutput.Source) := do
+  if tc.params.transform != .reversible53 then
+    return .error (.malformed Assemble.loc "expected a reversible tile-component")
+  st.modify fun s => { s with comps := s.comps + 1 }
   let t0 ← IO.monoNanosNow
-  let r ← (force (f ()) : M α)
-  let t1 ← IO.monoNanosNow
-  return (r, t1 - t0)
+  match ← revCompact st L data tc depth F reduce precs with
+  | .ok p => return .ok (.plane p)
+  | .error k =>
+    retry st k ((← IO.monoNanosNow) - t0)
+    match ← wideBands st L data tc depth F reduce precs with
+    | .error e => return .error e
+    | .ok p =>
+    let (src, ns) ← clock (ReversibleDispatch.wideSource L · (tc.params.levels - reduce)) p
+    st.modify fun s => { s with dwt53Wide := s.dwt53Wide + ns }
+    return src
 
-/-- Measurement-only replica of `decodeCodestream` (reduce = 0) with per-stage clocks. -/
-def stagedDecode (L : Limits) (data : ByteArray) : M Stages := do
-  let tStart ← IO.monoNanosNow
-  let mut st : Stages := {}
-  let (h, d) ← timed fun _ => Header.parse L data
-  st := { st with parse := d }
-  let s := h.siz
-  let (info, planes0) ← ex (Decode.allocOutput L s 0)
-  let mut planes := planes0
-  let idx ← if h.ppm.segments.isEmpty then pure #[] else ex (Tier2.Headers.ppmChunkIndex L h)
-  let mut passes := 0
+/-- Replica of `IrreversibleDispatch.tryCompact` (`compactBands` then `compactSpatial`). -/
+def irrevCompact (st : IO.Ref Stats) (L : Limits) (data : ByteArray) (tc : TileCompGeom)
+    (depth F reduce : Nat) (ps : Array (Array PrecinctOut)) :
+    IO (Except Fail IrreversibleDispatch.Spatial) := do
+  if (L.check Assemble.loc .decompLevels (max reduce tc.params.levels)).toBool = false then
+    return .error .guard
+  let r := Assemble.reduceRect tc.rect reduce
+  let nl := tc.params.levels - reduce
+  let (p, ns) ← clock (fun (w, h) => Plane.zeroChecked L Assemble.loc w h) (r.width, r.height)
+  addLayout st ns
+  let .ok p := p | return .error .guard
+  let prepare := fun res b (cb : CodeBlock) => do
+    if !cb.segments.all (fun s => s.ranges.all (fun rg => rg.offset + rg.length ≤ data.size)) then
+      throw (.malformed Tier1.tier1Loc "code-block data range outside the buffer")
+    Assemble.decodeBlock data tc.params res b cb
+  let out ← visitTimed st L false nl ps p prepare fun dst res b cb block => do
+    let q := Spec.Quant.bandQuant tc.params depth res b
+    let (out, ok) ← Quant.dequantBlock dst r nl res b cb.geom.rect q F block
+    if ok then return out
+    throw (.unsupported Assemble.loc "dequantised coefficient exceeds compact precision")
+  match out with
+  | .error (_, t1) => return .error (if t1 then .tier1 else .dequant)
+  | .ok p =>
+    let (q, ns) ← clockOpt (fun p => IrreversibleDispatch.compactSpatial p r nl F) p
+    st.modify fun s => { s with dwt97Compact := s.dwt97Compact + ns }
+    match q with
+    | some q => return .ok q
+    | none => return .error .dwt
+
+/-- Replica of `IrreversibleDispatch.component` with `allowCompact := true`. -/
+def irrevComp (st : IO.Ref Stats) (L : Limits) (data : ByteArray) (tc : TileCompGeom)
+    (depth F reduce : Nat) (ps : Array (Array PrecinctOut)) :
+    IO (Except Error IrreversibleDispatch.Spatial) := do
+  if tc.params.transform != .irreversible97 then
+    return .error (.unsupported Assemble.loc "irreversible reconstruction requires the 9/7 transform")
+  if reduce > tc.params.levels then
+    return .error (.unsupported Assemble.loc "resolution reduction exceeds tile-component levels")
+  if let .error e := L.check Assemble.loc .decompLevels tc.params.levels then return .error e
+  let r := Assemble.reduceRect tc.rect reduce
+  if r.x1 < r.x0 ∨ r.y1 < r.y0 then return .error (.malformed Assemble.loc "inverted component rectangle")
+  let nl := tc.params.levels - reduce
+  st.modify fun s => { s with comps := s.comps + 1 }
+  let t0 ← IO.monoNanosNow
+  match ← irrevCompact st L data tc depth F reduce ps with
+  | .ok q => return .ok q
+  | .error k =>
+    retry st k ((← IO.monoNanosNow) - t0)
+    match ← wideBands st L data tc depth F reduce ps with
+    | .error e => return .error e
+    | .ok bands =>
+    let (q, ns) ← clock (WideDWT97.idwt97 L · nl) bands
+    st.modify fun s => { s with dwt97Wide := s.dwt97Wide + ns }
+    return q.map fun q => .wide ⟨q, F⟩
+
+/-- Replica of `TileDispatch.component`. -/
+def component (st : IO.Ref Stats) (L : Limits) (h : Header) (data : ByteArray) (g : Progression.Layout)
+    (coding : Coding) (store : Option TileCodeBlocks) (c : Fin g.numComps) (reduce : Nat) :
+    IO (Except Error TileDispatch.Spatial) := do
+  let tc := g.comp c
+  let precs := (store.map (·.comps.getD c #[])).getD #[]
+  let depth := (h.siz.components.getD c default).depth.toNat
+  let F := Assemble.fracBitsOf h.siz (coding.mctApplies h.siz) c
+  match tc.params.transform with
+  | .reversible53 => return (← revComp st L data tc depth F reduce precs).map .rev
+  | .irreversible97 => return (← irrevComp st L data tc depth F reduce precs).map .irrev
+
+/-- Replica of `Decode.centeredTile` / `TileDispatch.tile`. -/
+def centeredTile (st : IO.Ref Stats) (L : Limits) (h : Header) (data : ByteArray) (reduce t : Nat)
+    (tcb : Option TileCodeBlocks) : IO Decode.CenteredTile := do
+  let ((g, coding), ns) ← timed fun _ => do
+    let (g, coding) ← Progression.Layout.ofHeader h t
+    L.check Assemble.loc .workSamples (g.comps.foldl (fun n tc =>
+      n + rectArea (Assemble.reduceRect tc.rect reduce)) 0)
+    return (g, coding)
+  addLayout st ns
+  let mut ps : Array TileDispatch.Spatial := #[]
+  for hc : i in [0:g.numComps] do
+    let inner := TileDispatch.innerLimits L h g.numComps
+    let s ← IO.ofExcept (← component st inner h data g coding tcb ⟨i, hc.upper⟩ reduce)
+    ps := ps.push s
+  let mct := coding.mctApplies h.siz
+  let (srcs, ns) ← clock (TileDispatch.sources L mct) ps
+  let srcs ← IO.ofExcept srcs
+  let wideMct := mct && match srcs[0]? with | some (NativeOutput.Source.exact ..) => true | _ => false
+  let m := if mct then 1 else 0
+  let mw := if wideMct then 1 else 0
+  st.modify fun s =>
+    { s with
+      mct := s.mct + ns, mctTiles := s.mctTiles + m, mctWide := s.mctWide + mw }
+  return ⟨g, coding, srcs, 0⟩
+
+/-- Limits of a pass mode: `serial` disables batched Tier-1 tasks. -/
+def limitsOf : String → IO Limits
+  | "default" => pure {}
+  | "serial" => pure { tier1BatchSize := 1 }
+  | m => throw (IO.userError s!"unknown mode {m} (expected default or serial)")
+
+-- Mirror Decode.nativeFromHeader and Decode.withTiles stage by stage.
+private def stagePass (data : ByteArray) (reduce : Nat) (L : Limits) : IO Unit := do
+  let st ← IO.mkRef ({} : Stats)
+  let start ← IO.monoNanosNow
+  let (h, parseNs) ← timed fun _ => do
+    L.check Decode.loc .decompLevels reduce
+    Header.parse L data
+  let (initial, allocNs) ← timed fun _ => NativeOutput.allocOutput L h.siz reduce
+  let mut planes := initial
+  let (idx, indexNs) ← timed fun _ =>
+    if h.ppm.segments.isEmpty then pure #[] else Tier2.Headers.ppmChunkIndex L h
+  let mut packetNs := indexNs
   let mut j := 0
-  for t in [0:numTiles s] do
-    let present := match h.tiles[j]? with
-      | some tp => if tp.index = t then some tp else none
-      | none => none
-    let tcb ← match present with
-      | some tp => do
-        let (x, d) ← timed fun _ => do
+  let mut passes := 0
+  for t in [0:numTiles h.siz] do
+    let mut store := none
+    if let some tp := h.tiles[j]? then
+      if tp.index == t then
+        let (x, ns) ← timed fun _ => do
           let hs ← Tier2.Headers.headerStreamAt h data tp (idx.getD j #[])
           Tier2.Headers.decodeWithStream L h data tp hs passes
-        st := { st with tier2 := st.tier2 + d }
-        pure (some x)
-      | none => pure none
-    if present.isSome then j := j + 1
-    if let some x := tcb then passes := passes + x.passes
-    -- replica of `Assemble.decodeTile`
-    let (g, coding) ← ex (Progression.Layout.ofHeader h t)
-    let mct := coding.mctApplies s
-    let mut tplanes : Array Plane := #[]
-    for c in [0:g.numComps] do
-      let tc := g.comp c
-      let comp := s.components.getD c default
-      let F := fracBitsOf s mct c
-      let precs := match tcb with
-        | some x => x.comps.getD c #[]
-        | none => #[]
-      -- replica of `reconstructTileComp`
-      let p := tc.params
-      let nl := p.levels
-      let rect := reduceRect tc.rect 0
-      let mut plane ← ex (Plane.zeroChecked L Assemble.loc rect.width rect.height)
-      for r in [0:min (nl + 1) precs.size] do
-        for prec in precs.getD r #[] do
-          for bo in prec.bands do
-            for cb in bo.blocks do
-              if cb.numPasses != 0 && !rectEmpty cb.geom.rect then
-                let (o, d1) ← timed fun _ => decodeBlock data p r bo.band cb
-                let ((pl, _), d2) ← timed fun _ => do
-                  let q := Spec.Quant.bandQuant p comp.depth.toNat r bo.band
-                  Quant.dequantBlock plane rect nl r bo.band cb.geom.rect q F o
-                plane := pl
-                st := { st with tier1 := st.tier1 + d1, dequant := st.dequant + d2 }
-      let (out, d3) ← timed fun _ => if p.transform == .reversible53 then DWT53.idwt53 plane rect nl
-        else DWT97.idwt97 plane rect nl
-      st := { st with dwt := st.dwt + d3 }
-      tplanes := tplanes.push out
-    if mct then
-      let (pl, d) ← timed fun _ => inverseMct ((g.comp 0).params.transform == .reversible53) tplanes
-      tplanes := pl
-      st := { st with mct := st.mct + d }
-    let mut outs : Array (Rect × Plane) := #[]
-    for c in [0:g.numComps] do
-      let tc := g.comp c
-      let comp := s.components.getD c default
-      let rev := tc.params.transform == .reversible53
-      let F := if rev then 0 else fracBitsOf s mct c
-      let (dc, d) ← timed fun _ => MCT.DcShift.make comp.signed comp.depth.toNat F
-      let pl := tplanes.getD c (Plane.zero 0 0)
-      tplanes := tplanes.setIfInBounds c (Plane.zero 0 0)
-      let (pl, d') ← timed fun _ => pure (if rev then MCT.dcShiftClampRev dc pl
-        else MCT.dcShiftClampIrrev dc pl)
-      st := { st with mct := st.mct + d + d' }
-      outs := outs.push (reduceRect tc.rect 0, pl)
-    let tout : TileOut := { tile := t, comps := outs, saturated := 0 }
-    planes ← ex (Decode.place info planes tout)
-  -- keep `planes` alive so nothing is dropped early
-  if planes.size > 1000000 then throw (.malformed Assemble.loc "unreachable")
-  let tEnd ← IO.monoNanosNow
-  let sum := st.parse + st.tier2 + st.tier1 + st.dequant + st.dwt + st.mct
-  return { st with glue := (tEnd - tStart) - sum }
+        store := some x
+        passes := passes + x.passes
+        j := j + 1
+        packetNs := packetNs + ns
+    let tile ← centeredTile st L h data reduce t store
+    let (next, ns) ← clock (fun dst =>
+      NativeOutput.writeTile L h.siz reduce tile.layout tile.coding dst tile.sources) planes
+    planes ← IO.ofExcept next
+    st.modify fun s => { s with place := s.place + ns }
+  let stop ← IO.monoNanosNow
+  let samples := planes.foldl (fun n p => n + p.rect.width * p.rect.height) 0
+  let s ← st.get
+  let fields : List (String × Nat) := [("parse", parseNs), ("alloc", allocNs), ("tier2", packetNs),
+    ("layout", s.layout), ("t1c", s.t1Compact), ("t1w", s.t1Wide), ("dqc", s.dqCompact),
+    ("dqw", s.dqWide), ("d53c", s.dwt53Compact), ("d53w", s.dwt53Wide), ("d97c", s.dwt97Compact),
+    ("d97w", s.dwt97Wide), ("mct", s.mct), ("place", s.place), ("wall", stop - start),
+    ("blocksc", s.blocksCompact), ("blocksw", s.blocksWide), ("windows", s.windows),
+    ("comps", s.comps), ("retries", s.retries), ("rt1", s.retryTier1), ("rdq", s.retryDequant),
+    ("rdwt", s.retryDwt), ("rguard", s.retryGuard), ("wasted", s.wasted),
+    ("mcttiles", s.mctTiles), ("mctwide", s.mctWide), ("samples", samples)]
+  IO.println (" ".intercalate (fields.map fun (k, v) => s!"{k}={v}"))
 
-/-- Median of a non-empty list of numbers (upper middle for even length). -/
-def median (xs : List Nat) : Nat :=
-  let a := xs.toArray.qsort (· < ·)
-  a.getD (a.size / 2) 0
-
-/-- Milliseconds with one decimal from ns. -/
-def ms (ns : Nat) : String :=
-  let t := (ns + 50000) / 100000
-  s!"{t / 10}.{t % 10}"
-
-/-- `a / b` with two decimals. -/
-def ratio (a b : Nat) : String :=
-  if b == 0 then "n/a" else
-  let t := (a * 100 + b / 2) / b
-  s!"{t / 100}.{if t % 100 < 10 then "0" else ""}{t % 100}"
-
-/-- A decimal string `"4.19"` as hundredths. -/
-def hundredths (s : String) : Nat :=
-  match s.splitOn "." with
-  | [a] => a.toNat!.mul 100
-  | [a, b] => a.toNat!.mul 100 + ((b ++ "00").take 2).toNat!
-  | _ => 0
-
-/-- One timed pass: `decodeCodestream`, `decode`, `interleaved8` times and the staged split. -/
-def onePass (L : Limits) (data : ByteArray) :
-    IO (Except Error (Nat × Nat × Nat × Stages)) := do
-  let t0 ← IO.monoNanosNow
-  match decodeCodestream L data with
-  | .error e => return .error e
-  | .ok d =>
-    let t1 ← IO.monoNanosNow
-    -- keep the result observable
-    let sz := d.comps.foldl (fun a c => a + c.width) 0
-    let t1 := if sz == 0xFFFFFFFFFF then 0 else t1
-    let t2 ← IO.monoNanosNow
-    match decode L data with
-    | .error e => return .error e
-    | .ok img =>
-      let t3 ← IO.monoNanosNow
-      match img.interleaved8 L with
-      | .error e => return .error e
-      | .ok out =>
-        let t4 ← IO.monoNanosNow
-        let t4 := if out.size == 0xFFFFFFFFFF then 0 else t4
-        match ← (stagedDecode L data).run with
-        | .error e => return .error e
-        | .ok st => return .ok (t1 - t0, t3 - t2, t4 - t3, st)
-
-/-- One benchmark row (Markdown) or an error row. -/
-def benchFile (L : Limits) (runs : Nat) (name mpx path : String) : IO String := do
-  let data ← try IO.FS.readBinFile path catch _ =>
-    return s!"| {name} | {mpx} | file missing | | | | | | | | | | | | | |"
-  match ← onePass L data with   -- warm-up, also the error probe
-  | .error e => return s!"| {name} | {mpx} | ERROR: {toString e} | | | | | | | | | | | | | |"
-  | .ok _ =>
-  let mut rs : Array (Nat × Nat × Nat × Stages) := #[]
-  for _ in [0:runs] do
-    match ← onePass L data with
-    | .ok r => rs := rs.push r
-    | .error _ => pure ()
-  let l := rs.toList
-  let cs := median (l.map (·.1))
-  let dec := median (l.map (·.2.1))
-  let il := median (l.map (·.2.2.1))
-  let sts := l.map (·.2.2.2)
-  let st : Stages := {
-    parse := median (sts.map (·.parse)), tier2 := median (sts.map (·.tier2)),
-    tier1 := median (sts.map (·.tier1)), dequant := median (sts.map (·.dequant)),
-    dwt := median (sts.map (·.dwt)), mct := median (sts.map (·.mct)),
-    glue := median (sts.map (·.glue)) }
-  let total := dec + il
-  let sum := st.parse + st.tier2 + st.tier1 + st.dequant + st.dwt + st.mct + st.glue
-  let opj := (opj1.lookup name).getD 0
-  -- Mpx/s in tenths: mpx100 / 100 / (total / 1e9) * 10
-  let rate := hundredths mpx * 100000000 / (max total 1)
-  return s!"| {name} | {mpx} | {ms cs} | {ms dec} | {ms il} | {ms total} | {rate / 10}.{rate % 10} | {ms (st.tier2 + st.parse)} | {ms st.tier1} | {ms st.dequant} | {ms st.dwt} | {ms st.mct} | {ms st.glue} | {ratio sum cs} | {opj} | {ratio total (opj * 1000000)} |"
-
-/-- The header line and separator of the table. -/
-def tableHeader : String :=
-  "| file | Mpx | decodeCodestream ms | decode ms | interleaved8 ms | total ms | Mpx/s | Tier-2 ms | Tier-1 ms | dequant ms | DWT ms | MCT+DC ms | glue ms | sum/cs | OpenJPEG 1-thread ms | total / OpenJPEG |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
-
-/-- Entry point. -/
-def main (args : List String) : IO UInt32 := do
-  let mut runs := 5
-  let mut manifest := "corpus/manifest.json"
-  let mut root := "corpus/files"
-  let mut only : Option (List String) := none
-  let mut rest := args
-  repeat
-    match rest with
-    | "--runs" :: n :: t => runs := n.toNat?.getD 5; rest := t
-    | "--manifest" :: p :: t => manifest := p; rest := t
-    | "--root" :: p :: t => root := p; rest := t
-    | "--files" :: f :: t => only := some (f.splitOn ","); rest := t
-    | [] => break
-    | a :: _ =>
-      IO.eprintln s!"bench: unknown argument {a}"
-      return 2
-  let txt ← IO.FS.readFile manifest
-  let some files := (do
-      let j ← (Lean.Json.parse txt).toOption
-      let fs ← (j.getObjVal? "files").toOption
-      (fs.getArr?).toOption) | do IO.eprintln "bench: bad manifest"; return 1
-  IO.println tableHeader
-  for f in files do
-    let roles := ((f.getObjVal? "roles").toOption.bind (·.getArr?.toOption)).getD #[]
-    let isBench := roles.any fun r => r.getStr?.toOption == some "benchmark"
-    let path := (f.getObjVal? "path" |>.toOption.bind (·.getStr?.toOption)).getD ""
-    let name := (path.splitOn "/").getLast?.getD path
-    let mpx := (f.getObjVal? "codestream" |>.toOption.bind (·.getObjVal? "megapixels" |>.toOption)
-      |>.map (·.compress)).getD "0"
-    let wanted := match only with
-      | some l => l.contains name
-      | none => isBench
-    if wanted then
-      IO.println (← benchFile {} runs name mpx s!"{root}/{path}")
-      (← IO.getStdout).flush
-  return 0
+private def reduction (arg : String) : IO Nat :=
+  match arg.toNat? with
+  | some n => pure n
+  | none => throw (IO.userError "expected a nonnegative reduction")
 
 end JPEG2000.Bench.Decode
 
-/-- Executable entry point. -/
-def main (args : List String) : IO UInt32 := JPEG2000.Bench.Decode.main args
+open JPEG2000.Bench.Decode in
+/-- Benchmark entry point. The manifest driver starts this executable afresh for each pass. -/
+def main (args : List String) : IO UInt32 := do
+  match args with
+  | ["--one", path, r, output] =>
+    writeImage output (← IO.FS.readBinFile path) (← reduction r)
+    return 0
+  | "--stage-pass" :: path :: r :: mode =>
+    stagePass (← IO.FS.readBinFile path) (← reduction r) (← limitsOf (mode.headD "default"))
+    return 0
+  | "--native-pass" :: path :: r :: mode =>
+    let data ← IO.FS.readBinFile path
+    let reduce ← reduction r
+    let L ← limitsOf (mode.headD "default")
+    let (img, ns) ← timed fun _ => JPEG2000.decodeCodestream L data reduce
+    let samples := img.comps.foldl (fun n c => n + c.width * c.height) 0
+    IO.println s!"{ns} {samples}"
+    return 0
+  | _ =>
+    let binary ← IO.appPath
+    let binDir := binary.parent.getD "."
+    let driver := binDir / ".." / ".." / ".." / "scripts" / "bench-decode.py"
+    let child ← IO.Process.spawn { cmd := "python3", args :=
+      #["-I", driver.toString, "compare", "--binary", binary.toString] ++ args.toArray }
+    child.wait

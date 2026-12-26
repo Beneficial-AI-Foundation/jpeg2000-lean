@@ -219,7 +219,8 @@ theorem parsed_compact_cells {L : Limits} {p : Header.CompParams}
     (Nat.le_trans (Nat.sub_le _ _) H))
   exact ⟨by omega, v, he, mag⟩
 
-private theorem input_passes (data : ByteArray) (cb : Tier2.Packet.CodeBlock) :
+/-- Gathering keeps the pass counts of the segments. -/
+theorem input_passes (data : ByteArray) (cb : Tier2.Packet.CodeBlock) :
     ((Assemble.tier1Input data cb).2.toList.map (·.passes)) =
       cb.segments.toList.map (·.passes) := by
   unfold Assemble.tier1Input

@@ -16,7 +16,8 @@ Two kinds of field:
   so the default limits reject no conforming stream on these grounds; a caller may tighten
   them.
 * **Resource caps** (`maxInputBytes`, `maxImageSide`, `maxImageArea`, `maxDecodedBytes`,
-  `maxWorkSamples`, `maxCodeBlocks`, `maxPrecincts`, `maxPackets`, `maxCodingPasses`, …):
+  `maxWorkSamples`, `maxCodeBlocks`, `maxPrecincts`, `maxPackets`, `maxCodingPasses`,
+  `maxMarkerSegments`, …):
   chosen for an embedded decoder in a PDF viewer (Plan.md §9: safe-pdf's `maxImagePixels`
   and `maxDecodedTotalBytes` map onto `maxImageArea` and `maxDecodedBytes`).
 
@@ -80,7 +81,9 @@ structure Limits where
   /-- Maximum number of code-blocks in the whole image (all tiles, components, resolutions,
   sub-bands). Code-blocks are at least 4×4 (T.800 A.6.1, `xcb`, `ycb` ≥ 2), so a
   2²⁸-sample image could have 2²⁴ per component; default 2²², i.e. 64×64 blocks over
-  2²⁸ samples, which real encoders do not exceed. -/
+  2²⁸ samples, which real encoders do not exceed. It also bounds the number of
+  tile-components and of tile-component-resolutions, empty ones included
+  (`Header.checkGeometry`, `Header.checkResolutions`). -/
   maxCodeBlocks : Nat := 1 <<< 22
   /-- Maximum number of precincts in the whole image (T.800 B.6). Default 2²², as
   `maxCodeBlocks` (a non-empty precinct holds at least one code-block). -/
@@ -112,6 +115,14 @@ structure Limits where
   /-- Maximum number of progression-order-change entries over all `POC` markers (T.800
   A.6.6). Default 4096 (one `POC` segment holds at most 7281; real streams use a few). -/
   maxPocEntries : Nat := 4096
+  /-- Maximum number of marker segments over the main header and all tile-part headers (T.800
+  A.2). Every marker of a header counts, also those without a body: `SOC`, `SOT`, `SOD`. It bounds
+  the memory of the parsed headers, whose records are larger than the input they come from. Default
+  2²⁰: 16 markers for each of 65535 tiles, or 4 for each of `maxTileParts` tile-parts. The records
+  then take up to about 190 MB for small segments, and 2.7 GB if every one is the largest `QCC`. The
+  lengths in `PLT` segments come on top: at most `maxPackets` of them are stored, with a peak of about
+  0.5 GiB at the default (docs/adversarial.md). -/
+  maxMarkerSegments : Nat := 1 <<< 20
   /-- Maximum number of palette entries of a JP2 `pclr` box (T.800 I.5.3.4: NE is
   1…1024). Default 1024, the format bound. -/
   maxPaletteEntries : Nat := 1024
@@ -121,6 +132,9 @@ structure Limits where
   /-- Maximum nesting depth of superboxes (`jp2h`, `res `, `uinf`, …; T.800 I.4). Default
   8 (JP2 nests at most 2–3 deep). -/
   maxBoxDepth : Nat := 8
+  /-- Maximum Tier-1 records prepared together before ordered placement. Values below four
+  select serial decoding. The decoder caps the window at sixteen and at `maxCodeBlocks`. -/
+  tier1BatchSize : Nat := 16
   deriving Repr, DecidableEq, Inhabited
 
 namespace Limits
@@ -149,6 +163,7 @@ def strict : Limits where
   maxDecodedBytes := 1 <<< 22
   maxWorkSamples := 1 <<< 22
   maxPocEntries := 32
+  maxMarkerSegments := 4096
   maxPaletteEntries := 256
   maxBoxes := 64
   maxBoxDepth := 4
@@ -172,6 +187,7 @@ def bound (L : Limits) : LimitKind → Nat
   | .decodedBytes => L.maxDecodedBytes
   | .workSamples => L.maxWorkSamples
   | .pocEntries => L.maxPocEntries
+  | .markerSegments => L.maxMarkerSegments
   | .paletteEntries => L.maxPaletteEntries
   | .boxes => L.maxBoxes
   | .boxDepth => L.maxBoxDepth

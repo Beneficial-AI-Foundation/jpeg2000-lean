@@ -41,7 +41,7 @@ private theorem narrow_eq (L : Limits) (data : ByteArray) (tc : TileCompGeom) (d
         (if sat = 0 then JPEG2000.DWT53.idwt53Fast p (Assemble.reduceRect tc.rect red)
           (tc.params.levels-red) else none,sat)) := by
   unfold JPEG2000.ReversibleDispatch.narrow revBands
-  dsimp only
+  simp only [JPEG2000.WideAssembly.visitDecoded_eq]
   split <;> simp only [bind_assoc] <;> rfl
 
 /-- The actual reversible Mallat plane when the packed DWT is reached. -/
@@ -101,7 +101,8 @@ private def packedDue (p : Prices) (irrev : Bool) (z : Option Plane) (r : Rect) 
   | none => 0
   | some plane => packedCharge p irrev plane r nl
 
-private def wideDue (p : Prices) (L : Limits) (irrev : Bool) (nl : Nat)
+/-- Charge of the reference wide transform on the Mallat plane of the exact retry. -/
+def wideDue (p : Prices) (L : Limits) (irrev : Bool) (nl : Nat)
     (z : Except Error JPEG2000.WideQuant.Plane) :=
   match z with
   | .error _ => 0
@@ -168,7 +169,8 @@ private theorem packedDue_bound (p : Prices) (L : Limits) (irrev : Bool) (z : Op
     exact Nat.add_le_add (Nat.mul_le_mul_right _ (compact_work irrev z r nl _ _ ha hd).2.1)
       (Nat.mul_le_mul_right _ (compact_allocation irrev z r nl _ _ ha hd))
 
-private theorem transforms_bound (p : Prices) (L : Limits) (data : ByteArray) (tc : TileCompGeom)
+/-- Both transforms of an admitted component fit `transformBudget`. -/
+theorem transforms_bound (p : Prices) (L : Limits) (data : ByteArray) (tc : TileCompGeom)
     (d F red : Nat) (ps : AssemblyCost.Store) (ha : AssemblyCost.planeArea tc red ≤ L.maxWorkSamples)
     (hd : tc.params.levels-red ≤ L.maxDecompLevels) :
     transforms p L data tc d F red ps ≤ transformBudget p L := by
@@ -214,19 +216,35 @@ A visit can touch a descriptor, copy a byte, or process a coefficient. At the
 byte projection allow a full 47-byte coefficient payload for each charged unit. -/
 def assemblyRate (p : Prices) := p.visits+p.headers+p.refs+47*(p.bytes+p.operandBytes)
 
-private def component (p : Prices) (L : Limits) (h : Header) (data : ByteArray)
+/-- Each record is exposed to each reader at most once per precision attempt. Price
+the tasks, slice/list slots, options, joins and even a discarded Tier-1 refusal
+(one fixed literal of at most 128 bytes). This also covers skipped records. -/
+def workerRate (p : Prices) :=
+  assemblyRate p + 256*(p.visits+p.headers+p.refs+p.bytes)
+
+/-- Work of one component callback: both assembly attempts, the reservation of both full
+Tier-1 walks for the task window, both transforms and both Mallat inputs. -/
+def component (p : Prices) (L : Limits) (h : Header) (data : ByteArray)
     (g : Progression.Layout) (c : Coding) (a : Option TileCodeBlocks) (red : Nat) (i : Fin g.numComps) :=
   let tc := g.comp i
   let m := AssemblyCost.component L h data g c a i red
   let w := transforms p L data tc (h.siz.components.getD i default).depth.toNat
     (Assemble.fracBitsOf h.siz (c.mctApplies h.siz) i) red (AssemblyCost.selected a i)
+  -- Reserve the entire retained topology twice. This covers work past the first
+  -- rejected placement and a possible wide retry without assuming either succeeds.
+  let nl := tc.params.levels-red
+  let workers := 2 * AssemblyCost.topology nl (AssemblyCost.selected a i)
+    (fun _ _ => AssemblyCost.blockBound data nl) * workerRate p
   -- Reserve both Mallat inputs, even if only one attempt gets past allocation.
-  (m.1, m.2*(assemblyRate p) + w + (4+47)*p.bytes*AssemblyCost.planeArea tc red)
+  (m.1, m.2*(assemblyRate p) + workers + w + (4+47)*p.bytes*AssemblyCost.planeArea tc red)
 
-private def perComponent (p : Prices) (L : Limits) (n : Nat) (caps : StoreCaps) :=
-  assemblyBudget L n caps*(assemblyRate p) + transformBudget p L + 1
+/-- Uniform ceiling of one component callback, its raster area excluded. -/
+def perComponent (p : Prices) (L : Limits) (n : Nat) (caps : StoreCaps) :=
+  assemblyBudget L n caps*(assemblyRate p) + assemblyBudget L n caps*workerRate p +
+    transformBudget p L + 1
 
-private theorem component_le {L : Limits} {h : Header} {data : ByteArray} {t : Nat}
+/-- One callback returns the decoder's component and fits its ceiling and raster area. -/
+theorem component_le {L : Limits} {h : Header} {data : ByteArray} {t : Nat}
     {g : Progression.Layout} {c : Coding} (parsed : Header.parse L data = .ok h)
     (layout : Progression.Layout.ofHeader h t = .ok (g,c)) (a : Option TileCodeBlocks)
     (red : Nat) (p : Prices) (caps : StoreCaps) (stores : caps.Holds g a)
@@ -243,13 +261,21 @@ private theorem component_le {L : Limits} {h : Header} {data : ByteArray} {t : N
   have bound : (AssemblyCost.component L h data g c a i red).2 ≤ assemblyBudget L data.size caps := by
     exact Nat.le_trans cost (Nat.add_le_add_left (Nat.mul_le_mul_left 2 top) _)
   have weighted := Nat.mul_le_mul_right (assemblyRate p) bound
+  have grid := AssemblyCost.topology_budget data ((g.comp i).params.levels-red)
+    (AssemblyCost.selected a i) _ _ _ _ _ (stores i)
+  have workers := Nat.mul_le_mul_right (workerRate p)
+    (Nat.le_trans (Nat.mul_le_mul_left 2 (Nat.le_trans grid top))
+      (Nat.le_add_left (m := 5*L.maxWorkSamples) _))
+  change _ ≤ assemblyBudget L data.size caps * workerRate p at workers
   have wave := transforms_bound p L data (g.comp i) (h.siz.components.getD i default).depth.toNat
     (Assemble.fracBitsOf h.siz (c.mctApplies h.siz) i) red (AssemblyCost.selected a i) within.1 hd
   exact ⟨erase, by dsimp only [component,perComponent]; omega⟩
 
-private def gridArea (g : Progression.Layout) (red j : Nat) := AssemblyCost.planeArea (g.comp j) red
+/-- Reduced area of component `j`. -/
+def gridArea (g : Progression.Layout) (red j : Nat) := AssemblyCost.planeArea (g.comp j) red
 
-private theorem gridTotal (g : Progression.Layout) (red u v : Nat) :
+/-- A linear price summed over the component areas of a tile. -/
+theorem gridTotal (g : Progression.Layout) (red u v : Nat) :
     ((List.range' 0 g.numComps).map (fun i => u+v*gridArea g red i)).sum =
       u*g.numComps+v*Resources.tileCells g red := by
   have same : (List.range' 0 g.numComps).map (fun i => u+v*gridArea g red i) =
@@ -324,6 +350,33 @@ theorem prefix_work {L : Limits} {h : Header} {data : ByteArray} {t red : Nat}
       (fun j hj => component_le parsed layout a red p caps stores admission ⟨j,hj⟩) g.numComps 0 rfl #[]
     rw [gridTotal] at bound
     exact ⟨eq,Nat.le_trans bound (Nat.add_le_add (Nat.mul_le_mul_left _ count) (Nat.mul_le_mul_left _ admission))⟩
+
+/-- The components of an admitted tile fit the prefix budget all together. A window that starts
+every component of the tile therefore stays below the ceiling of the serial prefix. -/
+theorem all_components {L : Limits} {h : Header} {data : ByteArray} {t red : Nat}
+    {g : Progression.Layout} {c : Coding} (parsed : Header.parse L data = .ok h)
+    (layout : Progression.Layout.ofHeader h t = .ok (g,c)) (a : Option TileCodeBlocks)
+    (p : Prices) (caps : StoreCaps) (stores : caps.Holds g a)
+    (admission : Resources.tileCells g red ≤ L.maxWorkSamples) :
+    ((List.finRange g.numComps).map fun i => (component p L h data g c a red i).2+1).sum ≤
+      prefixBudget p L data.size caps := by
+  let cap := fun j => perComponent p L data.size caps + (4+47)*p.bytes*gridArea g red j
+  have each (xs : List (Fin g.numComps)) :
+      (xs.map fun i => (component p L h data g c a red i).2+1).sum ≤ ((xs.map (·.val)).map cap).sum := by
+    induction xs with
+    | nil => exact Nat.le_refl _
+    | cons i xs ih =>
+      simp only [List.map_cons,List.sum_cons]
+      exact Nat.add_le_add (component_le parsed layout a red p caps stores admission i).2 ih
+  have ids : (List.finRange g.numComps).map (·.val) = List.range' 0 g.numComps := by
+    rw [← List.range_eq_range']; apply List.ext_getElem <;> simp
+  have bound := each (List.finRange g.numComps)
+  rw [ids] at bound
+  change _ ≤ ((List.range' 0 g.numComps).map (fun j => perComponent p L data.size caps +
+    (4+47)*p.bytes*gridArea g red j)).sum at bound
+  rw [gridTotal] at bound
+  exact Nat.le_trans bound (Nat.add_le_add
+    (Nat.mul_le_mul_left _ (HeaderWork.layout_budget parsed layout).1) (Nat.mul_le_mul_left _ admission))
 
 /-- The charge of an actual packed call is attached to its input. This equality
 also holds when the flag goes false after all lifting iterations have run. -/
@@ -457,6 +510,14 @@ private theorem sumSub {xs ys : List Nat} (h : xs.Sublist ys) : xs.sum ≤ ys.su
   | cons _ _ ih => exact Nat.le_add_left_of_le ih
   | cons_cons _ _ ih => exact Nat.add_le_add_left ih _
 
+/-- Distinct components of a tile have disjoint shares of the checked sample count. -/
+theorem areas_le (g : Progression.Layout) (red : Nat) {xs : List Nat}
+    (order : xs.Sublist (List.range' 0 g.numComps)) :
+    (xs.map fun j => AssemblyCost.planeArea (g.comp j) red).sum ≤ Resources.tileCells g red := by
+  have all := gridTotal g red 0 1
+  simp only [Nat.zero_add,Nat.one_mul,Nat.zero_mul] at all
+  exact Nat.le_trans (sumSub (order.map _)) (Nat.le_of_eq all)
+
 /-- Actual predecessor backings at any point in the component loop. The domain
 can be the successful prefix of a subsequently rejected tile. Packed bytes and
 rounded signed-magnitude payloads are summed over the original physical rasters. -/
@@ -521,7 +582,8 @@ theorem block_workspace {L : Limits} {h : Header} {data : ByteArray} {t : Nat}
 unsigned level shift adds an offset after division. -/
 def placementBytes (L : Limits) := (397+540*L.maxDecompLevels+7)/8
 
-private def nativeRate (p : Prices) (L : Limits) :=
+/-- Price of one structural visit in colour conversion and placement. -/
+def nativeRate (p : Prices) (L : Limits) :=
   p.visits+p.refs+placementBytes L*p.operandBytes
 
 /-- Per-tile bound for the colour and placement projections at their parsed widths. -/
@@ -585,7 +647,7 @@ private theorem emptyStore (caps : StoreCaps) (g : Progression.Layout) : caps.Ho
 
 /-- Recover the component charge from the packet trace at its actual cursor and
 incoming pass count. A failed header gather or packet callback reaches no component. -/
-private def visitCharge (p : Prices) (L : Limits) (h : Header) (data : ByteArray) (red : Nat)
+def visitCharge (p : Prices) (L : Limits) (h : Header) (data : ByteArray) (red : Nat)
     (idx : Array (Array Nat)) (v : PacketTraversal.TileVisit) :=
   let afterPackets := fun a => match Progression.Layout.ofHeader h v.tile with
     | .error _ => 0
@@ -847,7 +909,8 @@ theorem mallat_prefix {L : Limits} {h : Header} {data : ByteArray} {t red : Nat}
     cases tail
     exact writeBound _ _ (fun _ => fits _ (Array.getElem_mem _)) _ _ _ old.2
 
-private theorem mallatBytes {r : Rect} {q : JPEG2000.WideQuant.Plane} (within : Mallat r q) :
+/-- Rounded bytes of a wide Mallat plane: 47 per cell. -/
+theorem mallatBytes {r : Rect} {q : JPEG2000.WideQuant.Plane} (within : Mallat r q) :
     (q.samples.toArray.toList.map TileColorPlacement.signedBytes).sum ≤ 47*rectArea r := by
   have each (z : Int) (hz : z ∈ q.samples.toArray.toList) : TileColorPlacement.signedBytes z ≤ 47 := by
     have bits := WideArithmetic.magnitude_bits (within.2 z (Array.mem_toList_iff.mp hz))

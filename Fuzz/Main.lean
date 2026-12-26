@@ -1,17 +1,19 @@
 import JPEG2000.Image
-import Fuzz.Mutate
-import Lean.Data.Json
+import Fuzz.Harness
+import Fuzz.Lenient
+import Fuzz.OpenJPEG
 import Std.Data.HashMap
 
 /-!
-# `fuzz`: mutation fuzzer for `JPEG2000.decode` (task 9.1)
+# `fuzz`: mutation fuzzer for `JPEG2000.decode` and `decodeLenient` (tasks 9.1, 9.11, 9.26)
 
 Plan.md §8.6 (fuzzing), §4 S1–S3 (totality, no out-of-bounds, resource bounds), §3 rule 3
 (limits). T.800 Annex A / I for the structure the mutators aim at.
 
-`lake exe fuzz [--iters N] [--seed S] [--start K] [--limits tight|default] [--opj]
-[--slow-factor F] [--slow-floor-ms M] [--max-seed-kb K] [--mem-cap-mb M] [--root DIR]
-[--manifest FILE] [--findings DIR] [--replay FILE] [--no-inflight]`
+`lake exe fuzz [--iters N] [--seed S] [--start K] [--limits tight|default] [--opj] [--digest]
+[--timeout-ms T] [--mem-cap-mb M] [--slow-factor F] [--slow-floor-ms M] [--max-seed-kb K]
+[--root DIR] [--manifest FILE] [--findings DIR] [--log FILE] [--fail-on-slow] [--fail-on-diff]
+[--replay FILE] [--lenient] [--old-mutations]`
 
 Seeds are the manifest files with role `conformance-stream`, `jp2` or `benchmark`, and the
 `pdf_jpx` list (those no larger than `--max-seed-kb`). Case `i` is a pure function of
@@ -19,175 +21,62 @@ Seeds are the manifest files with role `conformance-stream`, `jp2` or `benchmark
 byte set / insert / delete, duplicate / remove / splice of a marker segment or box, rewrites
 of `Lxxx` / `Psot` / `Nppm` / `LBox` fields, truncation); `--start K --iters 1` replays it.
 
-Per case the harness records
+## Two processes
 
-* the result class (`ok`, `truncated`, `malformed`, `unsupported`, `limit:<kind>`);
-* the wall time of `decode`; a case is **slow** when it takes more than
-  `max(slow-factor × the seed's unmutated time, slow-floor-ms)` (reported, not killed: pure
-  code cannot be interrupted);
-* a **limit escape**: an accepted image whose size breaks `Limits` (area, output bytes,
-  work cells, component count, plane geometry), or process peak memory (`VmHWM`) above
-  `--mem-cap-mb` (tight limits only by default);
+The command starts itself again as a **worker** that runs the cases, and waits for it. Pure code
+cannot be interrupted, so a thread of the worker watches each call of the decoder and ends the
+worker when the call
+
+* uses more than `--timeout-ms` of CPU time (or ten times as much wall time, which catches a
+  deadlock without blaming a busy machine), or
+* brings the resident memory above `--mem-cap-mb`.
+
+The parent saves the input as `hang-*` or `escape-mem-*`, or as `crash-*` if the worker died for
+any other reason, and starts a new worker at the next case. One bad input therefore costs one
+timeout, not the campaign.
+
+`--lenient` fuzzes the lenient decoder instead: `Fuzz/Lenient.lean` lists its checks. Its log has the
+strict result class and the repairs in place of the OpenJPEG verdict and detail, and exit status 1 also
+means a broken promise of S5. The rest of this page describes the strict mode.
+
+## What is recorded
+
+* the result class (`ok`, `truncated`, `malformed`, `unsupported`, `limit:<kind>`), of `decode`
+  followed by `interleaved8`, which forces every lazily mapped sample;
+* **slow** cases: more than `max(slow-factor × the seed's unmutated time, slow-floor-ms)` of both
+  wall and CPU time, twice in a row (reported, not a failure);
+* **limit escapes**: an accepted image whose size breaks `Limits` (area, output bytes, work
+  cells, component count, plane geometry), or peak memory (`VmHWM`, reset before each decode)
+  above the cap;
 * with `--opj`: for streams we accept, `opj_decompress` on the mutated codestream and a
-  per-component comparison of the raw planes (reversible components sample by sample, others
-  on the PGX header only). OpenJPEG rejections, crashes and timeouts are counted separately.
+  per-component comparison with the raw planes of the public `decodeCodestream` (reversible
+  components sample by sample, others on the PGX header only). Disagreements are either in a
+  known group of `docs/fuzz-findings.md` (see `knownGroup`) or **new**.
 
-A crash cannot occur by construction; should the process die, the input being decoded is
-left in `<findings>/inflight.bin` (`scripts/fuzz.sh` renames it). Slow (under 5 s) and disagreeing
-inputs are minimised by chunk deletion and saved with a `.txt` description. Exit status 1 on
-a limit escape (or with `--fail-on-slow` / `--fail-on-diff`).
+Each case adds one tab-separated line to the log (`--log`, default in the findings directory):
+index, class, error text or digest of the samples (`--digest`), OpenJPEG verdict and detail, seed
+file, mutations, flags, wall µs, CPU ms, peak kB. The first seven fields do not depend on the
+machine or on `LEAN_NUM_THREADS`, so two runs are compared with `cut -f1-7`.
+
+Exit status: 0 clean; 1 on a crash, hang, limit escape or new disagreement (also on slow cases with
+`--fail-on-slow` and on known disagreements with `--fail-on-diff`); 2 when the harness itself
+failed.
 -/
 
 namespace Fuzz
 
 open JPEG2000
 
-/-- Command-line options. -/
-structure Opts where
-  /-- Number of cases. -/
-  iters : Nat := 1000
-  /-- Campaign seed. -/
-  seed : Nat := 1
-  /-- Index of the first case. -/
-  start : Nat := 0
-  /-- Tight (`Limits.strict`) or default limits. -/
-  tight : Bool := true
-  /-- Differential run against `opj_decompress`. -/
-  opj : Bool := false
-  /-- Slow threshold factor over the seed's unmutated time. -/
-  slowFactor : Nat := 10
-  /-- Absolute floor of the slow threshold in ms. -/
-  slowFloorMs : Nat := 100
-  /-- Seed files larger than this are skipped. -/
-  maxSeedKb : Nat := 256
-  /-- Peak-memory cap in MB (0 = off; default 1024 for tight limits). -/
-  memCapMb : Option Nat := none
-  /-- Corpus root. -/
-  root : String := "corpus/files"
-  /-- Manifest path. -/
-  manifest : String := "corpus/manifest.json"
-  /-- Findings directory. -/
-  findings : String := "Fuzz/findings"
-  /-- Replay a single file instead of fuzzing. -/
-  replay : Option String := none
-  /-- Keep `inflight.bin` up to date. -/
-  inflight : Bool := true
-  /-- Fail on slow cases. -/
-  failSlow : Bool := false
-  /-- Fail on differential disagreements. -/
-  failDiff : Bool := false
-
-/-- Parses the arguments. -/
-def parseArgs : List String → Opts → Except String Opts
-  | [], o => .ok o
-  | "--iters" :: v :: r, o => match v.toNat? with
-    | some n => parseArgs r { o with iters := n } | none => .error s!"bad --iters {v}"
-  | "--seed" :: v :: r, o => match v.toNat? with
-    | some n => parseArgs r { o with seed := n } | none => .error s!"bad --seed {v}"
-  | "--start" :: v :: r, o => match v.toNat? with
-    | some n => parseArgs r { o with start := n } | none => .error s!"bad --start {v}"
-  | "--slow-factor" :: v :: r, o => match v.toNat? with
-    | some n => parseArgs r { o with slowFactor := n } | none => .error s!"bad --slow-factor {v}"
-  | "--slow-floor-ms" :: v :: r, o => match v.toNat? with
-    | some n => parseArgs r { o with slowFloorMs := n } | none => .error s!"bad --slow-floor-ms"
-  | "--max-seed-kb" :: v :: r, o => match v.toNat? with
-    | some n => parseArgs r { o with maxSeedKb := n } | none => .error s!"bad --max-seed-kb"
-  | "--mem-cap-mb" :: v :: r, o => match v.toNat? with
-    | some n => parseArgs r { o with memCapMb := some n } | none => .error s!"bad --mem-cap-mb"
-  | "--limits" :: v :: r, o =>
-    if v == "tight" then parseArgs r { o with tight := true }
-    else if v == "default" then parseArgs r { o with tight := false }
-    else .error s!"bad --limits {v}"
-  | "--root" :: v :: r, o => parseArgs r { o with root := v }
-  | "--manifest" :: v :: r, o => parseArgs r { o with manifest := v }
-  | "--findings" :: v :: r, o => parseArgs r { o with findings := v }
-  | "--replay" :: v :: r, o => parseArgs r { o with replay := some v }
-  | "--opj" :: r, o => parseArgs r { o with opj := true }
-  | "--no-inflight" :: r, o => parseArgs r { o with inflight := false }
-  | "--fail-on-slow" :: r, o => parseArgs r { o with failSlow := true }
-  | "--fail-on-diff" :: r, o => parseArgs r { o with failDiff := true }
-  | a :: _, _ => .error s!"unknown argument {a}"
-
-/-! ## Classification and the limit-escape check -/
-
-/-- Result class of an error (by constructor, never by text). -/
-def errClass : Error → String
-  | .truncated .. => "truncated"
-  | .malformed .. => "malformed"
-  | .unsupported .. => "unsupported"
-  | .limitExceeded _ k _ _ => s!"limit:{k}"
-
-/-- Checks an accepted image against `L`: the sizes `decode` promises (Plan.md §4 S3). -/
-def escapeCheck (L : Limits) (img : Image) : Option String := Id.run do
-  let w := img.width
-  let h := img.height
-  if w * h > L.maxImageArea then return some s!"image area {w * h} > {L.maxImageArea}"
-  let chans := img.channels ++ img.alpha.toArray ++ img.other
-  if chans.size > L.maxComponents then return some s!"{chans.size} channels"
-  let mut bytes := 0
-  for c in chans do
-    if c.plane.width != w || c.plane.height != h then return some "channel plane geometry"
-    bytes := bytes + w * h * Header.bytesPerSample c.depth
-  if bytes > L.maxDecodedBytes then
-    return some s!"channel bytes {bytes} > maxDecodedBytes {L.maxDecodedBytes}"
-  let mut rbytes := 0
-  let mut cells := 0
-  for c in img.decoded.comps do
-    if c.samples.width != c.width || c.samples.height != c.height then
-      return some "component plane geometry"
-    rbytes := rbytes + c.width * c.height * Header.bytesPerSample c.depth
-    cells := cells + c.width * c.height
-  if rbytes > L.maxDecodedBytes then
-    return some s!"component bytes {rbytes} > maxDecodedBytes {L.maxDecodedBytes}"
-  if cells > L.maxWorkSamples then
-    return some s!"component cells {cells} > maxWorkSamples {L.maxWorkSamples}"
-  return none
-
-/-- Result class and escape of one decode (forces the whole result). -/
-def classify (L : Limits) (r : Except Error Image) : String × Option String :=
-  match r with
-  | .ok img => ("ok", escapeCheck L img)
-  | .error e => (errClass e, none)
-
-/-- Decodes with a clock around it: (ns, class, escape). -/
-def timedDecode (L : Limits) (data : ByteArray) : IO (Nat × String × Option String) := do
-  let t0 ← IO.monoNanosNow
-  let r ← IO.lazyPure fun _ => JPEG2000.decode L data
-  let c ← IO.lazyPure fun _ => classify L r
-  let t1 ← IO.monoNanosNow
-  return (t1 - t0, c.1, c.2)
-
-/-- Peak resident memory (`VmHWM`) of this process in kB (0 if unreadable). -/
-def peakKb : IO Nat := do
-  try
-    let s ← IO.FS.readFile "/proc/self/status"
-    for l in s.splitOn "\n" do
-      if l.startsWith "VmHWM:" then
-        let digits := (l.toList.drop 6).filter Char.isDigit
-        return (String.ofList digits).toNat?.getD 0
-    return 0
-  catch _ => return 0
-
 /-! ## Differential against opj_decompress -/
 
-/-- PGX bytes of a component plane, as OpenJPEG writes them. -/
-def pgx (c : DecodedComponent) : ByteArray := Id.run do
-  let bps := Header.bytesPerSample c.depth
-  let bps := if bps > 4 then 4 else bps
-  let hdr := s!"PG ML {if c.signed then "-" else "+"} {c.depth} {c.width} {c.height}\n"
-  let mut out := ByteArray.emptyWithCapacity (hdr.utf8ByteSize + c.width * c.height * bps)
-  out := out.append hdr.toUTF8
-  for i in [0:c.width * c.height] do
-    let v : UInt32 := ((c.plane.get? i).getD 0).toUInt32
-    if bps == 4 then out := out.push (v >>> 24).toUInt8 |>.push (v >>> 16).toUInt8
-    if bps ≥ 2 then out := out.push (v >>> 8).toUInt8
-    out := out.push v.toUInt8
-  return out
+/-- PGX bytes of a component of the public decoder. -/
+def pgx (c : CodestreamComponent) : ByteArray := pgxOf c.signed c.depth c.width c.height c.get?
 
 /-- Index of the first `\n` (the end of the PGX header line). -/
 def headerEnd (b : ByteArray) : Nat := Id.run do
   for i in [0:b.size] do
-    if b.data.getD i 0 == 10 then return i + 1
+    -- not `b.data`: that copies the whole array
+    if b[i]?.getD 0 == 10 then return i + 1
   return b.size
 
 /-- Whether every tile of component `c` uses the reversible 5/3 transform. -/
@@ -195,11 +84,14 @@ def reversibleComp (h : Header.Header) (c : Nat) : Bool :=
   let rev := fun (cd : Header.Coding) => ((cd.comps.getD c default).transform == .reversible53)
   rev h.defaults && h.tiles.all (rev ·.coding)
 
-/-- Runs `opj_decompress` on the codestream of `data` and compares with our raw components:
-(kind, detail); kind is `agree`, `skip`, `disagree`, `opj-reject` or `opj-crash`. -/
-def opjDiff (tmp : System.FilePath) (L : Limits) (data : ByteArray) : IO (String × String) := do
+/-- Runs `opj_decompress` on the codestream of `data` and compares with the raw components of
+`decodeCodestream`: (kind, detail); kind is `agree`, `skip`, `known`, `NEW`, `opj-reject` or
+`opj-crash`. -/
+def opjDiff (w : Watch) (what : String → String) (tmp : System.FilePath) (L : Limits) (data : ByteArray) :
+    IO (String × String) := do
   let some cs := codestreamOf data | return ("skip", "no codestream")
-  let d ← match JPEG2000.decodeCodestreamNarrow L cs 0 with
+  let r ← w.guard (what "codestream") cs (IO.lazyPure fun _ => JPEG2000.decodeCodestream L cs)
+  let d ← match r with
     | .ok d => pure d
     | .error _ => return ("skip", "we reject the codestream")
   -- opj_decompress up-samples and colour-converts 3-component streams whose chroma is
@@ -211,7 +103,7 @@ def opjDiff (tmp : System.FilePath) (L : Limits) (data : ByteArray) : IO (String
     if e.fileName.startsWith "out" then IO.FS.removeFile e.path
   IO.FS.writeBinFile inp cs
   let out ← IO.Process.output
-    { cmd := "timeout", args := #["30", "opj_decompress", "-i", inp.toString, "-o",
+    { cmd := "timeout", args := #["-k", "5", "30", "opj_decompress", "-i", inp.toString, "-o",
         (tmp / "out.pgx").toString] }
   if out.exitCode != 0 then
     return if out.exitCode ≥ 124 then ("opj-crash", s!"exit {out.exitCode}")
@@ -220,208 +112,268 @@ def opjDiff (tmp : System.FilePath) (L : Limits) (data : ByteArray) : IO (String
   for e in (← tmp.readDir) do
     if e.fileName.startsWith "out" then outs := outs + 1
   if outs != d.comps.size then
-    return ("disagree", s!"component count: ours {d.comps.size}, opj {outs}")
-  let mut notes : Array String := #[]
+    return ("NEW", s!"component count: ours {d.comps.size}, opj {outs}")
+  let ours := d.comps.map pgx
+  let mut theirs : Array ByteArray := #[]
+  let mut headers : Array String := #[]
+  let mut samples : Array String := #[]
+  let text := fun (b : ByteArray) =>
+    (String.fromUTF8? (b.extract 0 (headerEnd b - 1))).getD "(not text)"
   for k in [0:d.comps.size] do
-    let f := tmp / s!"out_{k}.pgx"
-    let theirs ← try IO.FS.readBinFile f catch _ => pure ByteArray.empty
-    let c := d.comps.getD k default
-    let ours := pgx c
-    if reversibleComp d.header k then
-      if ours != theirs then
-        let he := headerEnd ours
-        let what := if ours.extract 0 he != theirs.extract 0 (headerEnd theirs)
-          then "header" else "samples"
-        notes := notes.push s!"comp {k} {what}"
-        if what == "header" then
-          notes := notes.push s!"[ours {String.fromUTF8! (ours.extract 0 (he - 1))} | opj {String.fromUTF8! (theirs.extract 0 (headerEnd theirs - 1))}]"
-    else if ours.extract 0 (headerEnd ours) != theirs.extract 0 (headerEnd theirs) then
-      notes := notes.push s!"comp {k} header (9/7)"
-  return if notes.isEmpty then ("agree", "") else ("disagree", ", ".intercalate notes.toList)
+    let t ← try IO.FS.readBinFile (tmp / s!"out_{k}.pgx") catch _ => pure ByteArray.empty
+    theirs := theirs.push t
+    let o := ours.getD k .empty
+    if o.extract 0 (headerEnd o) != t.extract 0 (headerEnd t) then
+      headers := headers.push s!"comp {k} header [ours {text o} | opj {text t}]"
+    else if reversibleComp d.header k && o != t then
+      samples := samples.push s!"comp {k} samples"
+  if headers.isEmpty && samples.isEmpty then return ("agree", "")
+  let detail := ", ".intercalate (headers ++ samples).toList
+  if !headers.isEmpty then return ("NEW", detail)
+  let g ← w.guard (what "emulation") cs (IO.lazyPure fun _ =>
+    knownGroup L d.header cs (reversibleComp d.header) ours theirs)
+  match g with
+  | some g => return ("known", s!"group {g}")
+  | none => return ("NEW", detail)
 
-/-! ## Minimisation -/
+/-! ## Replay and cases -/
 
-/-- Chunk-deletion minimiser: removes ranges while `pred` still holds (at most `budget`
-predicate calls). -/
-def minimize (pred : ByteArray → IO Bool) (d : ByteArray) (budget : Nat) : IO ByteArray := do
-  let mut cur := d
-  let mut left := budget
-  let mut chunk := cur.size / 2
-  while chunk > 0 && left > 0 do
-    let mut i := 0
-    while i < cur.size && left > 0 do
-      let cand := cut cur i (min cur.size (i + chunk))
-      left := left - 1
-      if ← pred cand then cur := cand else i := i + chunk
-    chunk := chunk / 2
-  return cur
-
-/-! ## Seeds -/
-
-/-- Seed corpus: (name, bytes) from the manifest. -/
-def loadSeeds (o : Opts) : IO (Array (String × ByteArray)) := do
-  let txt ← IO.FS.readFile o.manifest
-  let j ← match Lean.Json.parse txt with
-    | .ok j => pure j
-    | .error e => throw (IO.userError s!"manifest: {e}")
-  let mut paths : Array String := #[]
-  let files := (j.getObjVal? "files" >>= Lean.Json.getArr?).toOption.getD #[]
-  for f in files do
-    let roles := (f.getObjValAs? (Array String) "roles").toOption.getD #[]
-    if roles.any (fun r => r == "conformance-stream" || r == "jp2" || r == "benchmark") then
-      match f.getObjValAs? String "path" with
-      | .ok p => paths := paths.push p
-      | .error _ => pure ()
-  let pdf := (j.getObjVal? "pdf_jpx" >>= Lean.Json.getArr?).toOption.getD #[]
-  for f in pdf do
-    match f.getObjValAs? String "path" with
-    | .ok p => if !paths.contains p then paths := paths.push p
-    | .error _ => pure ()
-  let mut seeds := #[]
-  for p in paths do
-    let fp : System.FilePath := o.root
-    let fp := fp / p
-    if !(← fp.pathExists) then continue
-    let b ← IO.FS.readBinFile fp
-    if b.size > o.maxSeedKb * 1024 then continue
-    seeds := seeds.push (p, b)
-  return seeds
-
-/-- Writes a finding (`.bin` and `.txt`). -/
-def saveFinding (dir : String) (name : String) (data : ByteArray) (info : String) : IO Unit := do
-  IO.FS.writeBinFile s!"{dir}/{name}.bin" data
-  IO.FS.writeFile s!"{dir}/{name}.txt" (info ++ "\n")
-
-/-- Millisecond rendering of nanoseconds. -/
-def ms (ns : Nat) : String := s!"{ns / 1000000}.{(ns / 100000) % 10}"
-
-/-- Replay one file. -/
-def replay (o : Opts) (L : Limits) (f : String) : IO UInt32 := do
+/-- Replays one file. -/
+def replay (o : Opts) (f : String) : IO UInt32 := do
   let data ← IO.FS.readBinFile f
-  let (ns, c, e) ← timedDecode L data
-  IO.println s!"{f}: class {c}, {ms ns} ms, escape {e.getD "none"}"
+  let tmp ← IO.FS.createTempDir
+  let w ← Watch.start o (tmp / "inflight").toString
+  let L := o.limits
+  IO.println s!"{f}: {data.size} bytes, stopped (exit {abortStatus}) after {o.timeout} ms CPU"
+  (← IO.getStdout).flush
+  let r ← timedDecode w "-\treplay" L data
+  IO.println s!"class {r.cls} {r.note}, {ms r.wallNs} ms wall, {r.cpuMs} ms CPU, peak {r.peakKb / 1024} MB, escape {r.escape.getD "none"}"
+  let mut bad := r.escape.isSome
+  if o.digest && r.cls == "ok" then
+    if let .ok img := JPEG2000.decode L data then IO.println s!"digest {digest img}"
   if o.opj then
-    let tmp ← IO.FS.createTempDir
-    let (k, dt) ← opjDiff tmp L data
+    let (k, dt) ← opjDiff w (fun p => s!"-\t{p}") tmp L data
     IO.println s!"opj: {k} {dt}"
-    IO.FS.removeDirAll tmp
-  return if e.isSome then 1 else 0
+    bad := bad || k == "NEW"
+  IO.FS.removeDirAll tmp
+  return if bad then 1 else 0
 
-/-- The campaign. -/
-def run (o : Opts) : IO UInt32 := do
-  let L : Limits := if o.tight then Limits.strict else Limits.default
-  if let some f := o.replay then return (← replay o L f)
+/-- The input of case `i`: seed index, seed name, mutations, bytes. -/
+def caseInput (o : Opts) (seeds : Array (String × ByteArray)) (i : Nat) :
+    Nat × String × String × ByteArray := Id.run do
+  let rng := Rng.ofCase o.seed i
+  let ((si, di), rng) := Id.run ((do
+    let a ← below seeds.size
+    let b ← below seeds.size
+    pure (a, b) : R (Nat × Nat)).run rng)
+  let (sname, sdata) := seeds.getD si default
+  let ((desc, data), _) := Id.run ((mutate sdata (seeds.getD di default).2).run rng)
+  return (si, sname, desc, data)
+
+/-! ## The worker -/
+
+/-- Runs cases `start … start + iters − 1` and appends one line per case to the log. -/
+def worker (o : Opts) (stem : String) : IO UInt32 := do
+  let L := o.limits
   let seeds ← loadSeeds o
   if seeds.isEmpty then
     IO.eprintln "fuzz: no seed files (run scripts/fetch-corpus.py)"; return 2
-  IO.FS.createDirAll o.findings
-  let memCap := (o.memCapMb.getD (if o.tight then 1024 else 0)) * 1024
-  -- baselines
+  let w ← Watch.start o stem
   let mut base : Array Nat := #[]
-  for (_, b) in seeds do
+  for (n, b) in seeds do
     let mut best := 0
     for k in [0:3] do
-      let (ns, _, _) ← timedDecode L b
-      if k == 0 || ns < best then best := ns
+      let r ← timedDecode w s!"-\tbaseline\t{n}\t" L b
+      if k == 0 || r.wallNs < best then best := r.wallNs
     base := base.push best
-  IO.println s!"fuzz: {seeds.size} seeds, limits {if o.tight then "tight" else "default"}, seed {o.seed}, cases {o.start}..{o.start + o.iters - 1}{if o.opj then ", opj" else ""}"
-  let tmp ← if o.opj then IO.FS.createTempDir else pure ""
-  let mut hist : Std.HashMap String Nat := {}
-  let mut slowN := 0
-  let mut escapes := 0
+  let tmp ← IO.FS.createTempDir
+  let log ← IO.FS.Handle.mk o.logPath .append
   let mut saved := 0
-  let mut slowSaved := 0
-  let mut diffSaved := 0
-  let mut top : Array (Nat × Nat × String) := #[]
-  let mut totalNs := 0
-  let mut maxPeak := 0
-  let mut opjH : Std.HashMap String Nat := {}
-  let mut opjDetail : Std.HashMap String Nat := {}
-  let step := max 1 (o.iters / 10)
-  let inflight := s!"{o.findings}/inflight.bin"
+  let mut minimised := 0
   for i in [o.start:o.start + o.iters] do
-    let rng := Rng.ofCase o.seed i
-    let ((si, di), rng) := Id.run ((do
-      let a ← below seeds.size
-      let b ← below seeds.size
-      pure (a, b) : R (Nat × Nat)).run rng)
-    let (sname, sdata) := seeds.getD si default
-    let ((desc, data), _) := Id.run ((mutate sdata (seeds.getD di default).2).run rng)
-    if o.inflight then IO.FS.writeBinFile inflight data
-    let (ns, cls, esc) ← timedDecode L data
-    totalNs := totalNs + ns
-    hist := hist.insert cls (hist.getD cls 0 + 1)
-    let info := s!"case {i} seed {o.seed} from {sname}: {desc}; class {cls}; {ms ns} ms"
+    let (si, sname, desc, data) := caseInput o seeds i
+    let what := fun (phase : String) => s!"{i}\t{phase}\t{sname}\t{desc}"
+    let r ← timedDecode w (what "decode") L data
+    let info := s!"case {i} seed {o.seed} from {sname}: {desc}; class {r.cls}; {ms r.wallNs} ms wall, {r.cpuMs} ms CPU"
     let name (k : String) := s!"{k}-s{o.seed}-i{i}"
+    let mut flags : Array String := #[]
     -- limit escapes
-    if let some why := esc then
-      escapes := escapes + 1
+    let mem := if o.memCapKb > 0 && r.peakKb > o.memCapKb then some s!"peak memory {r.peakKb / 1024} MB"
+      else none
+    if let some why := r.escape <|> mem then
+      flags := flags.push s!"ESCAPE {why}"
       IO.println s!"ESCAPE {info}: {why}"
       saveFinding o.findings (name "escape") data s!"{info}\n{why}"
-    let pk ← peakKb
-    if memCap > 0 && pk > memCap && pk > maxPeak then
-      escapes := escapes + 1
-      IO.println s!"ESCAPE {info}: peak memory {pk / 1024} MB > {memCap / 1024} MB"
-      saveFinding o.findings (name "escape-mem") data s!"{info}\npeak {pk / 1024} MB"
-    maxPeak := max maxPeak pk
-    -- slow
+    -- slow: confirmed by a second run
     let b := base.getD si 0
     let thr := max (o.slowFactor * b) (o.slowFloorMs * 1000000)
-    let ratio := ns * 10 / (max b 1000000)
-    top := (top.push (ns, ratio, info)).qsort (fun a b => a.1 > b.1) |>.extract 0 5
-    if ns > thr then
-      slowN := slowN + 1
+    let slow : Bool ← if r.ns > thr then do
+        let r' ← timedDecode w (what "confirm") L data
+        pure (decide (r'.ns > thr))
+      else pure false
+    if slow then
+      flags := flags.push s!"SLOW {r.ns / max b 1}x"
       IO.println s!"SLOW {info} (seed time {ms b} ms)"
-      if slowSaved < 3 && saved < 200 then
-        slowSaved := slowSaved + 1
-        saved := saved + 1
-        let m ← minimize (fun d => do
-          let (n, _, _) ← timedDecode L d
-          pure (n > thr)) data (if ns > 5000000000 then 0 else 100)
-        saveFinding o.findings (name "slow") data info
-        saveFinding o.findings (name "slow-min") m s!"{info}\nminimised {data.size} -> {m.size} bytes"
+    let mut note := r.note
+    if o.digest && r.cls == "ok" then
+      let d ← w.guard (what "digest") data (IO.lazyPure fun _ =>
+        match JPEG2000.decode L data with
+        | .ok img => toString (digest img)
+        | .error e => s!"second run: {e}")
+      note := (note ++ " " ++ d).trimAscii.toString
     -- differential
-    if o.opj && cls == "ok" then
-      let (k, dt) ← opjDiff tmp L data
-      opjH := opjH.insert k (opjH.getD k 0 + 1)
-      if k == "disagree" || k == "opj-crash" then
-        let key := s!"{k}: {dt}"
-        opjDetail := opjDetail.insert key (opjDetail.getD key 0 + 1)
-      if k == "disagree" then
-        IO.println s!"DISAGREE {info}: {dt}"
-        if diffSaved < 3 && saved < 200 then
-          diffSaved := diffSaved + 1
-          saved := saved + 1
-          let m ← minimize (fun d => do
-            let (k', _) ← opjDiff tmp L d
-            pure (k' == "disagree")) data 60
-          saveFinding o.findings (name "diff") data s!"{info}\n{dt}"
+    let (k, dt) ← if o.opj && r.cls == "ok" then opjDiff w what tmp L data else pure ("", "")
+    log.putStr (logLine [toString i, r.cls, note, k, dt, sname, desc, "; ".intercalate flags.toList,
+      toString (r.wallNs / 1000), toString r.cpuMs, toString r.peakKb])
+    log.flush
+    -- findings, after the log line so that an abort here does not lose the case
+    if slow && minimised < 3 then
+      minimised := minimised + 1
+      let m ← minimize (fun d => return (← timedDecode w (what "minimise") L d).ns > thr) data
+        (if r.ns > 1000000000 then 0 else 100)
+      saveFinding o.findings (name "slow") data info
+      saveFinding o.findings (name "slow-min") m s!"{info}\nminimised {data.size} -> {m.size} bytes"
+    if k == "NEW" then
+      IO.println s!"NEW DISAGREEMENT {info}: {dt}"
+      if saved < 200 then
+        saved := saved + 1
+        saveFinding o.findings (name "diff") data s!"{info}\n{dt}"
+        if minimised < 3 then
+          minimised := minimised + 1
+          let m ← minimize (fun d => return (← opjDiff w (fun p => what s!"minimise, {p}") tmp L d).1 == "NEW") data 60
           saveFinding o.findings (name "diff-min") m
             s!"{info}\n{dt}\nminimised {data.size} -> {m.size} bytes"
-      else if k == "opj-crash" then
-        saveFinding o.findings (name "opj-crash") data s!"{info}\n{dt}"
-    if (i - o.start + 1) % step == 0 then
-      IO.println s!"  ... {i - o.start + 1}/{o.iters}"
-      (← IO.getStdout).flush
-  if o.inflight then
-    try IO.FS.removeFile inflight catch _ => pure ()
-  if o.opj then IO.FS.removeDirAll tmp
-  -- summary
+    if k == "opj-crash" && saved < 200 then
+      saved := saved + 1
+      saveFinding o.findings (name "opj-crash") data s!"{info}\n{dt}"
+    (← IO.getStdout).flush
+  IO.FS.removeDirAll tmp
+  -- the watchdog thread never returns: leave without joining it
+  IO.Process.forceExit 0
+
+/-! ## The parent: restarts and the summary -/
+
+/-- Prints the summary of a log; returns whether it holds a failure. -/
+def summary (o : Opts) : IO Bool := do
+  let mut hist : Std.HashMap String Nat := {}
+  let mut opjH : Std.HashMap String Nat := {}
+  let mut kindH : Std.HashMap String (Nat × Nat) := {}
+  let mut broken := 0
+  let mut slowN := 0
+  let mut escapes := 0
+  let mut aborts := 0
+  let mut cases := 0
+  let mut wall := 0
+  let mut cpu := 0
+  let mut peak := 0
+  let mut top : Array (Nat × String) := #[]
+  let h ← IO.FS.Handle.mk o.logPath .read
+  repeat
+    let l ← h.getLine
+    if l.isEmpty then break
+    let f := ((l.dropEndWhile (· == '\n')).toString.splitOn "\t").toArray
+    let g := fun k => f.getD k ""
+    let isAbort := g 1 == "HANG" || g 1 == "MEMORY" || g 1 == "CRASH"
+    if isAbort then aborts := aborts + 1
+    -- an abort while minimising follows the line of its case
+    if !(isAbort && g 7 == "extra") then
+      cases := cases + 1
+      hist := hist.insert (g 1) (hist.getD (g 1) 0 + 1)
+    if ((g 7).splitOn "ESCAPE").length > 1 then escapes := escapes + 1
+    if ((g 7).splitOn "SLOW").length > 1 then slowN := slowN + 1
+    if ((g 7).splitOn "S5 ").length > 1 then broken := broken + 1
+    if o.lenient then
+      if g 3 != "" then
+        let key := s!"strict {g 3}, lenient {g 1}"
+        opjH := opjH.insert key (opjH.getD key 0 + 1)
+      for k in (g 4).splitOn ", " do
+        if let [k, n] := k.splitOn " ×" then
+          let (a, b) := kindH.getD k (0, 0)
+          kindH := kindH.insert k (a + 1, b + n.toNat?.getD 0)
+    else if g 3 != "" then
+      let key := if g 3 == "agree" then "agree" else s!"{g 3}: {g 4}"
+      opjH := opjH.insert key (opjH.getD key 0 + 1)
+    let us := (g 8).toNat?.getD 0
+    wall := wall + us
+    cpu := cpu + (g 9).toNat?.getD 0
+    peak := max peak ((g 10).toNat?.getD 0)
+    if top.size < 5 || us > (top.back?.getD (0, "")).1 then
+      top := (top.push (us, s!"case {g 0} from {g 5}: {g 6}; {g 1}; {g 9} ms CPU, peak {(g 10).toNat?.getD 0 / 1024} MB")).qsort
+        (fun a b => a.1 > b.1) |>.extract 0 5
+  let total := (← cpuMs).2
   IO.println "== summary =="
-  IO.println s!"cases {o.iters}, total decode time {ms totalNs} ms, peak RSS {maxPeak / 1024} MB"
-  let sorted := hist.toArray.qsort (fun a b => a.2 > b.2)
-  for (k, n) in sorted do IO.println s!"  {k}: {n}"
-  IO.println s!"slow (> {o.slowFactor}x seed time, floor {o.slowFloorMs} ms): {slowN}"
+  IO.println s!"cases {cases}; decode {wall / 1000} ms wall, {cpu} ms CPU; campaign {total} ms CPU with children, {cases * 10000 / max total 1 / 10}.{cases * 10000 / max total 1 % 10} cases per CPU second"
+  IO.println s!"peak RSS of a decode {peak / 1024} MB (cap {o.memCapKb / 1024} MB), timeout {o.timeout} ms CPU"
+  for (k, n) in hist.toArray.qsort (fun a b => a.2 > b.2) do IO.println s!"  {k}: {n}"
+  IO.println s!"slow (> {o.slowFactor}x seed time, floor {o.slowFloorMs} ms, confirmed): {slowN}"
+  IO.println s!"crashes, hangs, memory aborts: {aborts}"
   IO.println s!"limit escapes: {escapes}"
+  let count := fun (p : String) => opjH.fold (fun a k n => if k.startsWith p then a + n else a) 0
+  if o.lenient then
+    IO.println s!"broken promises of S5: {broken}"
+    for (k, n) in opjH.toArray.qsort (fun a b => a.2 > b.2) do IO.println s!"  {k}: {n}"
+    IO.println "repairs (accepted cases with it, entries listed):"
+    for k in Lenient.kinds do
+      let (a, b) := kindH.getD k (0, 0)
+      IO.println s!"  {k}: {a}, {b}"
   if o.opj then
-    IO.println "opj differential (inputs we accept):"
+    IO.println s!"opj differential (inputs we accept): new disagreements {count "NEW"}, known {count "known"}"
     for (k, n) in opjH.toArray.qsort (fun a b => a.1 < b.1) do IO.println s!"  {k}: {n}"
-    for (k, n) in opjDetail.toArray.qsort (fun a b => a.2 > b.2) do IO.println s!"    {k}: {n}"
-  IO.println "slowest:"
-  for (ns, r, info) in top do IO.println s!"  {ms ns} ms ({r / 10}x): {info}"
-  let disagreements := (opjH.getD "disagree" 0)
-  return if escapes > 0 || (o.failSlow && slowN > 0) || (o.failDiff && disagreements > 0)
-    then 1 else 0
+  IO.println "slowest (wall):"
+  for (us, t) in top do IO.println s!"  {us / 1000} ms: {t}"
+  return aborts > 0 || escapes > 0 || broken > 0 || count "NEW" > 0 || (o.failSlow && slowN > 0) ||
+    (o.failDiff && count "known" > 0)
+
+/-- The campaign: runs workers until every case is done, saves the input of every aborted one. -/
+def supervise (o : Opts) (args : List String) (stem : String) : IO UInt32 := do
+  IO.FS.createDirAll o.findings
+  IO.FS.writeFile o.logPath ""
+  let stop := o.start + o.iters
+  IO.println s!"fuzz: limits {if o.tight then "tight" else "default"}, seed {o.seed}, cases {o.start}..{stop - 1}{if o.opj then ", opj" else ""}{if o.lenient then ", lenient" else ""}, log {o.logPath}"
+  (← IO.getStdout).flush
+  let rmIn := fun (ext : String) => do
+    try IO.FS.removeFile (stem ++ ext) catch _ => pure ()
+  let mut next := o.start
+  let mut broken := false
+  while next < stop && !broken do
+    for e in [".bin", ".txt", ".why"] do rmIn e
+    let child ← IO.Process.spawn
+      { cmd := (← IO.appPath).toString, stdin := .null,
+        args := (args ++ ["--worker", "--log", o.logPath, "--start", toString next, "--iters",
+          toString (stop - next)]).toArray,
+        env := #[("FUZZ_STEM", some stem)] }
+    let rc ← child.wait
+    if rc == 0 then
+      next := stop
+    else
+      let what ← try IO.FS.readFile (stem ++ ".txt") catch _ => pure ""
+      let why ← try IO.FS.readFile (stem ++ ".why") catch _ => pure s!"CRASH\texit {rc}"
+      let (kind, detail) := match why.splitOn "\t" with
+        | [a, b] => (a, b)
+        | _ => ("CRASH", why)
+      match what.splitOn "\t" with
+      | idx :: phase :: src =>
+        let kindName := if kind == "HANG" then "hang" else if kind == "MEMORY" then "escape-mem"
+          else "crash"
+        let data ← IO.FS.readBinFile (stem ++ ".bin")
+        let nm := s!"{kindName}-s{o.seed}-i{idx}"
+        IO.println s!"{kind} case {idx} seed {o.seed} ({phase}) from {": ".intercalate src}: {detail}; saved {nm}.bin"
+        saveFinding o.findings nm data s!"case {idx} seed {o.seed} from {": ".intercalate src}\n{kind} in phase {phase}: {detail}"
+        let log ← IO.FS.Handle.mk o.logPath .append
+        let extra := (phase.splitOn "minimise").length > 1
+        log.putStr (logLine [idx, kind, s!"{phase}: {detail}", "", "", src.getD 0 "", src.getD 1 "",
+          if extra then "extra" else "", "0", "0", "0"])
+        log.flush
+        match idx.toNat? with
+        | some i => next := i + 1
+        | none => IO.eprintln "fuzz: an unmutated seed file aborts the worker"; broken := true
+      | _ =>
+        -- no decoder call was running: the harness failed, not the decoder
+        IO.eprintln s!"fuzz: worker exit {rc} outside the decoder"
+        broken := true
+  for e in [".bin", ".txt", ".why"] do rmIn e
+  let bad ← summary o
+  return if bad then 1 else if broken then 2 else 0
 
 end Fuzz
 
@@ -429,4 +381,16 @@ end Fuzz
 def main (args : List String) : IO UInt32 := do
   match Fuzz.parseArgs args {} with
   | .error e => IO.eprintln s!"fuzz: {e}"; return 2
-  | .ok o => Fuzz.run o
+  | .ok o =>
+    if o.lenient && o.opj then
+      IO.eprintln "fuzz: --opj compares strict decoding only"; return 2
+    if let some f := o.replay then
+      let rc ← if o.lenient then Fuzz.Lenient.replay o f else Fuzz.replay o f
+      (← IO.getStdout).flush
+      -- the watchdog thread never returns: leave without joining it
+      IO.Process.forceExit rc.toUInt8
+    if o.worker then
+      let some stem ← IO.getEnv "FUZZ_STEM" | IO.eprintln "fuzz: --worker is internal"; return 2
+      let rc ← if o.lenient then Fuzz.Lenient.worker o stem else Fuzz.worker o stem
+      IO.Process.forceExit rc.toUInt8
+    Fuzz.supervise o args s!"{o.findings}/inflight-s{o.seed}-k{o.start}"

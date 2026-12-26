@@ -287,14 +287,14 @@ dequantisation (E.1.1.2 with ROI, `Spec.Quant.dequantRev`) of the covering code-
 coefficient, `0` where no code-block was decoded. -/
 def bandGrid53 (es : List Entry) (nl lvl : Nat) (b : Band) : Spec.DWT53.Grid :=
   ⟨fun u v => match entryAt es nl lvl b u v with
-    | some e => Spec.Quant.dequantRev e.q.roiShift (e.coeff u v)
+    | some e => Spec.Quant.dequantRev e.q.Mb e.q.roiShift (e.coeff u v)
     | none => 0⟩
 
 /-- Sub-band `b` of level `lvl` as a rational grid: irreversible dequantisation (E-6 with
 `r = 1/2`, `Δb` of E-3, ROI; `Spec.Quant.dequantIrrev`). -/
 def bandGrid97 (es : List Entry) (nl lvl : Nat) (b : Band) : Spec.DWT97.Grid :=
   ⟨fun u v => match entryAt es nl lvl b u v with
-    | some e => Spec.Quant.dequantIrrev e.q.roiShift e.q.delta (e.coeff u v)
+    | some e => Spec.Quant.dequantIrrev e.q.Mb e.q.roiShift e.q.delta (e.coeff u v)
     | none => 0⟩
 
 /-- The `nl`-level decomposition (5/3): LL of level `nl`, `(HL, LH, HH)` of levels `1 … nl`

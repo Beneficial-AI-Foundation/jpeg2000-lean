@@ -176,7 +176,7 @@ theorem parseCodestreamIn_ok {L : Limits} {data : ByteArray} {range c} {h : Head
   unfold parseCodestreamIn at hp
   simp only [bind_ok] at hp
   obtain ⟨r, _, ⟨mh, r'⟩, h1, h2⟩ := hp
-  obtain ⟨u, hg, dflt, -, pp, -, tl, -, ov, -, tps, -, tot, hw, he⟩ := h2
+  obtain ⟨u, hg, dflt, -, pp, -, tl, -, _, -, ov, -, tps, -, tot, hw, he⟩ := h2
   simp only [pure, Except.pure, Except.ok.injEq] at he
   subst he
   exact ⟨hg, rfl, tot, hw⟩

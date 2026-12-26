@@ -392,13 +392,14 @@ def mergeTile (mh : MainHeader) (ov : Overrides) (d : Coding) (t : Tile) : Excep
   return { index := t.index,rect,coding,tile := t,compRects := mh.siz.components.map (compRect rect) }
 
 /-- Exact public prefix preceding `checkWork`, including pointer admission,
-tile-part assembly, overrides, and the completed tile-parameter map. -/
+tile-part assembly, the resolution check, overrides, and the completed tile-parameter map. -/
 def workInput (L : Limits) (data : ByteArray) : Except Error (MainHeader × Coding × Array TileParams) := do
   let (mh,r) ← geometryInput L data
   checkGeometry L mh
   let d ← mainCoding mh
   let _ ← parsePointers L mh data
   let ts ← parseTileParts L mh r
+  checkResolutions L mh.siz d ts
   let ov ← mkOverrides mh.endPos mh.siz.csiz mh.coc mh.qcc mh.rgn
   let tiles ← ts.mapM (mergeTile mh ov d)
   return (mh,d,tiles)
@@ -410,6 +411,7 @@ private theorem prefixWire {L data mh d tiles} (ok : workInput L data = .ok (mh,
   obtain ⟨⟨⟩,grid,ok⟩ := bind_ok ok
   obtain ⟨_,made,ok⟩ := bind_ok ok
   obtain ⟨⟨_,_⟩,_,ok⟩ := bind_ok ok
+  obtain ⟨_,_,ok⟩ := bind_ok ok
   obtain ⟨_,_,ok⟩ := bind_ok ok
   obtain ⟨_,_,ok⟩ := bind_ok ok
   obtain ⟨_,mapped,ok⟩ := bind_ok ok
@@ -565,13 +567,14 @@ theorem work_refusal {L data mh d tiles e} (ok : workInput L data = .ok (mh,d,ti
     obtain ⟨_,made,ok⟩ := bind_ok ok
     obtain ⟨⟨_,_⟩,ptr,ok⟩ := bind_ok ok
     obtain ⟨_,ts,ok⟩ := bind_ok ok
+    obtain ⟨⟨⟩,res,ok⟩ := bind_ok ok
     obtain ⟨_,ov,ok⟩ := bind_ok ok
     obtain ⟨_,mapped,ok⟩ := bind_ok ok
     cases ok
     unfold geometryInput at geo
     obtain ⟨_,box,geo⟩ := bind_ok geo
     obtain ⟨_,range,main⟩ := bind_ok geo
-    simp only [Header.parse,box,parseCodestreamIn,range,main,grid,made,ptr,ts,ov,bind,Except.bind]
+    simp only [Header.parse,box,parseCodestreamIn,range,main,grid,made,ptr,ts,res,ov,bind,Except.bind]
     unfold mergeTile at mapped
     simp only [bind,Except.bind] at mapped
     rw [mapped]

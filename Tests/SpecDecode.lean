@@ -383,11 +383,70 @@ private def dispatchCases : Except Error Bool := do
   let gray ← Encode.encode {params with mct := false} (image 7 7 1 8)
   dispatchCase gray 1 true true
 
+-- Corrupt two independent Tier-2 records. Placement of record 16 must win over
+-- the range check of record 17, including when the packed path restarts wide.
+private def rejectedWindow (data : ByteArray) : Except Error Bool := do
+  let L := Limits.default
+  let h ← Header.parse L data
+  let stores ← Tier2.Headers.decodeAllTileCodeBlocks L h data
+  let (g, coding) ← Progression.Layout.ofHeader h 0
+  let some tile := stores[0]? | return false
+  let ps := tile.comps.getD 0 #[]
+  let precs := ps.getD 0 #[]
+  let some prec := precs[0]? | return false
+  let some band := prec.bands[0]? | return false
+  if band.blocks.size < 18 then return false
+  for outside in [true,false] do
+    let blocks := band.blocks.mapIdx fun i cb =>
+      let rc := cb.geom.rect
+      if i == 16 && outside then
+        {cb with geom := {cb.geom with rect := {rc with x0 := rc.x0+1000, x1 := rc.x1+1000}}}
+      else if i == 17 then
+        {cb with segments := #[{ranges := #[⟨data.size,1⟩], passes := cb.numPasses}]}
+      else cb
+    let bands := prec.bands.setIfInBounds 0 {band with blocks}
+    let bad := ps.setIfInBounds 0 (precs.setIfInBounds 0 {prec with bands})
+    let store := some {tile with comps := tile.comps.setIfInBounds 0 bad}
+    let expected := if outside then Error.malformed Quant.loc "code-block rectangle outside its subband"
+      else Error.malformed Tier1.tier1Loc "code-block data range outside the buffer"
+    for size in [1,5,16] do
+      let run := TileDispatch.tile {L with tier1BatchSize := size} h data g coding store 0
+      match run with
+      | .error e => if e != expected then return false
+      | .ok _ => return false
+  return true
+
+-- One signed component with odd extents, 4×4 code-blocks, several full windows
+-- in a single band and a short final window. Compare samples at both resolutions.
+private def batchCases : Except Error Bool := do
+  let src := image 73 39 1 8 true
+  for reversible in [true, false] do
+    let data ← Encode.encode {levels := 1, cbWidthExp := 2, cbHeightExp := 2, reversible, mct := false} src
+    for red in [0, 1] do
+      let read (batch : Nat) : Except Error (Array (Nat × Nat × Bool × Array (Option Int))) := do
+        let img ← decodeCodestream {Limits.default with tier1BatchSize := batch} data red
+        return img.comps.map fun c =>
+          (c.width, c.height, c.signed, Array.ofFn (n := c.width*c.height) fun i => c.get? i)
+      let original ← read 1
+      for batch in [3, 4, 5, 16, 1000000] do
+        if (← read batch) != original then return false
+    if !(← rejectedWindow data) then return false
+  let wide ← cancellationStream 137 38
+    {levels := 0, reversible := false, mct := false, cbWidthExp := 2} {guardBits := 7, quant := .expounded #[⟨31,0⟩]} #[2^31]
+  let get := fun (c : CodestreamImage) => c.comps.map fun z =>
+    Array.ofFn (n := z.width*z.height) fun i => z.get? i
+  let a ← decodeCodestream {Limits.default with tier1BatchSize := 1} wide
+  let b ← decodeCodestream Limits.default wide
+  return get a == get b
+
 /-- Runs the suite; returns the number of failures. -/
 def run : IO Nat := do
   let mut n ← match checkWideFixtures with
     | .ok true => pure 0
     | other => fail "native codestream fixtures" (reprStr other)
+  match batchCases with
+  | .ok true => pure ()
+  | other => n := n + (← fail "batched Tier-1" (reprStr other))
   if absentOverride.toOption != some true then n := n + (← fail "omitted tile and mixed COC" "dispatch differs")
   match dispatchCases with
   | .ok true => pure ()

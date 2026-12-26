@@ -1255,7 +1255,8 @@ private def tileCtx (L : Limits) (mh : MainHeader) : Ctx :=
 
 private def initialParts (mh : MainHeader) : State :=
   { parts := Array.replicate (numTiles mh.siz) #[], total := 0,
-    pocEntries := mh.poc.foldl (fun a p => a+p.entries.size) 0 }
+    pocEntries := mh.poc.foldl (fun a p => a+p.entries.size) 0,
+    markers := mh.markers.size }
 
 /-- The initial tile-part context and reader reached after the public main-header,
 geometry, coding defaults and pointer checks. -/

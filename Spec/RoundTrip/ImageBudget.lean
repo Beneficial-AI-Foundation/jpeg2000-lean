@@ -129,8 +129,10 @@ theorem headerFits_default_iff (he : encodeDetailed p img = .ok e) :
   · rintro ⟨hbytes, hblocks⟩
     have hp := precincts_le_default_of_check h e.guardBits e.exponents
     exact ⟨hbytes, hc.comps_le, hc.levels_le, by decide, hc.width_le, hc.height_le,
-      imageArea_of_check h, by decide, by decide, by decide, Nat.le_trans hc.comps_le (by decide),
-      hblocks, hp, Nat.le_trans hp (by decide)⟩
+      imageArea_of_check h, by decide, by decide, by decide, by decide,
+      Nat.le_trans hc.comps_le (by decide),
+      hblocks, hp, Nat.le_trans hp (by decide),
+      Nat.le_trans (Nat.mul_le_mul hc.comps_le (Nat.succ_le_succ hc.levels_le)) (by decide)⟩
 
 /-- The three physical inequalities for default header and aggregate Tier-2 pass admission.
 `passesBefore` is zero at the start of an image. -/

@@ -101,7 +101,7 @@ def quantLimit (m l r f e mu s : Nat) : Nat :=
 /-- Explicit operands computed by H.2 and E.1, including the unrounded and biased
 products. The signed reconstruction applies the sign after the magnitude rounding. -/
 def QuantOperands (q : Quant.BandQuant) (f : Nat) (c : Cell) (B : Nat) : Prop :=
-  let ml := JPEG2000.WideQuant.unshift q.roiShift c
+  let ml := JPEG2000.WideQuant.unshift q.Mb q.roiShift c
   let m := ml.1
   let l := ml.2
   let scale := (2048+q.mantissa)*2^(q.range+f)
@@ -120,12 +120,12 @@ theorem quant_operands {q : Quant.BandQuant} {f : Nat} {c : Cell}
     (hr : q.range ≤ R) (hf : f ≤ F) (he : q.exponent ≤ E)
     (hu : q.mantissa ≤ U) (hs : q.roiShift ≤ S) :
     QuantOperands q f c (quantLimit M P R F E U S) := by
-  let ml := JPEG2000.WideQuant.unshift q.roiShift c
+  let ml := JPEG2000.WideQuant.unshift q.Mb q.roiShift c
   have reduced : ml.1 ≤ c.mag ∧ ml.2 ≤ c.lsbPlane := by
     dsimp [ml, JPEG2000.WideQuant.unshift]
     split
     · exact ⟨by rw [Nat.shiftRight_eq_div_pow]; exact Nat.div_le_self .., Nat.sub_le ..⟩
-    · exact ⟨Nat.le_refl _, Nat.le_refl _⟩
+    · exact ⟨Nat.mod_le _ _, Nat.le_refl _⟩
   let scale := (2048+q.mantissa)*2^(q.range+f)
   let maxScale := (2048+U)*2^(R+F)
   let n := 2*ml.1+2^ml.2
@@ -163,7 +163,7 @@ theorem quant_operands {q : Quant.BandQuant} {f : Nat} {c : Cell}
     · exact Nat.le_trans (Int.natAbs_ediv_le_natAbs _ _) hraw
   have hprep : (JPEG2000.WideQuant.prepare q f c).natAbs ≤ B := by
     unfold JPEG2000.WideQuant.prepare
-    cases h : JPEG2000.WideQuant.unshift q.roiShift c with
+    cases h : JPEG2000.WideQuant.unshift q.Mb q.roiShift c with
     | mk m l =>
       simp only [ml, h] at hmag
       dsimp only
@@ -597,7 +597,7 @@ theorem tile_coefficients {L : Limits} {data : ByteArray} {tc : JPEG2000.Tier2.G
     (ok : JPEG2000.WideAssembly.tileComp L data tc depth f red ps = .ok out) :
     RasterFits b out.samples.toArray := by
   unfold JPEG2000.WideAssembly.tileComp at ok
-  dsimp only at ok
+  simp only [JPEG2000.WideAssembly.visitDecoded_eq] at ok
   split at ok <;> try contradiction
   obtain ⟨_, _, ok⟩ := Tier2Equiv.bind_ok ok
   obtain ⟨_, _, ok⟩ := Tier2Equiv.bind_ok ok

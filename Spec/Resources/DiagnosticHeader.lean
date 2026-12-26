@@ -1,6 +1,7 @@
 import Spec.Resources.DiagnosticCoding
 import Spec.Resources.DiagnosticGeometry
 import Spec.Resources.DiagnosticTilePart
+import Spec.HeaderResolutions
 
 /-!
 # Ordered public header diagnostics (Plan.md §§3–5, 7, S3)
@@ -71,12 +72,50 @@ private def tileMapTrace {L : Limits} {data : ByteArray} {rg : ByteRange}
   rw [Array.mapM_eq_mapM_toList]
   exact mapResult (tileListTrace range main parsed ov defaults tiles.toList (by simp)) _
 
+private theorem ceil_le (a b : Nat) : cdiv a b ≤ a := by
+  cases b with
+  | zero => simp [cdiv]
+  | succ d =>
+    apply Nat.le_of_lt_succ
+    apply (Nat.div_lt_iff_lt_mul (Nat.succ_pos d)).2
+    rw [Nat.succ_mul, Nat.mul_succ]
+    omega
+
+/-- Zero-event trace of the tile-component-resolution guard, which runs between the tile-part
+walk and the merge. Its operand is at most `2^64 · 16384 · 256`. -/
+def resolutionTrace {L : Limits} {r tail t : Reader} {mh : MainHeader} {defaults : Coding}
+    {tiles : Array Tile} (main : parseMainHeader L r = .ok (mh,t))
+    (made : mainCoding mh = .ok defaults) (parsed : parseTileParts L mh tail = .ok tiles) :
+    Trace (2^86) (checkResolutions L mh.siz defaults tiles) 0 := by
+  have hc : mh.siz.csiz ≤ 16384 := by
+    obtain ⟨_,_,_,_,_,_,_,_,_,_,hc,_⟩ := DiagnosticMarker.main_source main
+    exact hc
+  have axis (a b c : UInt32) : cdiv (a.toNat - b.toNat) c.toNat ≤ 2^32 := by
+    have := a.toNat_lt
+    exact Nat.le_trans (ceil_le ..) (by omega)
+  have nt : numTiles mh.siz ≤ 2^64 := (Nat.mul_le_mul (axis ..) (axis ..) : _ ≤ 2^32 * 2^32)
+  have total := HeaderResolutions.declaredResolutions_le made
+    (HeaderResolutions.parseTileParts_indices parsed).2.2
+  have cap := Nat.mul_le_mul nt (Nat.mul_le_mul_right 256 hc)
+  exact checkedTrace L _ _ _ (by decide) (Nat.le_trans total (Nat.le_trans cap (by decide)))
+
+private theorem resolution_cap (L : Limits) (n : Nat) : 2^86 ≤ scalarCap L n := by
+  have geometry : 2^86 ≤ DiagnosticGeometry.scalarCap L :=
+    Nat.le_trans (Nat.le_trans (by decide : 2^86 ≤ 65535*(256*2^64)) (Nat.le_add_left _ _))
+      (Nat.le_trans (Nat.le_max_right _ _) (Nat.le_max_right _ _))
+  have last : DiagnosticGeometry.scalarCap L ≤ scalarCap L n := by
+    unfold scalarCap
+    generalize DiagnosticGeometry.scalarCap L = x
+    omega
+  exact Nat.le_trans geometry last
+
 private def finishHeader (L : Limits) (data : ByteArray) (c : Box.Container)
     (mh : MainHeader) (tail : Reader) : Except Error Header := do
   checkGeometry L mh
   let defaults ← mainCoding mh
   let (tlm,ppm) ← parsePointers L mh data
   let tiles ← parseTileParts L mh tail
+  checkResolutions L mh.siz defaults tiles
   let ov ← mkOverrides mh.endPos mh.siz.csiz mh.coc mh.qcc mh.rgn
   let tps ← tiles.mapM (DiagnosticGeometry.mergeTile mh ov defaults)
   let _ ← checkWork L mh.siz defaults tps
@@ -136,13 +175,16 @@ def headerTrace (L : Limits) (data : ByteArray) :
     rintro ⟨tlm,ppm⟩ pointers
     apply bindTrace ((DiagnosticTilePart.tilePartsTrace range main grid).raiseCap (by unfold scalarCap; omega))
     intro tiles assembled
+    refine widen (bindTrace (j := 1 + 1) ((resolutionTrace main made assembled).raiseCap
+      (resolution_cap ..)) ?_) (by omega)
+    rintro ⟨⟩ resolved
     apply bindTrace ((DiagnosticCoding.overridesTrace range main).toTrace.raiseCap codingCap)
     intro ov overrides
     apply bindTrace ((tileMapTrace range main assembled ov defaults).raiseCap codingCap)
     intro tps mapped
     have work : DiagnosticGeometry.workInput L data = .ok (mh,defaults,tps) := by
       simp only [DiagnosticGeometry.workInput, geo, grid, made, pointers, assembled,
-        overrides, mapped, bind, Except.bind, pure, Except.pure]
+        resolved, overrides, mapped, bind, Except.bind, pure, Except.pure]
     exact mapResult ((DiagnosticGeometry.workTrace work).raiseCap (by unfold scalarCap; omega)) _
 
 /-- The common prefix of the native and image decoders, ending before native tile admission. -/

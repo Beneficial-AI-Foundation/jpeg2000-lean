@@ -227,7 +227,8 @@ theorem runPasses_equiv (w h : Nat) (b : Band) (K first n start : Nat)
     (fun i _ _ _ H => pass_sim w h b K i H)
   exact ⟨H.mq, H.cells⟩
 
-private theorem segments_sim (data : ByteArray) (w h : Nat) (b : Band) (K : Nat)
+/-- The plain wide segment loop gives the Annex D coefficients. -/
+theorem segments_sim (data : ByteArray) (w h : Nat) (b : Band) (K : Nat)
     (segs : List Seg) (first : Nat) (s : WidePlain.State) (d : DecState)
     (hx : MQEquiv.CxRel s.mq.cx d.cxs) (hc : s.cells = d.coeffs.map cellOf) :
     WidePlain.runSegments data w h b K segs first s =

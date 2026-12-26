@@ -36,6 +36,12 @@ import Tests.MQRoundTrip
 import Tests.Conformance
 import Tests.JP2
 import Tests.LargeImage
+import Tests.ParallelDecode
+import Tests.Adversarial
+import Tests.FuzzRegressions
+import Tests.Lenient
+import Tests.MarkerLimit
+import Tests.WideLift
 
 /-!
 # Test runner
@@ -91,7 +97,13 @@ def suites : List Suite :=
     { name := "tier2spec", run := JPEG2000.Tests.Tier2Spec.run },
     { name := "conformance", run := JPEG2000.Tests.Conformance.run },
     { name := "jp2", run := JPEG2000.Tests.JP2.run },
-    { name := "large-image", run := JPEG2000.Tests.LargeImage.run } ]
+    { name := "large-image", run := JPEG2000.Tests.LargeImage.run },
+    { name := "parallel-decode", run := JPEG2000.Tests.ParallelDecode.run },
+    { name := "adversarial", run := JPEG2000.Tests.Adversarial.run },
+    { name := "fuzz-regressions", run := JPEG2000.Tests.FuzzRegressions.run },
+    { name := "lenient", run := JPEG2000.Tests.Lenient.run },
+    { name := "marker-limit", run := JPEG2000.Tests.MarkerLimit.run },
+    { name := "wide-lifting", run := JPEG2000.Tests.WideLift.run } ]
 
 end JPEG2000.Tests
 

@@ -13,6 +13,18 @@ import Spec.Quant
 import Spec.DWT97
 import Spec.MCT
 import Spec.Decode
+import Spec.LenientSteps
+import Spec.LenientTile
+import Spec.Lenient
+import Spec.LenientLocal
+import Spec.LenientWork
+import Spec.LenientImage
+import Spec.LenientHeader
+import Spec.LenientMarkers
+import Spec.LenientResolutions
+import Spec.LenientTileWork
+import Spec.LenientReads
+import Spec.LenientStages
 import Spec.Equiv
 import Spec.Tier2
 import Spec.Tier2Equiv.Bits
@@ -29,6 +41,7 @@ import Spec.DWTPlane.Kernels
 import Spec.DWTPlane.Out
 import Spec.DWTPlane.Local
 import Spec.DWTPlane.Err97
+import Spec.DWTPlane.Lines
 import Spec.DWTPlane
 import Spec.QuantBlock.Mallat
 import Spec.QuantBlock.Write
@@ -46,12 +59,14 @@ import Spec.Tier1Equiv.Modes.Strict
 import Spec.Tier1Equiv.Clamp
 import Spec.Tier1Wire
 import Spec.Tier2WF
+import Spec.HeaderResolutions
 import Spec.HeaderWF
 import Spec.TileDispatch
 import Spec.C9
 import Spec.CodestreamDispatch
 import Spec.WideAssembly
 import Spec.WideHeaderBounds
+import Spec.RoiMaxShift
 import Spec.RoundTrip.Tier1
 import Spec.RoundTrip.Tier2Bits
 import Spec.RoundTrip.Tier2
@@ -102,6 +117,7 @@ import Spec.WideOutput
 import Spec.NativeOutput
 import Spec.NativeSample
 import Spec.WideQuant
+import Spec.WideQuantBound
 import Spec.WideReversible
 import Spec.WideICT
 import Spec.WideDWT97
@@ -109,6 +125,7 @@ import Spec.Resources.BlockPasses
 import Spec.Resources.Tier1Calls
 import Spec.Resources.Tier1Checks
 import Spec.Resources.Tier1CompactWork
+import Spec.Resources.Tier1Stripe
 import Spec.Resources.Tier1Meter
 import Spec.Resources.Tier1Reader
 import Spec.Resources.Tier1Schedule
@@ -125,6 +142,9 @@ import Spec.Resources.WaveletCost.Wide
 import Spec.Resources.WaveletCost
 import Spec.Resources.HeaderSort
 import Spec.Resources.HeaderWork
+import Spec.Resources.MarkerCount
+import Spec.Resources.CodingBounds
+import Spec.Resources.HeaderFacts
 import Spec.Resources.HeaderPayload
 import Spec.Resources.NativeCost
 import Spec.Resources.DiagnosticCost
@@ -159,6 +179,8 @@ import Spec.Tier1Equiv
 import Spec.Tier1Wide.Plain
 import Spec.Tier1Wide.Modes
 import Spec.Tier1Wide.Segments
+import Spec.Tier1Wide.Shift
+import Spec.Tier1Wide.Limbs
 import Spec.TilePartRoundTrip
 
 import Spec.ReversibleDispatch
@@ -176,11 +198,33 @@ import Spec.ColorResources.EncoderImage
 import Spec.ColorResources.MappingTables
 import Spec.ColorResources.MappingResolve
 import Spec.ColorResources.MappingPrefix
+import Spec.ColorResources.PaletteArea
 import Spec.ColorResources.DisplayPrecision
 import Spec.ColorResources.DisplayReads
 import Spec.ColorResources.DisplayPrefix
 import Spec.ColorResources.DiagnosticImage
+import Spec.ColorResources.EarlyRefusal
 import Spec.Resources.PublicAPI
+import Spec.Resources.Compiled.Tier1Kernel
+import Spec.Resources.Compiled.Tier1
+import Spec.Resources.Compiled.WideTier1
+import Spec.Resources.Compiled.Colour
+import Spec.Resources.Compiled.Placement
+import Spec.Resources.Compiled.Quant
+import Spec.Resources.Compiled.Wavelet
+import Spec.Resources.Compiled.Progression
+import Spec.Resources.Compiled.ProgressionLayers
+import Spec.Resources.Compiled.ProgressionBounds
+import Spec.Resources.Compiled.Copies
+import Spec.Resources.Compiled.Census
+import Spec.Resources.Compiled.Block
+import Spec.Resources.Compiled.Component
+import Spec.Parallel
+import Spec.Parallel.Attempts
+import Spec.Resources.ParallelWork
+import Spec.Resources.ParallelStorage
+import Spec.Resources.Compiled.Image
+import Spec.Resources.Compiled.Public
 
 /-!
 # Executable specifications

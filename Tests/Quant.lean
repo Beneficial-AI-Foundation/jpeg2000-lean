@@ -1,7 +1,9 @@
 import JPEG2000.Quant
 import JPEG2000.Tier1.Decode
 import JPEG2000.DWT53
+import JPEG2000.WideQuant
 import Spec.Quant
+import Spec.RoiMaxShift
 import Spec.Tier1.Decode
 import Spec.DWT53
 import Encode.MQ
@@ -15,7 +17,9 @@ Plan.md §4 (C8, C9), §5.4; T.800 Annex E (E-2…E-7), Annex H.
 1. **Hand cases** for E-2 (`Mb`), E-3/E-4 (`Δb`, gains of Table E-1, negative `Rb − εb`),
    E-5 (derived quantisation as `Header.bandSteps` expands it, and its error for
    `εo < NL − 1`), E-6 (literal form vs `reconstructIrrev`), reversible reconstruction with
-   all bit-planes and truncated (`Nb < Mb`), ROI unshift of ROI and background coefficients.
+   all bit-planes and truncated (`Nb < Mb`), ROI unshift of ROI and background coefficients,
+   with values around `2^Mb` and `2^s`; the compact and the wide unshift against the literal H.1
+   (`Spec.RoiMaxShift.stepsH1`) on every coefficient of small blocks (task 9.18).
 2. **OpenJPEG transcriptions**: `opj_dwt_encode_stepsize` (the encoder's
    `(expn, mant)` of a step size) composed with our E-3 gives the step back within the
    mantissa precision; the decoder's step formula of `opj_tcd_init_tile` (gain 0 for 9/7,
@@ -110,12 +114,43 @@ def handChecks : IO Nat := do
     (reconstructIrrev 3 (co true 12 2) == reconstructE6 (1 / 2) 10 8 (-12) 3))
   -- Annex H
   f := f + (← expect "ROI: 40 (= 5 * 2^3, lsb 3) -> 5, lsb 0"
-    (roiUnshift 3 (co false 40 3) == co false 5 0))
+    (roiUnshift 3 3 (co false 40 3) == co false 5 0))
   f := f + (← expect "ROI truncated: 48 (lsb 4) -> 6, lsb 1 -> rev 6 + 1"
-    (dequantRev 3 (co false 48 4) == 7))
-  f := f + (← expect "background 6 < 2^3 kept" (roiUnshift 3 (co true 6 1) == co true 6 1))
-  f := f + (← expect "s = 0 is the identity" (roiUnshift 0 (co true 13 2) == co true 13 2))
+    (dequantRev 3 3 (co false 48 4) == 7))
+  f := f + (← expect "background 6 < 2^3 kept" (roiUnshift 3 3 (co true 6 1) == co true 6 1))
+  -- Mb 4, s 7: the block has planes 10 … 0; planes 6 … 4 belong to nothing and are discarded
+  let bg := fun m l => roiUnshift 4 7 (co true m l)
+  f := f + (← expect "background 2^Mb - 1 kept" (bg 15 0 == co true 15 0))
+  f := f + (← expect "background 2^Mb discarded" ((bg 16 0).mag == 0 && dequantRev 4 7 (co true 16 4) == 0))
+  f := f + (← expect "background 2^Mb + 1 -> 1" (bg 17 0 == co true 1 0))
+  f := f + (← expect "background 2^Mb + 12 (lsb 2) -> -14" (dequantRev 4 7 (co true 28 2) == -14))
+  f := f + (← expect "background 2^s - 1 -> 2^Mb - 1" (bg 127 0 == co true 15 0))
+  f := f + (← expect "ROI 2^s -> 1" (bg 128 0 == co true 1 0))
+  f := f + (← expect "ROI 2^s + 2^Mb -> 1" (bg 144 4 == co true 1 0))
+  f := f + (← expect "ROI 2^(Mb + s) - 1 -> 2^Mb - 1" (bg 2047 0 == co true 15 0))
+  f := f + (← expect "s <= Mb: background 2^s - 1 kept" (roiUnshift 7 4 (co true 15 0) == co true 15 0))
+  f := f + (← expect "irrev background above 2^Mb" (dequantIrrev 4 7 2 (co false 17 0) == 3))
+  f := f + (← expect "s = 0 is the identity" (roiUnshift 3 0 (co true 13 2) == co true 13 2))
   return f
+
+/-- Every coefficient (magnitude, last plane) of a block with `Mb + s ≤ 8` planes: the compact and
+the wide unshift give the index of the literal H.1 and E-1, and the last plane of a nonzero one. -/
+def h1Checks : IO Nat := do
+  let mut bad := 0
+  let mut n := 0
+  for Mb in [0:9] do
+    for s in [0:9 - Mb] do
+      for lsb in [0:Mb + s + 1] do
+        for k in [0:2 ^ (Mb + s - lsb)] do
+          let m := k * 2 ^ lsb
+          let (nb, msb) := Spec.RoiMaxShift.stepsH1 Mb s (Mb + s - lsb) (Spec.RoiMaxShift.msbOf (Mb + s) m)
+          let idx := Spec.RoiMaxShift.indexE1 Mb msb nb
+          let (a, la) := Quant.unshift Mb s m.toUInt64 lsb
+          let (b, lb) := WideQuant.unshift Mb s { sig := m != 0, mag := m, lsbPlane := lsb }
+          n := n + 1
+          if a.toNat != idx || b != idx || (idx != 0 && (la != Mb - nb || lb != Mb - nb)) then
+            bad := bad + 1
+  expect s!"unshift = H.1 as written ({bad}/{n} bad)" (bad == 0)
 
 /-! ## 2. OpenJPEG transcriptions -/
 
@@ -190,8 +225,8 @@ def opjChecks : IO Nat := do
     let (ng, s3) := below s2 2
     s := s3
     let c := co (ng == 1) (q * 2 ^ lsb) lsb
-    if (opjRev (opjDatap c) : Int) != dequantRev 0 c then badR := badR + 1
-    if ((opjDatap c : Int) : Rat) * (3 / 8) / 2 != dequantIrrev 0 (3 / 8) c then badI := badI + 1
+    if (opjRev (opjDatap c) : Int) != dequantRev 12 0 c then badR := badR + 1
+    if ((opjDatap c : Int) : Rat) * (3 / 8) / 2 != dequantIrrev 12 0 (3 / 8) c then badI := badI + 1
   f := f + (← expect s!"OpenJPEG 5/3 scaling = ours ({badR} bad)" (badR == 0))
   f := f + (← expect s!"OpenJPEG 9/7 scaling = ours ({badI} bad)" (badI == 0))
   -- ROI: agreement when background magnitudes stay below 2^(s-1)
@@ -213,12 +248,12 @@ def opjChecks : IO Nat := do
         co (ng == 1) (m - m % 2 ^ l) l
     -- the doubled-scale OpenJPEG threshold sees 2·mag + 2^lsb < 2^s for such background
     if c.mag != 0 && c.mag < 2 ^ sh && 2 * c.mag + 2 ^ c.lsbPlane ≥ 2 ^ sh then continue
-    if opjRev (opjRoi sh (opjDatap c)) != dequantRev sh c then badRoi := badRoi + 1
+    if opjRev (opjRoi sh (opjDatap c)) != dequantRev sh sh c then badRoi := badRoi + 1
   f := f + (← expect s!"OpenJPEG ROI = ours below 2^(s-1) ({badRoi} bad)" (badRoi == 0))
   -- the documented difference: background magnitude 2^(s-1)
   let c := co false 4 2
   f := f + (← expect "OpenJPEG ROI differs at background 2^(s-1) (s 3, mag 4)"
-    (dequantRev 3 c == 6 && opjRev (opjRoi 3 (opjDatap c)) == 0))
+    (dequantRev 3 3 c == 6 && opjRev (opjRoi 3 (opjDatap c)) == 0))
   return f
 
 /-! ## 3. Kernels vs spec -/
@@ -252,11 +287,13 @@ def kernelChecks (n : Nat) : IO Nat := do
     let (ex, s6) := below s5 32
     let (mu, s7) := below s6 2048
     let (F, s8) := below s7 24
-    s := s8
+    let (mbr, s9) := below s8 40
+    let Mb := if mbr == 39 then 70 else mbr
+    s := s9
     let c := Quant.coeffOf v lsb
     -- reversible
-    let spec := dequantRev sh c
-    let (z, ok) := Quant.revCoeff sh v lsb
+    let spec := dequantRev Mb sh c
+    let (z, ok) := Quant.revCoeff Mb sh v lsb
     if z != DWT53.sat32 spec || ok != (decide (-2 ^ 31 ≤ spec) && decide (spec < 2 ^ 31)) then
       badR := badR + 1
     -- irreversible
@@ -264,14 +301,14 @@ def kernelChecks (n : Nat) : IO Nat := do
       reversible := false, roiShift := sh, guard := 2, range := rng + 1,
       exponent := ex, mantissa := mu }
     let k := Quant.irrevConsts q F
-    let (zi, oki) := Quant.irrevCoeff k sh v lsb
-    let X := dequantIrrevScaled sh q.delta F c
+    let (zi, oki) := Quant.irrevCoeff k Mb sh v lsb
+    let X := dequantIrrevScaled Mb sh q.delta F c
     if oki then
       let d := (zi.toInt : Rat) - X
       if !withinHalf d then badI := badI + 1
       if k.up && d != 0 then badI := badI + 1
     else
-      let l := (roiUnshift sh c).lsbPlane
+      let l := (roiUnshift Mb sh c).lsbPlane
       if !(l > 33 || X ≥ 2147483647 + 1 / 2 || X ≤ -(2147483648 + 1 / 2)) then
         badSat := badSat + 1
   f := f + (← expect s!"revCoeff = sat32 ∘ dequantRev ({badR}/{n} bad)" (badR == 0))
@@ -382,9 +419,9 @@ def oneBlock (seed : UInt64) : Option String := Id.run do
           let got := g.get ((cb.x0 + x : Nat) : Int) ((cb.y0 + y : Nat) : Int)
           if got != 0 then nz := nz + 1
           if q.reversible then
-            if got != (DWT53.sat32 (dequantRev sh c)).toInt then bad := bad + 1
+            if got != (DWT53.sat32 (dequantRev q.Mb sh c)).toInt then bad := bad + 1
           else
-            let X := dequantIrrevScaled sh q.delta F c
+            let X := dequantIrrevScaled q.Mb sh q.delta F c
             if ok && !withinHalf ((got : Rat) - X) then bad := bad + 1
       if bad != 0 then
         return some s!"{bad} bad cells (tc {repr tc}, nl {nl}, r {r}, {repr b}, cb {repr cb})"
@@ -432,6 +469,7 @@ def run : IO Nat := do
   let nb ← envNat "JPEG2000_QUANT_BLOCKS" 120
   let mut f := 0
   f := f + (← handChecks)
+  f := f + (← h1Checks)
   f := f + (← opjChecks)
   f := f + (← kernelChecks n)
   f := f + (← argChecks)

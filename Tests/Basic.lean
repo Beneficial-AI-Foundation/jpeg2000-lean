@@ -32,7 +32,7 @@ def err? {ε α : Type} : Except ε α → Option ε
 def allKinds : List LimitKind :=
   [.inputBytes, .imageSide, .imageArea, .components, .tiles, .tilePartsPerTile, .tileParts,
    .layers, .decompLevels, .codeBlocks, .precincts, .packets, .codingPasses,
-   .passesPerCodeBlock, .decodedBytes, .workSamples, .pocEntries, .paletteEntries, .boxes,
+   .passesPerCodeBlock, .decodedBytes, .workSamples, .pocEntries, .markerSegments, .paletteEntries, .boxes,
    .boxDepth]
 
 /-- Runs the suite; returns the number of failures. -/
@@ -47,6 +47,7 @@ def run : IO Nat := do
   f := f + (← expect "default tile-parts/tile = 255" (d.maxTilePartsPerTile == 255))
   f := f + (← expect "default layers = 65535" (d.maxLayers == 65535))
   f := f + (← expect "default decomposition levels = 32" (d.maxDecompLevels == 32))
+  f := f + (← expect "default markers ≥ 4 per tile-part" (4 * d.maxTileParts ≤ d.maxMarkerSegments))
   f := f + (← expect "default palette entries = 1024" (d.maxPaletteEntries == 1024))
   -- documented defaults: resource caps
   f := f + (← expect "default image area = 2^28" (d.maxImageArea == 268435456))

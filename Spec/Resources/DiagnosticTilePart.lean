@@ -98,7 +98,7 @@ def readBudget (L : Limits) (b : Nat) := DiagnosticTileMarkers.headerBudget L b 
 private def readTrace (c : Ctx) (a : State) (r : Reader) (b : Nat)
     (data : r.data.size = b) (grid : c.numTiles ≤ c.limits.maxTiles) (components : c.csiz ≤ 16384)
     (tot : a.total ≤ c.limits.maxTileParts) (count : a.pocEntries ≤ c.limits.maxPocEntries)
-    (rows : ∀ ps ∈ a.parts, Row c.limits b ps) :
+    (rows : ∀ ps ∈ a.parts, Row c.limits b ps) (seen : a.markers ≤ r.pos) :
     Trace (scalarCap c.limits b) (readTilePart c a r) (readBudget c.limits b) := by
   let cap := scalarCap c.limits b
   have wire : 2^32 ≤ cap := by dsimp [cap,scalarCap]; omega
@@ -158,7 +158,10 @@ private def readTrace (c : Ctx) (a : State) (r : Reader) (b : Nat)
     have hb : tp.remaining ≤ b := by simpa only [src,data] using remaining tp
     apply widen (bindTrace (j := 0) (DiagnosticTileMarkers.headerTrace (cap := cap) (by omega)
       c.limits (by dsimp [cap,scalarCap]; omega) c.csiz (by omega) _ _ _ _ count tp
-      (by rw [src,data]; omega)) (fun _ _ => doneTrace _)) ?_
+      (by rw [src,data]; omega) (by
+        have := (Reader.take_spec take).1; have := ext.2.2.2.2.2.1; have := ext.2.2.2.2.2.2
+        have := (Reader.u16be_pos h1).1
+        simp only [List.size_toArray, List.length_cons, List.length_nil]; omega)) (fun _ _ => doneTrace _)) ?_
     simp only [Nat.zero_add]
     unfold DiagnosticTileMarkers.headerBudget
     exact Nat.add_le_add_right (Nat.mul_le_mul_right _ hb) _
@@ -183,7 +186,7 @@ private theorem loopRows {c : Ctx} {r : Reader} {a z : State} {b f : Nat}
 private def loopTrace (c : Ctx) (b f : Nat) (a : State) (r : Reader)
     (data : r.data.size = b) (grid : c.numTiles ≤ c.limits.maxTiles) (components : c.csiz ≤ 16384)
     (tot : a.total ≤ c.limits.maxTileParts) (count : a.pocEntries ≤ c.limits.maxPocEntries)
-    (rows : ∀ ps ∈ a.parts, Row c.limits b ps) :
+    (rows : ∀ ps ∈ a.parts, Row c.limits b ps) (seen : a.markers ≤ r.pos) :
     Trace (scalarCap c.limits b) (tilePartLoop c f a r) (f*(readBudget c.limits b+2)+1) := by
   let cap := scalarCap c.limits b
   have pos : r.pos ≤ cap := by have := r.pos_le_size; dsimp [cap,scalarCap]; omega
@@ -204,14 +207,15 @@ private def loopTrace (c : Ctx) (b f : Nat) (a : State) (r : Reader)
         let digits : ExprFor cap (String.ofList (Nat.toDigits 16 m.toNat)) 0 1 := ⟨_,rfl,.hex hm⟩
         exact widen (bad _ pos (closeExpr (catExpr (litExpr _ "expected SOT or EOC, found ")
           (catExpr (litExpr _ "0x") digits)) (by decide) (by decide))) (by omega)
-      let part := readTrace c a r b data grid components tot count rows
+      let part := readTrace c a r b data grid components tot count rows seen
       split
       · exact widen (propagate part (by assumption)) (by omega)
       · rename_i z next step
         have hs := HeaderWork.readTilePart_step step
         have dn : next.data.size = b := hs.2.2.2.1 ▸ data
         apply widen (includeTrace part (ih z next dn hs.2.1 (DiagnosticTileMarkers.read_count count step)
-          (readRows data count rows step) (by have := next.pos_le_size; dsimp [cap,scalarCap]; omega))) (by omega)
+          (readRows data count rows step) (MarkerCount.read_position seen step)
+          (by have := next.pos_le_size; dsimp [cap,scalarCap]; omega))) (by omega)
 
 /-! ## Per-tile PLT accumulation and TNsot validation -/
 
@@ -398,7 +402,8 @@ def tilePartsTrace {L : Limits} {d : ByteArray} {rg : ByteRange} {r t : Reader} 
   have pc := DiagnosticTileMarkers.main_count main
   let c : Ctx := ⟨L,mh.siz.csiz,numTiles mh.siz,mh.pointers.any (·.code == Code.PPM)⟩
   let a : State := { parts := Array.replicate c.numTiles #[], total := 0,
-                     pocEntries := mh.poc.foldl (fun n p => n+p.entries.size) 0 }
+                     pocEntries := mh.poc.foldl (fun n p => n+p.entries.size) 0,
+                     markers := mh.markers.size }
   have rows : ∀ ps ∈ a.parts, Row L d.size ps := by
     intro ps h
     obtain ⟨_,rfl⟩ := Array.mem_replicate.1 h
@@ -409,7 +414,8 @@ def tilePartsTrace {L : Limits} {d : ByteArray} {rg : ByteRange} {r t : Reader} 
     (by unfold scalarCap; omega))
   intro _ _
   apply widen (bindTrace (j := numTiles mh.siz*(L.maxTilePartsPerTile+1))
-    (loopTrace c d.size t.remaining a t (data ▸ rfl) grid components (Nat.zero_le _) pc rows) ?_) ?_
+    (loopTrace c d.size t.remaining a t (data ▸ rfl) grid components (Nat.zero_le _) pc rows
+      (MarkerCount.main_position main)) ?_) ?_
   · intro z done_
     exact assemblyTrace L d.size _ _ (loopRows (data ▸ rfl) pc rows done_) _ _ _ _ (by simpa using grid) (Nat.zero_le _)
   · have rem : t.remaining ≤ d.size := data ▸ remaining t

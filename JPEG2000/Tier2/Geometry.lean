@@ -94,6 +94,16 @@ def bandCoord (c nb o : Nat) : Nat :=
   let off := if o = 0 ∨ nb = 0 then 0 else 2 ^ (nb - 1)
   cdivPow (c - off) nb
 
+/-- `bandCoord` with machine-word powers (`pow2`, task 9.16). -/
+def bandCoordFast (c nb o : Nat) : Nat :=
+  let off := if o = 0 ∨ nb = 0 then 0 else pow2 (nb - 1)
+  cdivPow (c - off) nb
+
+/-- Compiled code runs `bandCoordFast`. -/
+@[csimp] theorem bandCoord_eq_fast : @bandCoord = @bandCoordFast := by
+  funext a b c
+  simp only [bandCoord, bandCoordFast, pow2_eq]
+
 /-- The rectangle of a sub-band in band coordinates (B-15), from the tile-component
 rectangle `tc`. -/
 def bandRect (tc : Rect) (nb : Nat) (b : Band) : Rect :=
@@ -116,6 +126,14 @@ def clip (r : Rect) (cx0 cy0 cx1 cy1 : Nat) : Rect :=
 /-- Number of cells of size `2^e` anchored at 0 meeting `[a0, a1)` (0 if empty):
 `⌈a1/2^e⌉ − ⌊a0/2^e⌋`. -/
 def gridCount (a0 a1 e : Nat) : Nat := if a1 ≤ a0 then 0 else cdivPow a1 e - a0 / 2 ^ e
+
+/-- `gridCount` with machine-word powers (`pow2`, task 9.16). -/
+def gridCountFast (a0 a1 e : Nat) : Nat := if a1 ≤ a0 then 0 else cdivPow a1 e - a0 / pow2 e
+
+/-- Compiled code runs `gridCountFast`. -/
+@[csimp] theorem gridCount_eq_fast : @gridCount = @gridCountFast := by
+  funext a b c
+  simp only [gridCount, gridCountFast, pow2_eq]
 
 /-! ## Records -/
 
@@ -275,14 +293,58 @@ def resolution (L : Limits) (tc : TileCompGeom) (r : Nat) : Except Error Resolut
            bandPpy := if r = 0 then ppy else ppy - 1,
            k0x := rect.x0 / 2 ^ ppx, k0y := rect.y0 / 2 ^ ppy, pw, ph, bands }
 
+/-- `resolution` with machine-word powers (`pow2`, task 9.16). -/
+def resolutionFast (L : Limits) (tc : TileCompGeom) (r : Nat) : Except Error ResolutionGeom := do
+  let nl := tc.params.levels
+  if r > nl then throw (.malformed loc s!"resolution {r} > NL = {nl}")
+  let rect := resRect tc.rect nl r
+  let pp := tc.params.precincts.getD r Precinct.default
+  let ppx := pp.ppx.toNat
+  let ppy := pp.ppy.toNat
+  let pw := gridCount rect.x0 rect.x1 ppx
+  let ph := gridCount rect.y0 rect.y1 ppy
+  L.check loc .precincts (pw * ph)
+  let bands := (bandsOf r).map (bandGeom tc r)
+  for b in bands do
+    L.check loc .codeBlocks b.numCodeBlocks
+  return { tc, r, rect, ppx, ppy,
+           bandPpx := if r = 0 then ppx else ppx - 1,
+           bandPpy := if r = 0 then ppy else ppy - 1,
+           k0x := rect.x0 / pow2 ppx, k0y := rect.y0 / pow2 ppy, pw, ph, bands }
+
+/-- Compiled code runs `resolutionFast`. -/
+@[csimp] theorem resolution_eq_fast : @resolution = @resolutionFast := by
+  funext a b c
+  simp only [resolution, resolutionFast, pow2_eq]
+
 /-- Step of the position-driven progressions for this resolution along `x` on the reference
 grid (B.12.1.3): `XRsiz · 2^(PPx + NL − r)`. -/
 def ResolutionGeom.refStepX (res : ResolutionGeom) : Nat :=
   res.tc.dx * 2 ^ (res.ppx + (res.tc.params.levels - res.r))
 
+/-- `ResolutionGeom.refStepX` with machine-word powers (`pow2`, task 9.16). -/
+def ResolutionGeom.refStepXFast (res : ResolutionGeom) : Nat :=
+  res.tc.dx * pow2 (res.ppx + (res.tc.params.levels - res.r))
+
+/-- Compiled code runs `ResolutionGeom.refStepXFast`. -/
+@[csimp] theorem ResolutionGeom.refStepX_eq_fast : @ResolutionGeom.refStepX =
+    @ResolutionGeom.refStepXFast := by
+  funext a
+  simp only [ResolutionGeom.refStepX, ResolutionGeom.refStepXFast, pow2_eq]
+
 /-- Step along `y`: `YRsiz · 2^(PPy + NL − r)`. -/
 def ResolutionGeom.refStepY (res : ResolutionGeom) : Nat :=
   res.tc.dy * 2 ^ (res.ppy + (res.tc.params.levels - res.r))
+
+/-- `ResolutionGeom.refStepY` with machine-word powers (`pow2`, task 9.16). -/
+def ResolutionGeom.refStepYFast (res : ResolutionGeom) : Nat :=
+  res.tc.dy * pow2 (res.ppy + (res.tc.params.levels - res.r))
+
+/-- Compiled code runs `ResolutionGeom.refStepYFast`. -/
+@[csimp] theorem ResolutionGeom.refStepY_eq_fast : @ResolutionGeom.refStepY =
+    @ResolutionGeom.refStepYFast := by
+  funext a
+  simp only [ResolutionGeom.refStepY, ResolutionGeom.refStepYFast, pow2_eq]
 
 /-- Reference-grid `x` of precinct column `px` (B.12.1.3, see the module doc):
 `max(tx0, XRsiz · 2^(PPx + NL − r) · (⌊trx0/2^PPx⌋ + px))`. -/
@@ -329,6 +391,23 @@ def codeBlocksOf (pb : Rect) (ex ey cw ch : Nat) : Array CodeBlockGeom :=
     { index := k, gx, gy,
       rect := clip pb (gx * 2 ^ ex) (gy * 2 ^ ey) ((gx + 1) * 2 ^ ex) ((gy + 1) * 2 ^ ey) }
 
+/-- `codeBlocksOf` with machine-word powers (`pow2`, task 9.16). -/
+def codeBlocksOfFast (pb : Rect) (ex ey cw ch : Nat) : Array CodeBlockGeom :=
+  let gx0 := pb.x0 / pow2 ex
+  let gy0 := pb.y0 / pow2 ey
+  (List.range (cw * ch)).toArray.map fun k =>
+    let i := k % cw
+    let j := k / cw
+    let gx := gx0 + i
+    let gy := gy0 + j
+    { index := k, gx, gy,
+      rect := clip pb (gx * pow2 ex) (gy * pow2 ey) ((gx + 1) * pow2 ex) ((gy + 1) * pow2 ey) }
+
+/-- Compiled code runs `codeBlocksOfFast`. -/
+@[csimp] theorem codeBlocksOf_eq_fast : @codeBlocksOf = @codeBlocksOfFast := by
+  funext a b c d e
+  simp only [codeBlocksOf, codeBlocksOfFast, pow2_eq]
+
 /-- The part of precinct `(px, py)` in one band, with its code-block grid size (B.6, B.7);
 code-blocks are not built. -/
 def precinctBandRect (res : ResolutionGeom) (b : BandGeom) (px py : Nat) : Rect :=
@@ -337,6 +416,19 @@ def precinctBandRect (res : ResolutionGeom) (b : BandGeom) (px py : Nat) : Rect 
   let cx := (res.k0x + px) * sx
   let cy := (res.k0y + py) * sy
   clip b.rect cx cy (cx + sx) (cy + sy)
+
+/-- `precinctBandRect` with machine-word powers (`pow2`, task 9.16). -/
+def precinctBandRectFast (res : ResolutionGeom) (b : BandGeom) (px py : Nat) : Rect :=
+  let sx := pow2 res.bandPpx
+  let sy := pow2 res.bandPpy
+  let cx := (res.k0x + px) * sx
+  let cy := (res.k0y + py) * sy
+  clip b.rect cx cy (cx + sx) (cy + sy)
+
+/-- Compiled code runs `precinctBandRectFast`. -/
+@[csimp] theorem precinctBandRect_eq_fast : @precinctBandRect = @precinctBandRectFast := by
+  funext a b c d
+  simp only [precinctBandRect, precinctBandRectFast, pow2_eq]
 
 /-- Number of code-blocks of precinct `p` in each band (B.7), without building them. -/
 def ResolutionGeom.precinctCodeBlockCounts (res : ResolutionGeom) (p : Nat) : Array Nat :=
@@ -371,6 +463,34 @@ def precinct (L : Limits) (res : ResolutionGeom) (p : Nat) : Except Error Precin
     return pbg
   return { index := p, px, py, rect, refX := res.precinctRefX px, refY := res.precinctRefY py,
            bands }
+
+/-- `precinct` with machine-word powers (`pow2`, task 9.16). -/
+def precinctFast (L : Limits) (res : ResolutionGeom) (p : Nat) : Except Error PrecinctGeom := do
+  if p ≥ res.numPrecincts then
+    throw (.malformed loc s!"precinct {p} ≥ {res.numPrecincts} in resolution {res.r}")
+  let px := p % res.pw
+  let py := p / res.pw
+  let cx := (res.k0x + px) * pow2 res.ppx
+  let cy := (res.k0y + py) * pow2 res.ppy
+  let rect := clip res.rect cx cy (cx + pow2 res.ppx) (cy + pow2 res.ppy)
+  let bands ← res.bands.mapM fun b => do
+    let pb := precinctBandRect res b px py
+    let cw := gridCount pb.x0 pb.x1 b.cbWidthExp
+    let ch := gridCount pb.y0 pb.y1 b.cbHeightExp
+    -- `cw` and `ch` are 0 together when `pb` is empty along either axis.
+    let (cw, ch) := if cw = 0 ∨ ch = 0 then (0, 0) else (cw, ch)
+    L.check loc .codeBlocks (cw * ch)
+    let pbg : PrecinctBandGeom :=
+      { band := b.band, rect := pb, cw, ch,
+        codeBlocks := codeBlocksOf pb b.cbWidthExp b.cbHeightExp cw ch }
+    return pbg
+  return { index := p, px, py, rect, refX := res.precinctRefX px, refY := res.precinctRefY py,
+           bands }
+
+/-- Compiled code runs `precinctFast`. -/
+@[csimp] theorem precinct_eq_fast : @precinct = @precinctFast := by
+  funext a b c
+  simp only [precinct, precinctFast, pow2_eq]
 
 /-- Number of resolutions of a tile-component (`NL + 1`). -/
 def TileCompGeom.numResolutions (tc : TileCompGeom) : Nat := tc.params.levels + 1

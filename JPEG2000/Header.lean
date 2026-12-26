@@ -4,6 +4,8 @@ import JPEG2000.Bytes
 import JPEG2000.Box
 import JPEG2000.Marker
 import JPEG2000.TilePart
+import JPEG2000.PacketLengths
+import JPEG2000.Pow2
 
 /-!
 # Codestream header: main + tile-part headers merged and validated
@@ -49,6 +51,10 @@ Precedence is by kind, independent of the order of the segments in a header (T.8
   `Decode.allocOutput` (B-14), one tile's reduced tile-component planes in
   `Assemble.decodeTile`, the display channels in `JPEG2000.decode`. Header parsing allocates
   nothing proportional to the sample count.
+* After the tile-parts are read and before the tiles' parameters are merged: number of
+  tile-component-resolutions, `Σ (NL + 1)` over the tile grid and the components, ≤
+  `maxCodeBlocks` (`checkResolutions`). Each costs constant work in the merge and in every later
+  stage, even when it holds no code-block.
 * After the merge, from the geometry only (nothing allocated): total code-blocks over every
   tile of the tile grid (tiles without tile-parts use the main-header parameters) ≤
   `maxCodeBlocks`, total precincts ≤ `maxPrecincts`, total packets (layers × precincts,
@@ -195,6 +201,28 @@ def cdivPowI (a : Int) (k : Nat) : Int := -((-a) / ((2 : Int) ^ k))
 /-- `⌈a / 2^k⌉` on naturals. -/
 def cdivPow (a k : Nat) : Nat := cdiv a (2 ^ k)
 
+/-- `cdivPowI` without GMP powers (task 9.16). -/
+def cdivPowIFast (a : Int) (k : Nat) : Int := if k = 0 then a else -((-a) / pow2I k)
+
+/-- The compiled decoder divides by a power computed in one machine word. -/
+@[csimp] theorem cdivPowI_eq_fast : @cdivPowI = @cdivPowIFast := by
+  funext a k
+  unfold cdivPowI cdivPowIFast
+  split
+  · rename_i h; subst h; simp
+  · rw [pow2I_eq]
+
+/-- `cdivPow` without GMP powers (task 9.16). -/
+def cdivPowFast (a k : Nat) : Nat := if k = 0 then a else cdiv a (pow2 k)
+
+/-- The compiled decoder divides by a power computed in one machine word. -/
+@[csimp] theorem cdivPow_eq_fast : @cdivPow = @cdivPowFast := by
+  funext a k
+  unfold cdivPow cdivPowFast
+  split
+  · rename_i h; subst h; simp [cdiv]
+  · rw [pow2_eq]
+
 /-- The tile rectangle of tile `t` (B.3, B-6/B-7): `p = t mod numTilesX`, `q = t / numTilesX`,
 `tx0 = max(XTOsiz + p·XTsiz, XOsiz)`, `tx1 = min(XTOsiz + (p+1)·XTsiz, Xsiz)`. -/
 def tileRect (s : SIZ) (t : Nat) : Rect :=
@@ -242,6 +270,18 @@ def numPrecincts (rr : Rect) (pp : Precinct) : Nat :=
     (cdivPow rr.x1 pp.ppx.toNat - rr.x0 / 2 ^ pp.ppx.toNat) *
       (cdivPow rr.y1 pp.ppy.toNat - rr.y0 / 2 ^ pp.ppy.toNat)
 
+/-- `numPrecincts` without GMP powers (task 9.16). -/
+def numPrecinctsFast (rr : Rect) (pp : Precinct) : Nat :=
+  if rr.x1 ≤ rr.x0 ∨ rr.y1 ≤ rr.y0 then 0
+  else
+    (cdivPow rr.x1 pp.ppx.toNat - rr.x0 / pow2 pp.ppx.toNat) *
+      (cdivPow rr.y1 pp.ppy.toNat - rr.y0 / pow2 pp.ppy.toNat)
+
+/-- The compiled decoder counts precincts with machine-word powers. -/
+@[csimp] theorem numPrecincts_eq_fast : @numPrecincts = @numPrecinctsFast := by
+  funext rr pp
+  simp only [numPrecincts, numPrecinctsFast, pow2_eq]
+
 /-- One band extent along one axis (B-15): `⌈(tc0 − 2^(nb−1)·o) / 2^nb⌉ … ⌈(tc1 − …)/2^nb⌉`,
 then the number of code-blocks `⌈b1/2^e⌉ − ⌊b0/2^e⌋` along it (0 if the band is empty). -/
 def bandBlocks1 (c0 c1 nb o e : Nat) : Nat :=
@@ -250,6 +290,19 @@ def bandBlocks1 (c0 c1 nb o e : Nat) : Nat :=
   let b1 := cdivPowI ((c1 : Int) - off) nb
   if b1 ≤ b0 then 0
   else (cdivPowI b1 e - (b0 / (2 : Int) ^ e)).toNat
+
+/-- `bandBlocks1` without GMP powers (task 9.16). -/
+def bandBlocks1Fast (c0 c1 nb o e : Nat) : Nat :=
+  let off : Int := if o = 0 ∨ nb = 0 then 0 else pow2I (nb - 1)
+  let b0 := cdivPowI ((c0 : Int) - off) nb
+  let b1 := cdivPowI ((c1 : Int) - off) nb
+  if b1 ≤ b0 then 0
+  else (cdivPowI b1 e - (b0 / pow2I e)).toNat
+
+/-- The compiled decoder counts code-blocks with machine-word powers. -/
+@[csimp] theorem bandBlocks1_eq_fast : @bandBlocks1 = @bandBlocks1Fast := by
+  funext c0 c1 nb o e
+  simp only [bandBlocks1, bandBlocks1Fast, pow2I_eq]
 
 /-- Number of code-blocks of resolution `r` of a tile-component (B.5–B.7): over its bands
 (LL at `r = 0`, `nb = NL`; HL, LH, HH above, `nb = NL − r + 1`), counted with the effective
@@ -455,6 +508,43 @@ def checkGeometry (L : Limits) (mh : MainHeader) : Except Error Unit := do
   L.check loc .tiles nt
   L.check loc .codeBlocks (nt * s.csiz)
 
+/-- Number of resolutions of a coding, `Σ_c (NL_c + 1)` over its components. -/
+def Coding.resolutions (c : Coding) : Nat := c.comps.foldl (fun a p => a + (p.levels + 1)) 0
+
+/-- Number of decomposition levels of component `c` in a tile whose header has the main coding
+style `cod` and the component styles `coc` (A.6 precedence; `defaults` when it has neither). -/
+def declaredLevels (defaults : Coding) (cod : Option COD) (coc : Array (Option CodingStyle))
+    (c : Nat) : Nat :=
+  match coc.getD c none, cod with
+  | some s, _ => s.levels.toNat
+  | none, some d => d.style.levels.toNat
+  | none, none => (defaults.comps.getD c default).levels
+
+/-- `Coding.resolutions` of a tile, read from its `COD` and `COC` segments without merging them
+(`tileResolutions_eq`). `base` is that number for `defaults`; a tile without these segments has
+the same. A tile whose `COC` segments `tileCoding` refuses counts 0: nothing after it is merged. -/
+def tileResolutions (csiz : Nat) (defaults : Coding) (base : Nat) (t : Tile) : Nat :=
+  let ts := tileSegs t
+  if ts.cod.isNone ∧ ts.coc.isEmpty then base
+  else match overrides 0 "COC" csiz (ts.coc.map fun c => (c.component, c.style)) with
+    | .error _ => 0
+    | .ok coc =>
+      (List.range csiz).foldl (fun a c => a + (declaredLevels defaults ts.cod coc c + 1)) 0
+
+/-- Number of tile-component-resolutions the headers declare: `Σ_t Σ_c (NL_{t,c} + 1)` over the
+tile grid, tiles without tile-parts counted with `defaults`. Linear in the tiles present × `Csiz`. -/
+def declaredResolutions (s : SIZ) (defaults : Coding) (tiles : Array Tile) : Nat :=
+  let base := defaults.resolutions
+  tiles.foldl (fun a t => a + tileResolutions s.csiz defaults base t)
+    ((numTiles s - tiles.size) * base)
+
+/-- Bounds the tile-component-resolutions of the image by `maxCodeBlocks` (task 9.13). Every
+later stage does constant work for each, even when it is empty and has no code-block, precinct or
+packet that `checkWork` could count. So this runs before the tiles' parameters are merged. -/
+def checkResolutions (L : Limits) (s : SIZ) (defaults : Coding) (tiles : Array Tile) :
+    Except Error Unit :=
+  L.check (.atOffset .marker 2) .codeBlocks (declaredResolutions s defaults tiles)
+
 /-- Totals of the work estimate: code-blocks, precincts, packets. -/
 structure Totals where
   /-- Code-blocks so far. -/
@@ -508,6 +598,7 @@ def parseCodestreamIn (L : Limits) (data : ByteArray) (range : Box.ByteRange)
   let defaults ← mainCoding mh
   let (tlm, ppm) ← parsePointers L mh data
   let tiles ← parseTileParts L mh r
+  checkResolutions L mh.siz defaults tiles
   let mainOv ← mkOverrides mh.endPos mh.siz.csiz mh.coc mh.qcc mh.rgn
   let tps ← tiles.mapM fun t => do
     let coding ← tileCoding mh mainOv defaults t

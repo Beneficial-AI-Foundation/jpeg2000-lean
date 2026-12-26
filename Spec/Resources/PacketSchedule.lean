@@ -1,4 +1,5 @@
 import Spec.Progression
+import JPEG2000.ProgressionIndex
 
 /-!
 # Physical packet visits and POC iteration work
@@ -8,6 +9,10 @@ position of a progression volume, before the previous-volume test. Its charge
 is one plus the number of previous volumes (an upper bound for the short-
 circuit membership scan). Sorting precincts and preparing geometry are separate
 operations. The list below is a proof model of the streaming iterator.
+
+The compiled iterator runs over `Progression.Index` (task 9.8). `active_scan` and
+`active_layers_le` show that its loops over resolutions and components are paid for by packets
+of the checked budget: they never visit an empty tile-component.
 -/
 
 namespace JPEG2000.Spec.Resources.PacketTraversal
@@ -61,20 +66,24 @@ theorem visits_tests_le_charge (ps : List Position) : ps.length + membershipTest
 def dispatch {α : Type} (f : α → PacketId → Except Error α) (a : α) (p : Position) :
     Except Error α := if p.previous.any (·.contains p.packet) then pure a else f a p.packet
 
-private theorem volumes_fold {α : Type} (g : Layout) (wf : g.WF)
-    (f : α → PacketId → Except Error α) (vs prev : List Volume) (a : α) :
-    forVolumes g prev vs f a = (schedule g prev vs).foldlM (dispatch f) a := by
-  induction vs generalizing prev a with
-  | nil => rfl
-  | cons v vs ih =>
-    simp only [forVolumes, schedule, List.foldlM_append, List.foldlM_map,
-      forVolume_eq_spec wf, ih, dispatch]
+/-- A callback in any monad runs over the physical schedule and skips repeated packets. -/
+theorem forPackets_fold {α : Type} {m : Type → Type} [Monad m] [LawfulMonad m] (g : Layout) (wf : g.WF)
+    (o : Marker.Progression) (poc : Array Marker.PocEntry) (f : α → PacketId → m α) (a : α) :
+    forPackets g o poc f a = (schedule g [] (volumes g o poc)).foldlM
+      (fun a p => if p.previous.any (·.contains p.packet) then pure a else f a p.packet) a := by
+  have go (vs prev : List Volume) (a : α) : forVolumes g prev vs f a = (schedule g prev vs).foldlM
+      (fun a p => if p.previous.any (·.contains p.packet) then pure a else f a p.packet) a := by
+    induction vs generalizing prev a with
+    | nil => rfl
+    | cons v vs ih =>
+      simp only [forVolumes, schedule, List.foldlM_append, List.foldlM_map, forVolume_eq_spec wf, ih]
+  exact go _ [] a
 
 /-- Erasure of the physical schedule gives the production packet iterator on both outcomes. -/
 theorem forPackets_schedule {α : Type} (g : Layout) (wf : g.WF) (o : Marker.Progression)
     (poc : Array Marker.PocEntry) (f : α → PacketId → Except Error α) (a : α) :
     forPackets g o poc f a = (schedule g [] (volumes g o poc)).foldlM (dispatch f) a :=
-  volumes_fold g wf f _ [] a
+  forPackets_fold g wf o poc f a
 
 private theorem fold_count {α : Type} (xs : List α) (f : α → Nat) (a : Nat) :
     xs.foldl (fun n x => n + f x) a = a + (xs.map f).sum := by
@@ -124,5 +133,63 @@ theorem schedule_charge (g : Layout) (wf : g.WF) (o : Marker.Progression) (poc :
   rw [schedule_cost g wf]
   simp [iterationWork, fold_count, precRefs, List.length_flatMap,
     ← List.sum_eq_foldl_nat]
+
+private theorem length_le_sum {α : Type} (xs : List α) (f : α → Nat) (h : ∀ x ∈ xs, 1 ≤ f x) :
+    xs.length ≤ (xs.map f).sum := by
+  induction xs with
+  | nil => exact Nat.le_refl _
+  | cons x xs ih =>
+    have hx := h x (by simp)
+    have ht := ih fun y hy => h y (by simp [hy])
+    simp only [List.length_cons, List.map_cons, List.sum_cons]
+    omega
+
+private theorem sum_mono {α : Type} (xs : List α) (f h : α → Nat) (le : ∀ x ∈ xs, f x ≤ h x) :
+    (xs.map f).sum ≤ (xs.map h).sum := by
+  induction xs with
+  | nil => exact Nat.le_refl _
+  | cons x xs ih =>
+    have hx := le x (by simp)
+    have ht := ih fun y hy => le y (by simp [hy])
+    simp only [List.map_cons, List.sum_cons]
+    omega
+
+private theorem mem_le_sum {n : Nat} {xs : List Nat} (h : n ∈ xs) : n ≤ xs.sum := by
+  induction xs with
+  | nil => cases h
+  | cons x xs ih =>
+    rw [List.sum_cons]
+    rcases List.mem_cons.1 h with rfl | h
+    · omega
+    · have := ih h; omega
+
+/-- Steps of the compiled iterator over one volume and layer: the resolutions it visits are at
+most the (resolution, component) pairs it visits, and those are at most the precincts. The
+reference loops visit every pair of the volume, empty or not. -/
+theorem active_scan (g : Layout) (v : Volume) :
+    let act := (Index.build g).active g v
+    act.length ≤ (act.map fun a => a.2.size).sum ∧
+      (act.map fun a => a.2.size).sum ≤ (precRefs g v).length := by
+  refine ⟨length_le_sum _ _ fun a ha => ?_, ?_⟩
+  · exact Array.size_pos_iff.2 (active_nonempty ha).1
+  · rw [← (activeRefs_perm g v).length_eq, activeRefs, List.length_flatMap]
+    refine sum_mono _ _ _ fun a ha => ?_
+    rw [List.length_flatMap, ← Array.length_toList]
+    exact length_le_sum _ _ fun e he => by simpa using (active_nonempty ha).2 e he
+
+/-- Over all layers, the (resolution, component) pairs the compiled iterator visits in any
+volume are within `iterationWork`, hence within `Limits.maxPackets` once the check has passed. -/
+theorem active_layers_le (g : Layout) (o : Marker.Progression) (poc : Array Marker.PocEntry)
+    {v : Volume} (hv : v ∈ volumes g o poc) :
+    v.le g * (((Index.build g).active g v).map fun a => a.2.size).sum ≤ iterationWork g o poc := by
+  refine Nat.le_trans (Nat.mul_le_mul_left _ (active_scan g v).2) ?_
+  have total : iterationWork g o poc = ((volumes g o poc).zipIdx.map
+      fun (v, j) => (j + 1) * v.le g * (precRefs g v).length).sum := by
+    simp [iterationWork, fold_count, precRefs, List.length_flatMap, ← List.sum_eq_foldl_nat]
+  rw [total]
+  obtain ⟨j, hj, rfl⟩ := List.mem_iff_getElem.1 hv
+  refine Nat.le_trans ?_ (mem_le_sum (List.mem_map.2
+    ⟨((volumes g o poc)[j], j), List.mem_zipIdx_iff_getElem?.2 (by simp [hj]), rfl⟩))
+  exact Nat.mul_le_mul_right _ (Nat.le_mul_of_pos_left _ (Nat.succ_pos j))
 
 end JPEG2000.Spec.Resources.PacketTraversal

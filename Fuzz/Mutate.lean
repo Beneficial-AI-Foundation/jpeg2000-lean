@@ -24,7 +24,7 @@ structure Seg where
   deriving Inhabited
 
 /-- The byte at `i` (0 past the end). -/
-def byteAt (d : ByteArray) (i : Nat) : Nat := (d.data.getD i 0).toNat
+def byteAt (d : ByteArray) (i : Nat) : Nat := (d[i]?.getD 0).toNat
 
 /-- Big-endian number of `w` bytes at `off` (missing bytes read 0). -/
 def be (d : ByteArray) (off w : Nat) : Nat := Id.run do
@@ -137,7 +137,7 @@ def bitFlip (d : ByteArray) : R (String × ByteArray) := do
     if d.size > 0 then
       let p ← randPos d
       let b ← below 8
-      d := d.set! p (d.data.getD p 0 ^^^ (1 <<< b.toUInt8))
+      d := d.set! p (d[p]?.getD 0 ^^^ (1 <<< b.toUInt8))
   return (s!"bitflip×{k}", d)
 
 /-- Sets a byte to 0x00, 0xFF or random. -/

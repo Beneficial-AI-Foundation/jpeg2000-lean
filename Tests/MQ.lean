@@ -1,4 +1,5 @@
 import JPEG2000.MQ
+import JPEG2000.MQKernel
 import Spec.MQ
 
 /-!
@@ -84,6 +85,20 @@ def lockstep (buf : ByteArray) (start : Nat) (seg : List UInt8) (inits : List Na
     let (b', s, sc) := Spec.MQ.decode s sc cx
     (b == b' && agree d s sc, d, s, sc)) (agree d0 s0 c0, d0, s0, c0)).1
 
+/-- Register form of the decoder (task 8.2k): `MQ.Kernel.stepU` started from `INITDEC` against
+`Dec.step` for the context list `cxs`; the whole decoder record must agree after every decision. -/
+def kernelLockstep (buf : ByteArray) (start stop : Nat) (inits cxs : List Nat) : Bool :=
+  let d0 := MQ.Dec.init buf start stop (MQ.initContexts inits)
+  if h : d0.stop.toUSize.toNat ≤ buf.size then
+    let r0 : MQ.Kernel.Regs := ⟨d0.a, d0.c, d0.ct, d0.pos.toUSize, d0.cx, d0.bit⟩
+    (cxs.foldl (fun (acc : Bool × MQ.Dec × MQ.Kernel.Regs) cx =>
+      let (ok, d, r) := acc
+      let d := d.step cx
+      let r := MQ.Kernel.stepU buf d0.stop.toUSize h r cx.toUSize
+      (ok && r.a == d.a && r.c == d.c && r.ct == d.ct && r.pos.toNat == d.pos && r.cx == d.cx &&
+        r.bit == d.bit, d, r)) (true, d0, r0)).1
+  else false
+
 /-- Tail-recursive decode loop for the throughput test (contexts cycle through `0 … 18`, or
 stay on the UNIFORM context 18 when `uniform`): decode until `fuel` runs out or the
 segment is exhausted; returns the number of decisions, the number of `1` decisions and
@@ -119,7 +134,8 @@ def run : IO Nat := do
     for mode in [0, 1, 2] do
       let (cxs, s) := genCxs mode seed 300
       seed := s
-      unless lockstep ⟨seg.toArray⟩ 0 seg MQ.tier1Inits cxs do
+      unless lockstep ⟨seg.toArray⟩ 0 seg MQ.tier1Inits cxs &&
+          kernelLockstep ⟨seg.toArray⟩ 0 seg.length MQ.tier1Inits cxs do
         edgeFail := edgeFail + 1
   f := f + (← expect s!"edge segments lockstep ({edgeFail} mismatches)" (edgeFail == 0))
   -- (2) Differential: random segments and context sequences.
@@ -139,7 +155,8 @@ def run : IO Nat := do
         ((⟨(pre ++ seg ++ post).toArray⟩ : ByteArray), pre.length)
       else ((⟨seg.toArray⟩ : ByteArray), 0)
     cases := cases + 1
-    unless lockstep buf start seg MQ.tier1Inits cxs do
+    unless lockstep buf start seg MQ.tier1Inits cxs &&
+        kernelLockstep buf start (start + seg.length) MQ.tier1Inits cxs do
       fails := fails + 1
       if fails ≤ 5 then IO.eprintln s!"  mismatch: case {i} mode {mode} len {len}"
   f := f + (← expect s!"differential vs Spec.MQ ({fails}/{cases} mismatches)" (fails == 0))

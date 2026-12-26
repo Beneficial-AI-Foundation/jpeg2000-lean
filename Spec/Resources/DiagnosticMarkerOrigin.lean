@@ -320,6 +320,8 @@ private theorem loopAt {src r : Reader} (hr : Inside src r) (L : Limits) (c f : 
       split
       · exact here hr
       split
+      · exact here hr
+      split
       · exact ih hm _
       split
       · exact here hr

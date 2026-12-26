@@ -4,6 +4,13 @@ The public S2/S3 results for Plan.md §§3–4 are in `Spec/Resources/PublicAPI.
 and `Spec/Resources.lean`. The axiom registry and runtime dependency audit cover
 the proofs and the four production entry points, respectively.
 
+**Which S3 theorem to cite.** For the work of the code that runs, cite
+`Spec.Resources.Compiled.Public.decode_total` (`decode`) and `codestream_total`
+(`decodeCodestream`), with the numbers of `default_total` and `strict_total`. See
+"Totals for the compiled decoder" for the stages that still use a reference price. For
+cumulative storage, and for the interleavers, cite `PublicAPI.decode_resources` and
+`interleaved_resources`, which count the reference definitions.
+
 ## S2 — totality
 
 > `decode` is a total function, accepted by the termination checker, on every byte string.
@@ -22,8 +29,9 @@ that it is a genuine definition:
 
 The hygiene guard runs `lake env lean scripts/closure.lean` on `decodeCodestream`,
 `decode` and both image interleavers. The audit resolves each entry point, walks the
-types and values in its kernel dependency graph and reports how many declarations it
-visited. It rejects reachable unsafe declarations and `sorryAx`, as well as project
+types and values in its kernel dependency graph and follows each compiler simplification
+to its equality proof and replacement implementation. It reports the number of
+reachable declarations. It rejects reachable unsafe declarations and `sorryAx`, as well as project
 axioms, opaque definitions, externs and implementation overrides. Lean's generated
 constructor index is recognized by its parent inductive and the pinned compiler's
 `T.ctorIdx._impl` replacement. Lean core primitives remain part of the trusted runtime.
@@ -42,6 +50,8 @@ actual data structures. The principal quantities are listed below.
 |---|---|---|
 | input length | `maxInputBytes` | `parse_within`, `decode_size` |
 | declared image side, area, tiles, `tiles × Csiz` (full resolution) | `maxImageSide`, `maxImageArea`, `maxTiles`, `maxCodeBlocks` | `checkGeometry_ok_iff` (`GeometryWithin`), `parse_within` |
+| tile-component-resolutions Σ (`NL` + 1) over the tile grid, empty ones included (exact total, `Header.checkResolutions`, before the tiles' parameters are merged) | `maxCodeBlocks` | `HeaderResolutions.parse_resolutions`, `tileResolutions_eq`, `checkResolutions_error` |
+| markers of the main header and all tile-part headers; the parsed header keeps at most two top-level records for each | `maxMarkerSegments`, `2 × maxMarkerSegments` | `MarkerCount.parse_markers`, `parse_records`; lenient: `Lenient.parseHeader_markers`, `parseHeader_records` |
 | code-blocks, precincts, packets of the whole tile grid (exact totals, `Header.checkWork`) | `maxCodeBlocks`, `maxPrecincts`, `maxPackets` | `checkWork_within` |
 | `reduce` | `maxDecompLevels` | `decodeCodestream_resources` |
 | output component planes at the requested `reduce` (cells `outputCells` / bytes `outputBytes` at `bytesPerSample`); each plane exactly `width × height` | `maxWorkSamples` / `maxDecodedBytes` | `allocOutput_ok`, `allocOutput_ok_iff`, `decodeCodestream_resources` |
@@ -76,6 +86,15 @@ segment-reference entries by the codestream length. The box, marker and
 tile-part loop fuel theorems preserve the error on a rejecting prefix. A
 completed box advances by at least eight bytes, a marker visit by at least two,
 and a completed tile-part edge by at least four.
+
+`Limits.maxMarkerSegments` bounds the header records independently of `N`
+(`MarkerCount.parse_markers`, `parse_records`). A record may hold an array of its own:
+at most 97 steps for `QCC`, 33 precincts for `COC`, `maxPocEntries` for `POC`, and one byte per
+input byte for `COM`. The compiled parsers store at most `maxPackets` lengths of `PLT` segments,
+besides those of the segment being read (`TilePart.tilePartLoopCap_stored`,
+`Lenient.partLoopCap_stored`), and return what the reference definitions return
+(`parseTileParts_eq_fast`, `Lenient.tileParts_eq_fast`; [adversarial.md](adversarial.md),
+"`PLT` lengths after task 9.25").
 
 `HeaderWork.sortUnique_work` covers sorting the TLM, PPM, PPT and PLT byte keys
 before checking for duplicates. For `n` records, the pinned insertion sort calls
@@ -131,6 +150,40 @@ A spatial progression table holds at most
 `maxComponents * (maxDecompLevels + 1) * maxPrecincts` entries. The measured
 merge sort on `n` entries costs at most `n + 8*n² + 1` charged operations.
 
+These two bounds describe the reference iterator, which scans all components again
+in every volume. The compiled decoder does not run it. The bounds for the code that
+runs are in `Compiled.PacketIndex` (namespace `Spec.Resources`, files
+`Compiled/Progression*.lean`); `packet_stage` is the theorem to cite for the packet
+stage of one tile. With `R = maxDecompLevels + 1`, `C = maxComponents` and
+`m = maxPocEntries + 1` volumes:
+
+| Step of the compiled packet stage | Theorem | Bound per tile |
+|---|---|---|
+| Volume list, index build and packet budget, before the packet check | `budgetMeter_work`, `packet_stage` | `indexLimit L = 1 + 2·maxPocEntries + 6C + R(5 + 5C) + m(4 + 2R)` |
+| Storage of the index | `index_storage`, `packet_stage` | `slotLimit L = R(6 + 5C)` array slots and record fields |
+| Iteration over all volumes, after the check | `traversal_work`, `packet_stage` | `traversalLimit L = m(2 + 4R) + (27 + 4(⌊log₂ maxPackets⌋ + 1))·maxPackets` |
+| Index builds of all tiles together | `grid_index_work` | `(3 + 5R)·maxCodeBlocks + 5R·maxTiles`, from `HeaderResolutions.parse_resolutions` |
+
+- No term multiplies components by volumes. The reference preflight bound contains
+  `m·C·(3 + 3C + 2R)`. `indexLimit_le` proves the compiled bound at most 6 times the
+  reference one for all limits with `C ≥ 1`; under the default limits
+  (`default_limits`) it is below `2^22` against more than `2^41`, and `traversalLimit`
+  is below `2^31` against more than `2^90` for `setupLimit`.
+- `traversalLimit` includes the visit of every packet position, the tests against
+  earlier volumes, and the precinct tables with their sort. `parsed_setup` leaves the
+  visits and tests to `PublicPacketWork`, so a total that uses `packet_stage` must not
+  add them again. The work inside the packet callback is in neither;
+  `decode_attempts` bounds it.
+- The iteration bound needs a layer in every volume. `parsed_layers` proves this from
+  the marker readers. The logarithm comes from `PacketSortWork.sort_levels`, which
+  bounds the same sort counter by `4nk + 2n + 1` for `n ≤ 2^k`.
+- The bounds are per tile. Only the index builds are summed over the tile grid.
+  `Compiled.Image` uses them in the total for the compiled decoder.
+  `NativeCost.packetMeter` keeps the reference meters.
+- One unit is a loop step, a written cell, an evaluated precinct count, a key
+  comparison or a membership test. Pushes are charged one unit, which assumes a uniquely
+  referenced array, as for the other compiled loops.
+
 `PacketLocalWork.decode_attempts` connects each attempted packet in the public
 trace to its incoming precinct state and reader. The reservation for all
 attempts is at most `maxTiles * maxPackets * attemptBudget L`. It includes
@@ -162,6 +215,20 @@ or 8,196 words in each compact work array. `Tier1Work.parsed_cells` gives a
 magnitude below `2^292` and a last plane at most 291 for every returned wide cell.
 `ReconstructionCost.public_work` accumulates the selected block and retry
 charges over the reached tiles on this input.
+
+For the compiled compact scan, `Tier1Work.compact_scan_work` meters the actual
+stripe cursors and evolving state for both the skip and cleanup prefixes. Each
+stripe charges at most one transition per column plus four row transitions per
+column. Their sum fits `passBudget` for the admitted block, including short last
+stripes, zero axes and interrupted runs. Reader decisions and cleanup-prefix
+work use the same bounds as the source column actions.
+
+Compiled code runs a wide block on the compact kernels, with magnitudes in limbs of 31
+planes. `Compiled.WideTier1.limb_work` meters that loop: at most one unit per segment, twice
+`passCharge` per pass, and one zeroed bordered array for each finished limb. A block with `K`
+planes has at most `(K - 1) / 31` finished limbs, so at most 9 for `K ≤ 292`, each of
+`(w + 2) × (h + 2)` words. `raster_work` and `val_work` count the output: each cell is
+computed once and reads each limb at most once.
 
 ### Coefficient assembly
 
@@ -207,7 +274,8 @@ or 9/7 attempt visits at most `4 + 32*A + D*(5*D + 4500*A + 5)` operations.
 Repeated halving of the four rectangle coordinates is included at every level.
 The row and batched-column scratch buffer contains at most `8*A` packed cells.
 `WaveletCost.compact_allocation` separately bounds copies when the backing is
-shared across updates.
+shared across updates. These bounds follow the reference transforms; the word
+loops that run instead are covered under "Compiled loops".
 
 For either checked wide transform, `wide53_work` and `wide97_work` bound visits
 by `5 + 2*A + D*(10 + 100*A)`, array headers by `1 + D*(3 + 12*A)`, outer
@@ -217,6 +285,15 @@ input magnitudes at most `2^b`, the signed-width bounds for intermediate
 operands are `b + 12*D + 2` bits for 5/3 and `b + 540*D + 2` for 9/7.
 `retry53_work` and `retry97_work` charge the packed allowance if that path is
 attempted and the wide allowance if the dispatcher retries.
+
+Compiled code runs the wide 9/7, ICT and G.1 steps in 64-bit words where a range check allows it
+(task 9.17: `WideDWT97.synthesize_eq_fast`, `WideICT.colour_eq_fast`,
+`WideOutput.prepare_eq_fast`). These theorems fix the values, not the cost: the word loops have no
+meter, and the bounds above are those of the reference. Read off the definitions, the 9/7 kernel
+copies the component into one 8-byte cell per sample (`A` cells), and a level holds the raster it
+builds (at most `A` cells) and the low-pass raster below it (about a quarter). Each level makes a fixed number of passes over its raster. If a
+range check fails, the reference runs afterwards, so both costs add. Measured peak memory rose from
+127 to 157 MB for a 1920 × 1080 × 3 image and from 989 to 1005 MB for 2048 × 2048 × 3.
 
 ### Native tile colour and placement
 
@@ -289,7 +366,7 @@ and the total charged replication area is at most `W`. Axis bounds also apply at
 area. For example, replication on a 7 × 0 grid builds seven column entries, and a
 0 × 5 grid can retain five row entries. An empty palette index raster can still capture
 a full lookup column. The standalone mapping entry point checks source count before
-building output formats and column length before constructing each lookup table.
+building output formats, the total palette area before the first channel, and column length before constructing each lookup table.
 
 For every colour, alpha and other channel, `Channel.get? i` succeeds exactly when
 `i < width × height`. Outside the raster it returns `none` and a zero-default read yields
@@ -305,7 +382,11 @@ through JP2 metadata resolution and channel mapping. It returns the same first e
 bounds this stage by `metadataBudget L data.size`. The single-component CMAP repair can
 restart a scan for each palette column. The bound counts those scans and the lookup that
 rejects a source. Palette raster visits accumulate across channels. For `c` raw channels,
-`mappingBudget L c = 1 + 2c + 5C + C(2 + 9P) + 17W`.
+`mappingBudget L c = 1 + 2c + 7C + C(2 + 9P) + 17W`. Two of the seven visits per source sum
+the palette area before anything is built. `MappingPrefix.refused_palette_work` shows that a total
+over `W` costs `1 + 2 × sources` and no format, column, channel or raster. The error carries the
+exact total (`applyMapping_refused`), and `applyMapping_ok_iff` shows that the early check accepts
+exactly what the running check accepts, with the same channels.
 
 `DisplayPrefix.display_work` covers the subsequent conversion, replication, channel
 selection and ICC copy, bounded by `displayBudget L data.size`. An earlier mapping
@@ -316,6 +397,14 @@ replication views and bounds one sample read by 44 logical operations. The separ
 mode and either alpha choice. Its bound is `interleavingBudget L budget`, where
 `budget.maxDecodedBytes` is the caller's limit for that interleaving request. Even an
 empty selection can traverse the pixel grid.
+
+These meters follow `decode` as defined, where a display refusal comes after mapping and
+conversion. The compiled `decodeFast` runs `Image.checkDisplay` before the mapping: the same checks on
+at most `C` channel shapes (`EarlyRefusal.shapes_size`), with no lookup column and no raster. Results
+and errors are equal (`decode_eq_fast`). `EarlyRefusal.early_refusal` shows that an excess of
+replicated cells or output bytes is refused there with the exact totals, and `EarlyRefusal.passed` that
+no limit is left to fail afterwards. The scan itself has no meter: it adds a few visits per component and source
+to the charge above for an accepted image.
 
 **Declared versus allocated (task 6.5).** The header bounds what the stream *declares*
 (side, area, tiles, tile-components, at full resolution: absurd headers are refused before
@@ -419,6 +508,9 @@ tiles and a logical price `B` for a wide integer slot, the combined header
 and placement charge is bounded by
 `headerBudget L N + rankBudget L + V * (selectionBudget L N + placementBudget B L)`.
 `V ≤ maxTiles` gives the bound in terms of caller limits and input length.
+`headerBudget` includes `resolutionBudget`, the charge of `Header.checkResolutions`: for each
+present tile the scan of its segments, its `COC` table and one lookup per component, never a visit
+per resolution.
 
 ### Combined native decoder bound
 
@@ -436,6 +528,235 @@ allowance covers a destination write that needs fresh backing.
 the backing lengths still match the original allocation at the next tile, including
 when that tile fails. Their sum is at most `8 * L.maxWorkSamples` bytes.
 `attempted_storage` accounts for packet contributions consumed before a later failure.
+
+### Compiled loops
+
+The stage bounds above count the reference definitions. The compiler replaces
+many of them through `@[csimp]` equalities, which preserve results and say nothing
+about cost. `Spec/Resources/Compiled/` meters the replacement loops: each meter
+repeats the compiled loop and its choice of branch with a counter, is proved to
+return the same result, and is bounded below. All names are in
+`Spec.Resources.Compiled`; `w × h` is a code-block, tile component or plane.
+
+| Compiled loop | Theorem | Bound | Temporary storage |
+|---|---|---|---|
+| Tier-1 pass, single segment and any style | `pass_work`, `pass_workM` | `2 × passCharge`, where `passCharge` is the bound of the metered reference pass | none; the two bordered arrays keep their sizes |
+| Tier-1 pass and segment loops | `passes_work`, `segs_work` | twice the bound of `Tier1Work.fast_work` and `compact_work` | none |
+| Register row kernels | `step_work`, `start_work`, `kernel_pass_work` | at most 2 decisions per row step and 4 in a cleanup prefix; `passBudget w h + (h+3)/4` per scan | none |
+| MQ renormalisation | `decision_shifts` | shift rounds equal the shift count, at most 15 for an LPS | none |
+| Tier-1 border clear and output fill | `border_work`, `fill_rows_work` | `2(w+2) + 2h` words; `h(w+1)` | none |
+| G.1 shift and RCT or ICT map in place | `map1_visits`, `map3_visits` | exactly the visits of the reference meter | none |
+| RCT overflow scan | `colourFits_fast_work` | at most `n` triples, all `n` on success | none |
+| Compact ICT | `compactICT_fast_work` | at most one tile area `A` of pixels when the areas agree, else the three areas | three output planes, `4A` bytes each, also on an overflow refusal |
+| Component placement | `place_work` | `h(1 + 2w)` | none for a packed source with fixed-width G.1 parameters, else one plane of `4wh` bytes |
+| 8- and 16-bit packing | `pack_work`, `columns_count` | `2nK + ⌈n/1024⌉(K+1) + n` for `n` pixels of `K` bytes | none besides the returned buffer |
+| Inverse 5/3 and 9/7 word loops | `Wavelet.word_work`, `word_visits`, `word_bytes` | `4 + 8A + D(5D + cA + 13)`, `c = 48` for 5/3 and `176` for 9/7; never more than 3 visits above the reference ceiling | one line buffer of `max w (8h)` entries, 8 bytes each, plus 3 entries for a short 9/7 line: at most `64·max w h + 24` bytes |
+| Dequantisation | `dequant_work` | exactly `h(w+1)` on success | none |
+| Packet body with in-place band updates | `Copies.readBody_work` | `5` per contribution and `2` per piece, whatever the size of the band | none |
+| Row copies of a tile plane | `Copies.blit_work` | `h` rows and `4wh` bytes | none |
+| Zero fill | `zero_fill_work` | `⌊n/4096⌋ + 1` slice copies moving `n` bytes | one shared 4,096-byte constant |
+
+These bounds have the following limits.
+
+- The unit is a loop step: a cell, a row transition, a decision or a slice copy
+  charged per cell. The number of word accesses in one step is a constant read
+  off the definition. Slice copies in the zero fill are counted as calls.
+- An MQ decision is one unit in the pass bounds. `decision_shifts` bounds the
+  renormalisation inside it separately.
+- The Tier-1 bounds compare with the proved ceiling of the reference meter, not
+  with its count on the same block. They assume `Framed`, the `(w+2) × (h+2)`
+  flag raster that the block decoder allocates. When a pass takes the fused
+  stripe scan, the meter adds the scan's own transitions to the reader
+  operations of the reference trace.
+- The RCT overflow scan goes forwards and the reference scan backwards, so after
+  an overflow either one can visit more triples. Only the `n` ceiling is shared.
+- "None" means that the definition creates no other buffer. Whether an update
+  happens in place depends on the runtime finding a unique reference, which
+  Lean cannot state. A shared buffer costs a copy.
+- `PublicAPI` still adds the reference meters. "Totals for the compiled decoder"
+  composes the theorems here into a second total.
+
+The wavelet row covers the shared loops of `JPEG2000/DWTLines.lean` for any
+metered line kernel (`Wavelet.transform_work`) and its two instances.
+
+- `A` is the component area and `D` the number of levels. `levels_work` proves
+  that every level loads and stores each of its cells exactly once per direction.
+  The kernels take at most `5n + 2` (`line53_work`) and `9n + 62` (`line97_work`)
+  steps on `n` positions; 62 pays for the reference kernel on 9/7 lines of fewer
+  than four positions.
+- The unit is that of `compact_work`: a loop test, a line entry or a plane byte,
+  plus a step for each computed value and each overflow check. Address arithmetic
+  and register moves are not counted.
+- `compact_work` allows `4 + 32A + D(5D + 4500A + 5)` visits. The comparison is
+  with that ceiling. The reference meter's count on the same plane has no proved
+  lower bound, so the constants are no speed ratio. On very small 9/7 planes the
+  compiled count is the larger one (1 × 1 with 5 levels: 183 against 116).
+- Planes of `2^30` cells or more, or with `max w (8h) ≥ 2^30`, run the reference
+  transform. They are charged its metered visits and three tests. Their storage
+  is not metered but taken as `scratchCells` entries of 8 bytes, which is read off
+  the definitions: the 5/3 packed scratch needs half of that, a 9/7 line no more.
+- The line buffer has twice the bytes of the packed scratch that `compact_work`
+  counts. The total `ReconstructionCost` still uses the packed figure.
+- In-place updates of the plane and the line buffer are assumed, as for the other
+  loops; `compact_allocation` prices copies for the reference loops only.
+
+Compiled code without a cost theorem in this section: the word loops of the wide 9/7, ICT and G.1 steps
+(`WideDWT97.synthesizeFast`, `WideICT.colourFast`, `WideOutput.prepareFast`). The parallel schedules have the next section. The
+scalar replacements `satFast` and `rctSampleFast` contain no loop.
+
+### Parallel windows
+
+The public figures above count the serial decoder. The compiled decoder also
+runs windows of tiles, components and code-blocks. `Spec/Resources/ParallelWork.lean`
+bounds the work that this adds, and `Spec/Resources/ParallelStorage.lean` bounds what
+the windows hold at once. Both use the caller's `Limits` and the parsed sizes.
+
+**Work.** A window adds work only when a tile, component or block fails, because
+it has then started items that the serial decoder never reaches.
+
+| Window | Extra work after the first error | Theorem |
+|---|---|---|
+| Code-blocks | At most 15 block ceilings `blockBudget`. The public component charge already reserves two full Tier-1 walks, so this adds nothing to it. | `tier1_work`, `tier1_reserved` |
+| Components | At most 3 `componentLimit`, and never more than the ceiling of the tile | `tile_work` |
+| Tiles | At most 3 more tiles, at `aheadLimit` each, within `maxTiles` | `ahead_trace`, `aheadVisit_le` |
+
+- `codestream_work` adds these up as `extra L data red`. A successful decode has
+  `extra = 0`: it does exactly the serial work.
+- On every input, the serial charge plus `extra` is at most the public budget plus
+  `3 * GeometryInit.perTile L`. The last term is the geometry of three tiles read
+  ahead, because `geometryBudget` is one figure for the whole grid.
+- `decode_work` states this for `PublicAPI.measure`, and `native_work` for
+  `measureNative`. Both cover work and storage allocated over the run.
+- The total for the compiled code (next section) charges every tile that
+  `ahead_trace` counts, with all its components and blocks, so it needs no separate
+  `extra`. To use other prices per block, component or tile, apply `take_extra` (at most
+  `e` items more cost at most `e` ceilings) and `take_all` (never more than the
+  whole list) to the counts in `foldReads_le`, `tile_work` and `ahead_trace`.
+
+**Tiny tiles (task 9.16).** The tile window opens only when a full tile has at least 256
+samples and 16 per component (`Parallel.worthTileTask`), and the component window only from
+1024 samples per component. Below that the serial loops run on the calling thread, so
+the window bounds hold with room to spare. `tilesRead` follows the same condition.
+The compiled loop also keeps `Decode.tileTable`, one pointer per tile of the grid (at
+most `maxTiles`), built twice per decode. Each Tier-2 step and each reconstruction gets
+a header record that lists only its own tile. The meters do not count the table or
+these records. `packetStepPlan_eq` shows that the compiled step is the `packetStep` of
+the theorems.
+
+**Packet iteration with long `POC` lists (task 9.21).** `Compiled.PacketIndex.packet_stage` meters the
+indexed iteration of task 9.8. Since task 9.21 the compiled decoder runs that code only for lists of up
+to 8 volumes. For longer lists it uses the plan of `JPEG2000/ProgressionPlan.lean`, which returns the
+same packets and errors (`decodeTilePacketsWith_eq_fast`) but has no meter: for these streams the
+packet-iteration part of the compiled totals is the price of the 9.8 code, not of the code that runs.
+
+**Storage held at once.** `window_storage` takes any set of tiles that the window
+can hold, each at any moment of its reconstruction. Together they fit
+`parallelLimit L N`.
+
+| | Tiles | Running components per tile | Blocks | Ceiling |
+|---|---|---|---|---|
+| Serial (`serial_storage`) | 1 | 1 | 1 | `serialLimit` |
+| Parallel (`window_storage`) | 4 | 4 | 2 × 112 | `parallelLimit` |
+
+- `parallel_eq` gives the difference: 3 more tiles (`tileLimit L 1`), 12 more
+  component transforms (`transformBudget`) and 223 more blocks (`recordLimit`).
+- A tile counts its packet store, finished rasters, both Mallat planes of each
+  running component, all cells its transforms write, and the colour step.
+- A block counts its gathered input, segment descriptors, bordered arrays (up to
+  9 finished limbs on the wide path) and its result (`record_storage`).
+- `records_held` proves the 112 for every `Limits` record, also when tiles have
+  different component counts. The factor 2 is there because tasks of a failed
+  compact attempt can still run while the wide attempt has its own window.
+- These ceilings follow the limits, not typical use. `recordLimit` allows a block
+  to gather `rangeLimit L` copies of the input.
+
+**Not covered.**
+
+- Thread stacks, task objects, closures, queues, and allocator overhead.
+- Tasks that still run after their component or the decoder has returned. Their
+  work is in the figures above. Their storage is not, once a later window opens.
+- Error texts built by a tile read ahead and then dropped. The texts of single
+  code-blocks are covered.
+- Elapsed time, and whether the runtime runs the tasks at the same time.
+- The storage charge per item is that of the S3 reference meters.
+- `window_storage` describes a moment by its parts (`Moment`). That the runtime
+  passes only through such moments is read off the code. The proved links are the
+  window counts (`tiles_held`, `tier1_storage`).
+
+### Totals for the compiled decoder
+
+`Compiled.Public.codestream_total` bounds the work of `decodeCodestream` and
+`Compiled.Public.decode_total` that of `decode`, on every input, accepted or not. They
+hold for the serial decoder and for the parallel default. The names below are in
+`Spec.Resources.Compiled`.
+
+| Figure, any input up to `maxInputBytes` | `Limits.default` | `Limits.strict` |
+|---|---|---|
+| Whole decoder (`Public.default_total`, `strict_total`) | `2^162` | `2^107` |
+| Stages metered as compiled (`Image.compiledWork`) | `2^67` | `2^47` |
+| Reference total `PublicAPI.budget`, for comparison | above `2^252` | above `2^164` |
+
+These are ceilings for hostile input, not estimates of a normal decode.
+
+The whole is the sum of the stages below. `Image.limit L N s` is the formula of stage `s`
+for `N` input bytes and `Image.stage_work` its theorem. `Public.default_stages` and
+`strict_stages` prove the numbers.
+
+| Stage (`Image.Stage`) | Price | Default | Strict |
+|---|---|---|---|
+| `setup`: input bytes, output planes, returned record | reference | `2^32` | `2^26` |
+| `header`: boxes, markers, packed packet headers | reference | `2^162` | `2^107` |
+| `geometry` | reference | `2^86` | `2^48` |
+| `progression`: packet index, budget and iteration | compiled | `2^47` | `2^31` |
+| `packets`: packet headers and bodies | reference | `2^111` | `2^72` |
+| `store`: gathering tile data, translating ranges | reference | `2^105` | `2^68` |
+| `component .walk`: loops over the code-block records | compiled | `2^42` | `2^26` |
+| `component .gather`: range checks, split codewords | compiled | `2^67` | `2^47` |
+| `component .tier1`: packed and exact block decoding | compiled | `2^57` | `2^41` |
+| `component .dequant`: packed zero fill and dequantiser | compiled | `2^52` | `2^36` |
+| `component .wavelet`: packed 5/3 and 9/7 | compiled | `2^57` | `2^41` |
+| `component .wideDequant`: exact zero fill and dequantiser | reference | `2^58` | `2^42` |
+| `component .wideWavelet`: exact 5/3 and 9/7 | reference | `2^67` | `2^50` |
+| `output`: colour, level shift, placement | reference | `2^81` | `2^61` |
+
+`decode` adds the reference meters of channel mapping and display. Both totals add the
+text and the record of the diagnostics. All of these fit in the same power of two.
+
+**What is counted.**
+
+- Every tile whose packets the decoder reads: the serial tiles and the at most three
+  that the tile window reads ahead, together at most `maxTiles`.
+- In each of these tiles, all components, and in each attempt all code-block records.
+  This reserves the work of the component and block windows. The exact attempt is
+  charged only where the dispatcher makes it.
+- Coding passes over the whole image, at most `maxCodingPasses` (`Image.visit_counts`).
+  `Census.tile_census` bounds the precincts, blocks, segments and ranges of a tile's
+  packet store by summing over the store, not by multiplying the limits.
+
+**What a reference price means.** The meter counts the definition that the theorems are
+about. Where the compiler substitutes another loop, no theorem says that this loop
+costs less. This matters for the 64-bit word loops of the wide 9/7, ICT and G.1 steps
+(task 9.17) in `wideWavelet` and `output`. The packed colour, placement and packing
+loops have theorems in "Compiled loops", which `output` and the display suffix do not use yet.
+
+**What is not covered.**
+
+- Cumulative storage. `PublicAPI` bounds it for the reference definitions,
+  `ParallelWork.decode_work` adds the windows, and `ParallelStorage` bounds what the
+  windows hold at once.
+- The interleavers. Add `DisplayPrefix.interleavingBudget`.
+- Copies of a buffer that is shared at run time, growth of the gather buffer, and
+  task objects. The compiled meters assume in-place updates.
+- Constants of the machine code. A unit is a loop step or a moved byte, as in the
+  theorem of each stage.
+
+The figures add meters of separate stages. Each meter is proved to return the result of
+its step, but there is no single instrumented decoder that runs them all.
+
+**To exchange a price**, change the stage's line in `Component.spendOn` and `tileLimit` and
+its case in `tile_work`, or its line in `Image.spend` and `limit` and its case in
+`stage_work`. Then update `Stage.reference`. The sums need no other change, except
+`Public.limit_mono` if the new formula depends on `N`, and the numbers.
 
 ### Maintenance
 
@@ -522,7 +843,9 @@ cannot emit a duplicate-component diagnostic.
 `DiagnosticGeometry.geometry_refusal` gives the first excessive value in
 header geometry order. `work_refusal` identifies the tile, component and
 running totals at the first excess in code-blocks, precincts or packets,
-including tiles with default coding and no tile-part. Both checks retain the
+including tiles with default coding and no tile-part. The resolution count between them
+(`DiagnosticHeader.resolutionTrace`) is at most `2^64 * 16384 * 256` and also constructs no text.
+Both checks retain the
 marker location at offset 2 on raw and JP2 inputs. Each constructs zero text
 messages. For `P = 256 * 2^64`, the computed work-check value fits the maximum
 of `maxCodeBlocks + 3*P`, `maxPrecincts + P` and `maxPackets + 65535*P`
@@ -593,6 +916,40 @@ construction work and cumulative temporary storage by
 `eventBudget L data.size * Text.workBound (scalarCap L data.size) 128 24`
 in the `DiagnosticNative` namespace. The final retained record and the caller’s
 oversized reduction have their own bounds.
+
+### What is proved for the lenient decoder
+
+`decodeCodestreamLenient` and `decodeLenient` run on a repaired header, which
+`Header.parse` may refuse. The meters above therefore take their header facts from
+`Resources.HeaderFacts`, which holds for both parsers (`HeaderFacts.of_parse`,
+`Lenient.parseHeader_facts`). On every input, whether the lenient decoder returns an
+image or an error, and with the tiles that the parallel window reads ahead
+(names in `Spec.Lenient`):
+
+- `codestream_reads`: at most `maxTiles` tiles are read, with at most `maxPackets`
+  packets each and `maxCodingPasses` coding passes together. A code-block that is kept has at
+  most `maxPassesPerCodeBlock` passes. `decodeLenient_reads` states the image totals for
+  `decodeLenient`.
+- `codestream_tier1`: the same pass and block bounds for the code-blocks that
+  Tier-1 receives, after the damaged ones are removed.
+- `stage_work` and `stages_total`: a bound for each stage from the packed packet
+  headers to the inverse wavelet transform, and for their sum. From packet
+  iteration on, the bounds are those of the strict decoder (`Compiled.Image.limit`).
+
+This is not a total for the lenient decoder. These parts have no meter: the lenient
+header parser with its search for the next tile-part, the scan for damaged
+code-blocks and their removal, the output planes with colour and placement, the
+display stages, the damage report and the text of its errors.
+
+The limit on marker segments holds for a lenient header too (`parseHeader_markers`). The markers of
+a tile-part that is skipped are counted as well (`salvage_counted`), although nothing of it is kept.
+
+The bound of the tile-component-resolutions of a whole image by `maxCodeBlocks` holds for a
+lenient header as well (`parseHeader_resolutions`, the counterpart of `parse_resolutions`).
+A tile with invalid parameters is left out after the first count and then uses the main
+header's coding, which may have more levels than the tile declared. Until task 9.22 nothing
+counted these levels. `Lenient.checkMerged` now counts the merged tiles again if one was
+left out, before any later stage does work per resolution.
 
 ### Public bounds on every input
 

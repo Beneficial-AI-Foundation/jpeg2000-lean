@@ -1,4 +1,4 @@
-import Spec.NativeResources
+import Spec.ColorResources.PaletteArea
 
 /-!
 # Palette construction and backing (Plan.md §§3–5, 7, S3; T.800 I.5.3.4–5)
@@ -129,6 +129,7 @@ theorem applyMapping_resources {L : Limits} {m : Mapping} {cs out : Array Color.
     (ok : applyMapping L m cs = .ok out) : MappingWithin L m cs out := by
   unfold applyMapping at ok
   obtain ⟨_, count, ok⟩ := Tier2Equiv.bind_ok ok
+  obtain ⟨_, _, ok⟩ := Tier2Equiv.bind_ok ok
   obtain ⟨⟨result, total⟩, fold, h⟩ := Tier2Equiv.bind_ok ok
   change Except.ok result = Except.ok out at h
   injection h with he

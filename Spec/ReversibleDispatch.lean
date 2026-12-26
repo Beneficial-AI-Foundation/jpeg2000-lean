@@ -99,7 +99,7 @@ private theorem narrow_rel (L : Limits) (data : ByteArray) (tc : TileCompGeom) (
   have stages : narrow L data tc depth F red ps =
       tileCompWith (Plane.zeroChecked L Assemble.loc) (checkedBlock data) JPEG2000.Quant.dequantBlock
         finN tc depth F red ps := by
-    simp only [narrow, JPEG2000.WideAssembly.visitBlocks, tileCompWith, finN, count, bind_assoc, pure_bind]
+    simp only [narrow, JPEG2000.WideAssembly.visitDecoded_eq, JPEG2000.WideAssembly.visitBlocks, tileCompWith, finN, count, bind_assoc, pure_bind]
     rfl
   rw [stages]
   rw [Equiv.tileComp_image,

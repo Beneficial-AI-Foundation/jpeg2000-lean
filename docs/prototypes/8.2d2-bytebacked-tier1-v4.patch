@@ -1,0 +1,358 @@
+diff --git a/JPEG2000/Tier1/Decode.lean b/JPEG2000/Tier1/Decode.lean
+index 8faf073..5d73aed 100644
+--- a/JPEG2000/Tier1/Decode.lean
++++ b/JPEG2000/Tier1/Decode.lean
+@@ -66,18 +66,178 @@ namespace JPEG2000.Tier1
+ open JPEG2000 JPEG2000.Bytes
+ open JPEG2000.Tier2.Geometry (Band)
+ 
+-/-! ## Checked array access -/
+-
+-/-- Word `i` of `a`, `0` out of range (one comparison, then an unchecked read). -/
+-@[inline] def fget (a : Array UInt32) (i : Nat) : UInt32 := if h : i < a.size then a[i] else 0
+-
+-/-- Overwrite word `i` of `a` (no-op out of range; in place when `a` is unique). -/
+-@[inline] def fset (a : Array UInt32) (i : Nat) (v : UInt32) : Array UInt32 :=
+-  if h : i < a.size then a.set i v h else a
+-
+-/-- OR the mask `m` into word `i` of `a`. -/
+-@[inline] def fadd (a : Array UInt32) (i : Nat) (m : UInt32) : Array UInt32 :=
+-  fset a i (fget a i ||| m)
++/-! ## Byte-backed `UInt32` cells (Plan §6 items 2–3) -/
++
++/-- A buffer of `UInt32` cells stored unboxed in a `ByteArray`, four little-endian bytes per
++cell: cell `i` is bytes `4i … 4i + 3` (a trailing partial cell is never read). A structure
++with one field is represented by that field, so a `Buf32` is the `ByteArray` itself at run
++time. -/
++structure Buf32 where
++  /-- The bytes, four per cell. -/
++  data : ByteArray
++
++namespace Buf32
++
++/-- Number of cells. -/
++@[inline] def size (b : Buf32) : Nat := b.data.size / 4
++
++/-- Cell at byte offset `o` (a `Nat`), little-endian: the reference reading. -/
++@[inline] def cellNat (d : ByteArray) (o : Nat) (h : o + 3 < d.size) : UInt32 :=
++  (d.get o (by omega)).toUInt32 + (d.get (o + 1) (by omega)).toUInt32 * (256 : UInt32) +
++    (d.get (o + 2) (by omega)).toUInt32 * (65536 : UInt32) +
++    (d.get (o + 3) h).toUInt32 * (16777216 : UInt32)
++
++/-- A `USize` offset `o` plus `k ≤ 3` does not wrap when `o + 3` is a byte index of a buffer
++below `2^32` bytes. -/
++theorem usize_add (o : USize) (k : Nat) (hk : k ≤ 3) (n : Nat) (hn : n < 4294967296)
++    (h : o.toNat + 3 < n) : (o + USize.ofNat k).toNat = o.toNat + k := by
++  have hs : 4294967296 ≤ 2 ^ System.Platform.numBits := USize.le_size
++  rw [USize.toNat_add, USize.toNat_ofNat_of_lt_32 (by omega)]
++  exact Nat.mod_eq_of_lt (by omega)
++
++/-- Cell at byte offset `o` (a `USize`): four unchecked byte loads. -/
++@[inline] def cellU (d : ByteArray) (o : USize) (hs : d.size < 4294967296)
++    (h : o.toNat + 3 < d.size) : UInt32 :=
++  (d.uget o (by omega)).toUInt32 +
++    (d.uget (o + USize.ofNat 1) (by rw [usize_add o 1 (by omega) _ hs h]; omega)).toUInt32 *
++      (256 : UInt32) +
++    (d.uget (o + USize.ofNat 2) (by rw [usize_add o 2 (by omega) _ hs h]; omega)).toUInt32 *
++      (65536 : UInt32) +
++    (d.uget (o + USize.ofNat 3) (by rw [usize_add o 3 (by omega) _ hs h]; omega)).toUInt32 *
++      (16777216 : UInt32)
++
++/-- The `USize` byte offset of cell `i` of a buffer below `2^32` bytes is `4i`. -/
++theorem off_toNat (i n : Nat) (hn : n < 4294967296) (hi : 4 * i + 3 < n) :
++    (i.toUSize * 4).toNat = 4 * i := by
++  have hs : 4294967296 ≤ 2 ^ System.Platform.numBits := USize.le_size
++  have e4 : (4 : USize).toNat = 4 := USize.toNat_ofNat_of_lt_32 (by decide)
++  have ei : i.toUSize.toNat = i := USize.toNat_ofNat_of_lt_32 (by omega)
++  rw [USize.toNat_mul, e4, ei, Nat.mul_comm]; exact Nat.mod_eq_of_lt (by omega)
++
++end Buf32
++
++/-! ## Checked cell access -/
++
++/-- Cell `i` of `a`, `0` out of range (one comparison, then unchecked byte loads at a `USize`
++offset; buffers of `2^32` bytes or more, which the decoder never builds, take a `Nat`
++path). -/
++@[inline] def fget (a : Buf32) (i : Nat) : UInt32 :=
++  if h : i < a.size then
++    have h4 : 4 * i + 3 < a.data.size := by unfold Buf32.size at h; omega
++    if hs : a.data.size ≤ 4294967295 then
++      Buf32.cellU a.data (i.toUSize * 4) (by omega) (by rw [Buf32.off_toNat i _ (by omega) h4]; exact h4)
++    else Buf32.cellNat a.data (4 * i) h4
++  else 0
++
++/-- `ByteArray.uset` keeps the size. -/
++theorem uset_size (d : ByteArray) (o : USize) (v : UInt8) (h : o.toNat < d.size) :
++    (d.uset o v h).size = d.size := by
++  cases d; simp [ByteArray.uset, ByteArray.size]
++
++/-- `ByteArray.set` keeps the size. -/
++theorem bset_size (d : ByteArray) (o : Nat) (v : UInt8) (h : o < d.size) :
++    (d.set o v h).size = d.size := by
++  cases d; simp [ByteArray.set, ByteArray.size]
++
++/-- Write cell value `v` at `USize` byte offset `o`: four unchecked byte stores. -/
++@[inline] def Buf32.setU (d : ByteArray) (o : USize) (v : UInt32) (hs : d.size < 4294967296)
++    (h : o.toNat + 3 < d.size) : ByteArray :=
++  let d0 := d.uset o v.toUInt8 (by omega)
++  let d1 := d0.uset (o + USize.ofNat 1) (v >>> (8 : UInt32)).toUInt8
++    (by rw [uset_size, usize_add o 1 (by omega) _ hs h]; omega)
++  let d2 := d1.uset (o + USize.ofNat 2) (v >>> (16 : UInt32)).toUInt8
++    (by rw [uset_size, uset_size, usize_add o 2 (by omega) _ hs h]; omega)
++  d2.uset (o + USize.ofNat 3) (v >>> (24 : UInt32)).toUInt8
++    (by rw [uset_size, uset_size, uset_size, usize_add o 3 (by omega) _ hs h]; omega)
++
++/-- Write cell value `v` at `Nat` byte offset `o` (reference writing). -/
++@[inline] def Buf32.setNat (d : ByteArray) (o : Nat) (v : UInt32) (h : o + 3 < d.size) :
++    ByteArray :=
++  let d0 := d.set o v.toUInt8 (by omega)
++  let d1 := d0.set (o + 1) (v >>> (8 : UInt32)).toUInt8 (by rw [bset_size]; omega)
++  let d2 := d1.set (o + 2) (v >>> (16 : UInt32)).toUInt8 (by rw [bset_size, bset_size]; omega)
++  d2.set (o + 3) (v >>> (24 : UInt32)).toUInt8 (by rw [bset_size, bset_size, bset_size]; omega)
++
++/-- Overwrite cell `i` of `a` (no-op out of range; in place when `a` is unique). -/
++@[inline] def fset (a : Buf32) (i : Nat) (v : UInt32) : Buf32 :=
++  if h : i < a.size then
++    have h4 : 4 * i + 3 < a.data.size := by unfold Buf32.size at h; omega
++    if hs : a.data.size ≤ 4294967295 then
++      ⟨Buf32.setU a.data (i.toUSize * 4) v (by omega) (by rw [Buf32.off_toNat i _ (by omega) h4]; exact h4)⟩
++    else ⟨Buf32.setNat a.data (4 * i) v h4⟩
++  else a
++
++/-- OR byte `b` into byte `o` (no store when `b = 0`). -/
++@[inline] def Buf32.orByte (d : ByteArray) (o : USize) (b : UInt8) (h : o.toNat < d.size) :
++    ByteArray :=
++  if b == 0 then d else d.uset o (d.uget o h ||| b) h
++
++theorem Buf32.orByte_size (d : ByteArray) (o : USize) (b : UInt8) (h : o.toNat < d.size) :
++    (Buf32.orByte d o b h).size = d.size := by
++  unfold Buf32.orByte; split
++  · rfl
++  · exact uset_size _ _ _ _
++
++/-- AND byte `b` into byte `o` (no store when `b = 0xFF`). -/
++@[inline] def Buf32.andByte (d : ByteArray) (o : USize) (b : UInt8) (h : o.toNat < d.size) :
++    ByteArray :=
++  if b == 0xFF then d else d.uset o (d.uget o h &&& b) h
++
++theorem Buf32.andByte_size (d : ByteArray) (o : USize) (b : UInt8) (h : o.toNat < d.size) :
++    (Buf32.andByte d o b h).size = d.size := by
++  unfold Buf32.andByte; split
++  · rfl
++  · exact uset_size _ _ _ _
++
++/-- OR the mask `m` into cell `i` of `a`, storing only the bytes `m` touches. -/
++@[inline] def fadd (a : Buf32) (i : Nat) (m : UInt32) : Buf32 :=
++  if h : i < a.size then
++    have h4 : 4 * i + 3 < a.data.size := by unfold Buf32.size at h; omega
++    if hs : a.data.size ≤ 4294967295 then
++      let o := i.toUSize * 4
++      have ho : o.toNat = 4 * i := Buf32.off_toNat i _ (by omega) h4
++      have e1 := Buf32.usize_add o 1 (by omega) _ (show a.data.size < 4294967296 by omega) (by omega)
++      have e2 := Buf32.usize_add o 2 (by omega) _ (show a.data.size < 4294967296 by omega) (by omega)
++      have e3 := Buf32.usize_add o 3 (by omega) _ (show a.data.size < 4294967296 by omega) (by omega)
++      let d0 := Buf32.orByte a.data o m.toUInt8 (by omega)
++      let d1 := Buf32.orByte d0 (o + USize.ofNat 1) (m >>> (8 : UInt32)).toUInt8
++        (by rw [Buf32.orByte_size]; omega)
++      let d2 := Buf32.orByte d1 (o + USize.ofNat 2) (m >>> (16 : UInt32)).toUInt8
++        (by rw [Buf32.orByte_size, Buf32.orByte_size]; omega)
++      ⟨Buf32.orByte d2 (o + USize.ofNat 3) (m >>> (24 : UInt32)).toUInt8
++        (by rw [Buf32.orByte_size, Buf32.orByte_size, Buf32.orByte_size]; omega)⟩
++    else fset a i (fget a i ||| m)
++  else a
++
++/-- AND the mask `m` into cell `i` of `a`, storing only the bytes `m` clears. -/
++@[inline] def fand (a : Buf32) (i : Nat) (m : UInt32) : Buf32 :=
++  if h : i < a.size then
++    have h4 : 4 * i + 3 < a.data.size := by unfold Buf32.size at h; omega
++    if hs : a.data.size ≤ 4294967295 then
++      let o := i.toUSize * 4
++      have ho : o.toNat = 4 * i := Buf32.off_toNat i _ (by omega) h4
++      have e1 := Buf32.usize_add o 1 (by omega) _ (show a.data.size < 4294967296 by omega) (by omega)
++      have e2 := Buf32.usize_add o 2 (by omega) _ (show a.data.size < 4294967296 by omega) (by omega)
++      have e3 := Buf32.usize_add o 3 (by omega) _ (show a.data.size < 4294967296 by omega) (by omega)
++      let d0 := Buf32.andByte a.data o m.toUInt8 (by omega)
++      let d1 := Buf32.andByte d0 (o + USize.ofNat 1) (m >>> (8 : UInt32)).toUInt8
++        (by rw [Buf32.andByte_size]; omega)
++      let d2 := Buf32.andByte d1 (o + USize.ofNat 2) (m >>> (16 : UInt32)).toUInt8
++        (by rw [Buf32.andByte_size, Buf32.andByte_size]; omega)
++      ⟨Buf32.andByte d2 (o + USize.ofNat 3) (m >>> (24 : UInt32)).toUInt8
++        (by rw [Buf32.andByte_size, Buf32.andByte_size, Buf32.andByte_size]; omega)⟩
++    else fset a i (fget a i &&& m)
++  else a
++
++/-- 32 KiB of zero bytes, built once (more than the largest bordered code-block buffer,
++`4 · 1026 · 6` bytes). -/
++def Buf32.zeroBytes : ByteArray := pushZeros (ByteArray.emptyWithCapacity 32768) 32768
++
++/-- `n` zero cells: a copy (`memcpy`) of a prefix of `zeroBytes`, or bytes pushed one by one
++for larger buffers. -/
++def Buf32.zeros (n : Nat) : Buf32 :=
++  if 4 * n ≤ Buf32.zeroBytes.size then ⟨Buf32.zeroBytes.extract 0 (4 * n)⟩
++  else ⟨pushZeros (ByteArray.emptyWithCapacity (4 * n)) (4 * n)⟩
+ 
+ /-! ## State and geometry -/
+ 
+@@ -101,9 +261,9 @@ structure St where
+   /-- MQ decoder registers and contexts. -/
+   mq : MQ.Dec
+   /-- Flag words (layout in `JPEG2000.Tier1.Tables`). -/
+-  flags : Array UInt32
++  flags : Buf32
+   /-- Magnitudes at the `2^p` scale. -/
+-  mags : Array UInt32
++  mags : Buf32
+ 
+ /-! ## Coding primitives (D.3.1, D.3.2) -/
+ 
+@@ -140,7 +300,7 @@ nothing is written. Spec: `Spec.Tier1.zeroCode`. -/
+   let f := fget fl i
+   let (b, mq) := mq.decode (zcCtx g.zc g.hzc f)
+   if b then becomeSig g one vis ⟨mq, fl, mags⟩ i
+-  else if vis then ⟨mq, fset fl i (f ||| VIS), mags⟩
++  else if vis then ⟨mq, fadd fl i VIS, mags⟩
+   else ⟨mq, fl, mags⟩
+ 
+ /-! ## D.1 — scan -/
+@@ -149,7 +309,7 @@ nothing is written. Spec: `Spec.Tier1.zeroCode`. -/
+ compiled loop carries them in registers and allocates no `St` per coefficient): `k`
+ coefficients from index `i` downwards (step `st`). -/
+ @[specialize] def colRowsU (step : St → Nat → St) (st : Nat) :
+-    Nat → MQ.Dec → Array UInt32 → Array UInt32 → Nat → St
++    Nat → MQ.Dec → Buf32 → Buf32 → Nat → St
+   | 0, mq, fl, mags, _ => ⟨mq, fl, mags⟩
+   | k + 1, mq, fl, mags, i =>
+     match step ⟨mq, fl, mags⟩ i with
+@@ -199,7 +359,7 @@ structure RowSpan where
+ and current row have independent cursors. Both backedges pass the decoder fields
+ separately so the specialized loop only returns a state at the end of the stripe. -/
+ @[specialize] def stripeLoop (start : St → Nat → Nat → RowSpan) (step : St → Nat → St)
+-    (st rows cols top pending i : Nat) (mq : MQ.Dec) (fl mags : Array UInt32) : St :=
++    (st rows cols top pending i : Nat) (mq : MQ.Dec) (fl mags : Buf32) : St :=
+   match pending with
+   | n + 1 =>
+     match step ⟨mq, fl, mags⟩ i with
+@@ -300,11 +460,11 @@ lets the reader and storage proofs follow the actual skip and run-length decisio
+     cases e : skip t i rows <;> simp [skipColumn, spanColumn, skipSpan, e, colRows, colRowsU]) s
+ 
+ /-- OR of the four flag words of a full stripe column at `i`. -/
+-@[inline] def colOr (g : Geo) (fl : Array UInt32) (i : Nat) : UInt32 :=
++@[inline] def colOr (g : Geo) (fl : Buf32) (i : Nat) : UInt32 :=
+   fget fl i ||| fget fl (i + g.st) ||| fget fl (i + 2 * g.st) ||| fget fl (i + 3 * g.st)
+ 
+ /-- Read down a full column until a flag rules out the skip or run-length path. -/
+-@[inline] def colClear (g : Geo) (fl : Array UInt32) (i : Nat) (mask : UInt32) : Bool :=
++@[inline] def colClear (g : Geo) (fl : Buf32) (i : Nat) (mask : UInt32) : Bool :=
+   fget fl i &&& mask == 0 && fget fl (i + g.st) &&& mask == 0 &&
+     fget fl (i + 2 * g.st) &&& mask == 0 && fget fl (i + 3 * g.st) &&& mask == 0
+ 
+@@ -340,7 +500,7 @@ Table D.4 context and is marked refined. Spec: `Spec.Tier1.magRefStep`. -/
+     let ⟨mq, fl, mags⟩ := s
+     let (b, mq) := mq.decode (mrCtxOf f)
+     let mags := if b then fset mags i (fget mags i + one) else mags
+-    ⟨mq, fset fl i (f ||| REF), mags⟩
++    ⟨mq, fadd fl i REF, mags⟩
+   else s
+ 
+ /-- A full column with no significant coefficient refines nothing. -/
+@@ -413,9 +573,9 @@ coefficient. Spec: `Spec.Tier1.cleanupColumn`. -/
+     · rfl) s
+ 
+ /-- Clear the `VIS` bit of words `i, i + 1, …` (`k` of them). -/
+-def clearVisFrom (fl : Array UInt32) : Nat → Nat → Array UInt32
++def clearVisFrom (fl : Buf32) : Nat → Nat → Buf32
+   | 0, _ => fl
+-  | k + 1, i => clearVisFrom (fset fl i (fget fl i &&& ~~~VIS)) k (i + 1)
++  | k + 1, i => clearVisFrom (fand fl i (~~~VIS)) k (i + 1)
+ 
+ /-- Clear every `VIS` bit (end of a bit-plane; `Spec.Tier1.clearVisited`). -/
+ @[inline] def clearVis (s : St) : St :=
+@@ -458,7 +618,7 @@ structure CodeBlockOut where
+   /-- Signed coefficients `±mag`, `w × h`. -/
+   plane : Plane
+   /-- Final flag words, bordered (`(w + 2) · (h + 2)`). -/
+-  flags : Array UInt32
++  flags : Buf32
+   /-- Coded bit-planes `K`. -/
+   codedPlanes : Nat
+   /-- Number of passes decoded. -/
+@@ -497,7 +657,7 @@ def validate (data : ByteArray) (start stop w h K numPasses : Nat) : Except Erro
+ 
+ /-- Copy the interior of the bordered arrays into the output plane: `k` cells of row `y`
+ starting at column `x` (raster index `j`, bordered index `i`). -/
+-def fillRow (fl mags : Array UInt32) : Nat → Plane → Nat → Nat → Plane
++def fillRow (fl mags : Buf32) : Nat → Plane → Nat → Nat → Plane
+   | 0, p, _, _ => p
+   | k + 1, p, j, i =>
+     let m := (fget mags i).toInt32
+@@ -506,7 +666,7 @@ def fillRow (fl mags : Array UInt32) : Nat → Plane → Nat → Nat → Plane
+     fillRow fl mags k p (j + 1) (i + 1)
+ 
+ /-- Fill all `k` rows from row `y`. -/
+-def fillRows (g : Geo) (fl mags : Array UInt32) : Nat → Plane → Nat → Plane
++def fillRows (g : Geo) (fl mags : Buf32) : Nat → Plane → Nat → Plane
+   | 0, p, _ => p
+   | k + 1, p, y => fillRows g fl mags k (fillRow fl mags g.w p (y * g.w) ((y + 1) * g.st + 1)) (y + 1)
+ 
+@@ -522,8 +682,8 @@ def decodeCodeBlockExact (data : ByteArray) (start stop : Nat) (w h : Nat) (band
+   let n := (w + 2) * (h + 2)
+   let s : St := {
+     mq := MQ.Dec.init data start stop MQ.tier1Contexts
+-    flags := Array.replicate n 0
+-    mags := Array.replicate n 0 }
++    flags := Buf32.zeros n
++    mags := Buf32.zeros n }
+   let s := runPasses g K numPasses s 0
+   let plane := fillRows g s.flags s.mags h (Plane.zero w h) 0
+   return { plane, flags := s.flags, codedPlanes := K, numPasses }
+diff --git a/JPEG2000/Tier1/Modes.lean b/JPEG2000/Tier1/Modes.lean
+index d8151b2..5f4a164 100644
+--- a/JPEG2000/Tier1/Modes.lean
++++ b/JPEG2000/Tier1/Modes.lean
+@@ -176,7 +176,7 @@ significance is hidden from the row above. -/
+ neighbours' words — except, with `vsc` and `causalTop`, into the row above (D.7, vertically
+ causal). With `vsc = false` this is the publishing part of `becomeSig`. -/
+ @[inline] def setSig (g : Geo) (vsc : Bool) (one : UInt32) (vis neg : Bool)
+-    (mq : MQ.Dec) (fl mags : Array UInt32) (i : Nat) : St :=
++    (mq : MQ.Dec) (fl mags : Buf32) (i : Nat) : St :=
+   let f := fget fl i
+   let st := g.st
+   let own := (f &&& ~~~VIS) ||| SIG ||| (if neg then NEG else 0) ||| (if vis then VIS else 0)
+@@ -210,7 +210,7 @@ causal). With `vsc = false` this is the publishing part of `becomeSig`. -/
+   let f := fget fl i
+   let (b, mq) := mq.decode (zcCtx g.zc g.hzc f)
+   if b then becomeSigM g vsc one vis ⟨mq, fl, mags⟩ i
+-  else if vis then ⟨mq, fset fl i (f ||| VIS), mags⟩
++  else if vis then ⟨mq, fadd fl i VIS, mags⟩
+   else ⟨mq, fl, mags⟩
+ 
+ /-! ## MQ passes (D.3.1, D.3.4) with vertically causal publishing -/
+@@ -263,7 +263,7 @@ def cleanupPassM (g : Geo) (vsc : Bool) (one : UInt32) (s : St) : St :=
+     if b then
+       let (neg, mq) := rawBit mq
+       setSig g vsc one true neg mq fl mags i
+-    else ⟨mq, fset fl i (f ||| VIS), mags⟩
++    else ⟨mq, fadd fl i VIS, mags⟩
+   else ⟨mq, fl, mags⟩
+ 
+ /-- One stripe column of a raw significance propagation pass (same skip test as `spCol`). -/
+@@ -282,7 +282,7 @@ def rawSigPropPass (g : Geo) (vsc : Bool) (one : UInt32) (s : St) : St :=
+     let ⟨mq, fl, mags⟩ := s
+     let (b, mq) := rawBit mq
+     let mags := if b then fset mags i (fget mags i + one) else mags
+-    ⟨mq, fset fl i (f ||| REF), mags⟩
++    ⟨mq, fadd fl i REF, mags⟩
+   else s
+ 
+ /-- One stripe column of a raw magnitude refinement pass (same skip test as `mrCol`). -/
+@@ -403,8 +403,8 @@ def decodeSegsCore (data : ByteArray) (segs : Array Seg) (w h : Nat) (band : Ban
+     let n := (w + 2) * (h + 2)
+     let s : St := {
+       mq := MQ.Dec.init data 0 0 MQ.tier1Contexts
+-      flags := Array.replicate n 0
+-      mags := Array.replicate n 0 }
++      flags := Buf32.zeros n
++      mags := Buf32.zeros n }
+     let (s, bad) := runSegs m g K data segs segs.size 0 s 0 0
+     let plane := fillRows g s.flags s.mags h (Plane.zero w h) 0
+     return ({ plane, flags := s.flags, codedPlanes := K, numPasses := segsPasses segs }, bad)

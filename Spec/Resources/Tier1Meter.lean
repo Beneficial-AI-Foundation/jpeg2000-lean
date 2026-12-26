@@ -28,17 +28,20 @@ def measureEvents {σ : Type} (step : σ → Event → σ) (charge : σ → Even
     let (t, n) := measureEvents step charge es (step s e)
     (t, charge s e + n)
 
-private theorem measure_value {σ : Type} (step : σ → Event → σ) (charge : σ → Event → Nat)
+/-- Erasing the charges leaves the fold over the schedule. -/
+theorem measure_value {σ : Type} (step : σ → Event → σ) (charge : σ → Event → Nat)
     (es : List Event) (s : σ) : (measureEvents step charge es s).1 = es.foldl step s := by
   induction es generalizing s with
   | nil => rfl
   | cons e es ih => exact ih _
 
-private def allowance (restart pass : Nat) : Event → Nat
+/-- One allowance for a restart and one for a pass. -/
+def allowance (restart pass : Nat) : Event → Nat
   | .restart .. => restart
   | .pass _ => pass
 
-private theorem measure_le {σ : Type} (step : σ → Event → σ) (charge : σ → Event → Nat)
+/-- An invariant and an allowance per event bound the whole schedule. -/
+theorem measure_le {σ : Type} (step : σ → Event → σ) (charge : σ → Event → Nat)
     (keep : σ → Prop) (stable : ∀ s e, keep s → keep (step s e)) (r p : Nat)
     (hb : ∀ s e, keep s → charge s e ≤ allowance r p e) (es : List Event) (s : σ) (hs : keep s) :
     (measureEvents step charge es s).2 ≤ (es.map (allowance r p)).sum := by
@@ -46,7 +49,8 @@ private theorem measure_le {σ : Type} (step : σ → Event → σ) (charge : σ
   | nil => exact Nat.le_refl _
   | cons e es ih => exact Nat.add_le_add (hb s e hs) (ih _ (stable s e hs))
 
-private theorem schedule_allowance (segs : List Seg) (first r p : Nat) :
+/-- The allowances of a schedule are those of its restarts and of its passes. -/
+theorem schedule_allowance (segs : List Seg) (first r p : Nat) :
     ((schedule segs first).map (allowance r p)).sum =
       r * segs.length + p * (segs.map (·.passes)).sum := by
   induction segs generalizing first with

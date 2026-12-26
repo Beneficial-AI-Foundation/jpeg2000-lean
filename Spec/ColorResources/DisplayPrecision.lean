@@ -99,6 +99,7 @@ private theorem depths {L m} {cs out : Array Color.Channel} (raw : ∀ c ∈ cs,
         exact pal p h col
   unfold applyMapping at ok
   obtain ⟨_,_,ok⟩ := Tier2Equiv.bind_ok ok
+  obtain ⟨_,_,ok⟩ := Tier2Equiv.bind_ok ok
   obtain ⟨⟨result,total⟩,fold,ret⟩ := Tier2Equiv.bind_ok ok
   change Except.ok result = Except.ok out at ret
   injection ret with heq
